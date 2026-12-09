@@ -9,8 +9,8 @@ android {
         applicationId = "io.tingcue.lite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -29,7 +29,11 @@ val bundleContent by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/tingcueAssets"))
     from("../../frontend/dist") { into("web") }
     from("../../backend/.runtime/zipformer") { include("*.onnx", "tokens.txt"); into("asr") }
+    from("../../backend/.runtime/melo") { include("model.int8.onnx", "*.txt", "*.fst", "LICENSE"); into("tts") }
+    from("../../backend/.runtime/voice-en") { include("vits-ljs.int8.onnx", "lexicon.txt", "tokens.txt", "README.md"); into("tts-en") }
     doFirst {
+        require(listOf("vits-ljs.int8.onnx", "lexicon.txt", "tokens.txt").all { file("../../backend/.runtime/voice-en/$it").isFile }) { "Install the English voice with fetch-speech.sh" }
+        require(listOf("model.int8.onnx", "tokens.txt", "lexicon.txt", "phone.fst", "number.fst", "date.fst", "new_heteronym.fst", "LICENSE").all { file("../../backend/.runtime/melo/$it").isFile }) { "Install the bilingual speech assets with fetch-speech.sh" }
         require(file("../../frontend/dist/index.html").isFile) { "Build frontend first" }
         require(file("../../backend/.runtime/zipformer").listFiles { f -> f.extension == "onnx" }?.size == 3) { "Install the Zipformer models first" }
     }

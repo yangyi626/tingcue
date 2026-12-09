@@ -31,13 +31,14 @@ const errors: Record<string, [string, string]> = {
   ],
   stale: ["偏好已被修改，请重新打开。", "This preference changed. Reopen it."],
   headphones: [
-    "请连接耳机；提示已显示在屏幕上。",
-    "Connect earbuds for audio. Your cue is shown on screen.",
+    "请连接耳机，并确认媒体声音输出到耳机。",
+    "Connect earbuds and select them for media audio.",
   ],
-  ttsMissing: [
-    "当前语言的系统语音不可用，请在 Android 文字转语音设置中安装语音。",
-    "Install a voice for this language in Android text-to-speech settings.",
-  ],
+  voiceFailed: ["内置语音合成失败，请重试。", "The built-in voice could not synthesize this cue. Try again."],
+  audioFailed: ["耳机音频播放失败，请检查媒体音量和耳机连接。", "Audio playback failed. Check media volume and your earbud connection."],
+  voiceLoading: ["正在准备内置语音…", "Preparing the built-in voice…"],
+  voicePlaying: ["正在耳机中播放试听。", "Playing the sample in your earbuds."],
+  voiceComplete: ["试听播放结束。", "Sample playback finished."],
   focusLost: [
     "音频被其他应用占用，会话已暂停。",
     "Audio focus was interrupted. Restart when ready.",
@@ -224,6 +225,9 @@ export function MobileApp() {
                         : "ending",
                 )}
               </button>
+              {s.phase === "idle" && <button onClick={() => { fail(""); void cmd("previewVoice"); }}>
+                {l("试听耳机播报", "Test earbud audio")}
+              </button>}
               <small>
                 {s.headphones
                   ? l("耳机已连接", "Earbuds connected")

@@ -95,6 +95,11 @@ class MainActivity : Activity() {
         tc.retryArchive()
     }
 
+    override fun onStop() {
+        tc.meeting.stopPreview()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         tc.listener = null
         web.removeJavascriptInterface("TingCueNative")
@@ -179,6 +184,10 @@ class MainActivity : Activity() {
                             tc.notice = ""
                             reply(id)
                             tc.update()
+                        }
+                        "previewVoice" -> {
+                            tc.meeting.preview()
+                            reply(id)
                         }
                         "start" -> {
                             if (!tc.keys.configured()) error("noKey")

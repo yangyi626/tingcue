@@ -63,7 +63,8 @@ class TingCue : Application() {
                 "invalid",
                 "micDenied",
                 "headphones",
-                "ttsMissing",
+                "voiceFailed",
+                "audioFailed",
             )
         return t.message?.takeIf { it in allowed } ?: "operationFailed"
     }

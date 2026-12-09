@@ -1,4 +1,4 @@
-TingCue Lite 0.1.0
+TingCue Lite 0.1.1
 The mobile controller implements TingCue's task-specific coaching, recall and speaking-profile behavior. No Hermes or WeKnora server is packaged.
 Chinese overlapping Han-pair tokenization follows Tencent WeKnora v0.9.1 (MIT; see accompanying license).
 Sherpa-onnx Android v2.0.3 (Apache-2.0) https://github.com/k2-fsa/sherpa-onnx
@@ -10,3 +10,5 @@ PDFBox Android (Apache-2.0) https://github.com/TomRoush/PdfBox-Android
 OkHttp (Apache-2.0) https://square.github.io/okhttp/
 React / React DOM (MIT) https://github.com/facebook/react
 Hermes Agent (MIT) serves as the desktop behavioral baseline. Mobile profile data is stored locally by TingCue.
+MeloTTS Chinese-English (MIT, Copyright 2024 MyShell.ai); notice in assets/tts/LICENSE. Converted model and lexicon: https://huggingface.co/csukuangfj/vits-melo-tts-zh_en/tree/a0d5c6a264c0ef92d70d8661d8cc502d79627cd6
+English VITS LJS (Apache-2.0 model card and provenance in assets/tts-en/README.md); CMU pronunciation dictionary notice included. https://huggingface.co/csukuangfj/vits-ljs/tree/7ac337c834f318e45a34037cb3371cc3929187ff

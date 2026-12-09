@@ -210,8 +210,8 @@ class Library(context: Context, name: String = "tingcue.db") {
             if (tokens.isEmpty()) emptyList()
             else
                 readRows(
-                    "SELECT d.id,d.title,c.body,c.page,c.offset,d.created " +
-                        "FROM idx JOIN chunks c ON c.n=idx.rowid JOIN docs d ON d.id=c.doc WHERE idx MATCH ? ORDER BY bm25(idx),d.created DESC LIMIT 32",
+                    "SELECT d.id,d.title,c.body,c.page,c.offset,d.rowid " +
+                        "FROM idx JOIN chunks c ON c.n=idx.rowid JOIN docs d ON d.id=c.doc WHERE idx MATCH ? ORDER BY bm25(idx),d.rowid DESC LIMIT 32",
                     tokens.joinToString(" OR ") { "\"" + it + "\"" },
                 ) {
                     source(it) to it.getLong(5)

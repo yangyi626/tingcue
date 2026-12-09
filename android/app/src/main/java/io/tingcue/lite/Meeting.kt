@@ -2,11 +2,7 @@ package io.tingcue.lite
 
 import android.content.Context
 import android.media.*
-import android.os.Build
 import android.os.SystemClock
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -21,8 +17,9 @@ class Meeting(private val app: TingCue) {
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
-    private var tts: TextToSpeech? = null
-    private var voiceReady = false
+    private val speech = BundledSpeech(app, attributes)
+    private var previewId = 0
+    private var previewFocus: AudioFocusRequest? = null
     private var generation: Generation? = null
     private var capture: Capture? = null
     private var closing: (() -> Unit)? = null
@@ -43,7 +40,6 @@ class Meeting(private val app: TingCue) {
     val timings = org.json.JSONObject()
     private var searchedAt = 0L
     private var queryVersion = 0
-    private var utterance = ""
     private var endTime = 0L
     private var focus: AudioFocusRequest? = null
     var phase = "idle"
@@ -63,30 +59,58 @@ class Meeting(private val app: TingCue) {
 
     val lines = mutableListOf<org.json.JSONObject>()
 
-    private fun privateDevice(type: Int) =
-        type in
-            listOf(
-                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                AudioDeviceInfo.TYPE_USB_HEADSET,
-                AudioDeviceInfo.TYPE_BLE_HEADSET,
-                AudioDeviceInfo.TYPE_HEARING_AID,
-            )
+    fun hasHeadset() = speech.output() != null
 
-    fun hasHeadset(): Boolean {
-        if (Build.VERSION.SDK_INT >= 33) {
-            val routed = runCatching { audio.getAudioDevicesForAttributes(attributes) }.getOrNull()
-            if (!routed.isNullOrEmpty()) return routed.all { privateDevice(it.type) }
+    fun stopPreview() {
+        previewId++
+        previewFocus?.let {
+            speech.stop()
+            audio.abandonAudioFocusRequest(it)
         }
-        return audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { privateDevice(it.type) }
+        previewFocus = null
+    }
+
+    fun preview() {
+        if (phase != "idle") return
+        stopPreview()
+        if (!hasHeadset()) {
+            app.message("headphones")
+            return
+        }
+        val token = previewId
+        val request =
+            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attributes)
+                .setOnAudioFocusChangeListener(
+                    { change -> if (change < 0 && token == previewId) stopPreview() },
+                    app.main,
+                )
+                .build()
+        if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            app.message("audioFailed")
+            return
+        }
+        previewFocus = request
+        app.message("voiceLoading")
+        val text = if (app.lang == "en") "Your headphones are ready." else "耳机播报已就绪。"
+        speech.speak(
+            text,
+            app.lang,
+            { app.main.post { if (previewId == token) app.message("voicePlaying") } },
+        ) { error ->
+            app.main.post {
+                if (previewId == token) {
+                    stopPreview()
+                    app.message(error ?: "voiceComplete")
+                }
+            }
+        }
     }
 
     private val devices =
         object : AudioDeviceCallback() {
             override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) {
-                if (phase == "active" && removed.any { privateDevice(it.type) }) stop("route")
+                if (phase == "active" && removed.any(::earbud)) stop("route")
             }
         }
 
@@ -97,6 +121,7 @@ class Meeting(private val app: TingCue) {
             onClosed()
             return
         }
+        stopPreview()
         phase = "connecting"
         closing = onClosed
         id = UUID.randomUUID().toString()
@@ -132,42 +157,7 @@ class Meeting(private val app: TingCue) {
             stop("focusLost")
             return
         }
-        voiceReady = false
-        tts =
-            TextToSpeech(app) { status ->
-                app.main.post {
-                    if (session == id && phase != "ending" && phase != "idle") {
-                        val language =
-                            if (app.lang == "en") Locale.US else Locale.SIMPLIFIED_CHINESE
-                        voiceReady =
-                            status == TextToSpeech.SUCCESS &&
-                                (tts?.setLanguage(language) ?: -2) >= 0
-                        tts?.setAudioAttributes(attributes)
-                        if (!voiceReady) app.message("ttsMissing")
-                    }
-                }
-            }
-        tts?.setOnUtteranceProgressListener(
-            object : UtteranceProgressListener() {
-                override fun onStart(uid: String) {
-                    app.main.post {
-                        if (uid == utterance && endTime > 0) {
-                            val elapsed = SystemClock.elapsedRealtime() - endTime
-                            timings.put("ttsStartMs", elapsed)
-                            delay = elapsed / 1000.0
-                            app.update()
-                        }
-                    }
-                }
-
-                override fun onDone(uid: String) {}
-
-                @Deprecated("Android TTS callback")
-                override fun onError(uid: String) {
-                    app.main.post { if (uid == utterance) app.message("ttsMissing") }
-                }
-            }
-        )
+        speech.warm(lang)
         fun ui(action: () -> Unit) =
             app.main.post { if (id == session && phase != "idle") action() }
         val worker =
@@ -290,8 +280,7 @@ class Meeting(private val app: TingCue) {
         version++
         generation?.cancel()
         generation = null
-        tts?.stop()
-        utterance = ""
+        speech.stop()
         confirmed = false
         spoken = false
         prepared = ""
@@ -390,13 +379,28 @@ class Meeting(private val app: TingCue) {
         latestRefs = preparedRefs
         delay = null
         addLine("coach", cue)
-        if (!voiceReady) app.message("ttsMissing")
-        else if (!hasHeadset()) app.message("headphones")
+        if (!hasHeadset()) app.message("headphones")
         else {
+            val token = version
             timings.put("ttsSubmitMs", SystemClock.elapsedRealtime() - endTime)
-            utterance = "$id-$turn-$version"
-            if (tts?.speak(cue, TextToSpeech.QUEUE_FLUSH, null, utterance) != TextToSpeech.SUCCESS)
-                app.message("ttsMissing")
+            speech.speak(
+                cue,
+                app.lang,
+                {
+                    val at = SystemClock.elapsedRealtime()
+                    app.main.post {
+                        if (version == token && phase == "active") {
+                            val elapsed = at - endTime
+                            timings.put("ttsStartMs", elapsed)
+                            delay = elapsed / 1000.0
+                            app.update()
+                        }
+                    }
+                },
+            ) { error ->
+                if (error != null)
+                    app.main.post { if (version == token && phase == "active") app.message(error) }
+            }
         }
         app.update()
     }
@@ -418,8 +422,7 @@ class Meeting(private val app: TingCue) {
         runCatching { audio.unregisterAudioDeviceCallback(devices) }
         focus?.let { audio.abandonAudioFocusRequest(it) }
         focus = null
-        tts?.shutdown()
-        tts = null
+        speech.release()
         val session = id
         persistence.execute {
             app.library.finish(session)
