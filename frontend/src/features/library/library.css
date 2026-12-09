@@ -1,0 +1,355 @@
+/* Knowledge library */
+.liblayout {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 26px;
+  align-items: start;
+}
+.shelf {
+  background: #e9f0ec;
+  border: 1px solid #d7e3db;
+  border-radius: 16px;
+  padding: 19px 12px;
+}
+.shelf h2 {
+  font-size: 14px;
+  margin: 0 9px 15px;
+  color: #476455;
+}
+.shelfItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  text-align: left;
+  padding: 9px;
+  font-size: 14px;
+}
+.shelfItem small {
+  margin-left: auto;
+  font:
+    500 13px ui-monospace,
+    monospace;
+}
+.shelfItem[aria-pressed="true"] {
+  background: #163e32;
+  color: white;
+}
+.libtools,
+.switch,
+.readerBar,
+.cardMeta,
+.readerActions,
+#libStatus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.libtools {
+  gap: 12px;
+}
+.libtools input {
+  min-width: 0;
+  flex: 1;
+}
+.switch {
+  border-radius: 9px;
+  background: #e4ebe7;
+  padding: 3px;
+  gap: 2px;
+}
+.switch button {
+  border: 0;
+  background: transparent;
+  white-space: nowrap;
+  border-radius: 7px;
+  font-size: 14px;
+  padding: 8px 10px;
+}
+.switch button[aria-pressed="true"] {
+  background: white;
+  box-shadow: 0 1px 4px #20483a25;
+}
+.cardGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.noteCard {
+  display: flex;
+  align-items: start;
+  flex-direction: column;
+  text-align: left;
+  border: 1px solid #d5e1d9;
+  border-radius: 14px;
+  padding: 18px 19px;
+  min-height: 160px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.noteCard:hover,
+.leaf:hover,
+.related button:hover {
+  border-color: #598d72;
+  background: #fcfffc;
+}
+.cardMeta {
+  width: 100%;
+  justify-content: space-between;
+  align-items: start;
+  font-size: 13px;
+  color: #4d6358;
+  flex-wrap: wrap;
+}
+.category {
+  border-left: 3px solid var(--accent, #568e6c);
+  padding-left: 7px;
+  font-weight: 600;
+}
+[data-scene="discussion"] {
+  --accent: #448566;
+}
+[data-scene="briefing"] {
+  --accent: #ac792f;
+}
+[data-scene="speech"] {
+  --accent: #597dab;
+}
+[data-scene="manual"] {
+  --accent: #83709d;
+}
+.noteCard .cardTitle,
+.noteCard .excerpt {
+  margin: 12px 0 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.noteCard .cardTitle {
+  -webkit-line-clamp: 2;
+  font-size: 19px;
+  line-height: 1.4;
+}
+.noteCard .excerpt {
+  -webkit-line-clamp: 2;
+  font-size: 15px;
+  color: #4f6158;
+  line-height: 1.55;
+}
+.sourceLabel {
+  margin-top: auto;
+  padding-top: 18px;
+  color: #4e6858;
+  font-size: 13px;
+}
+.libraryEmpty {
+  background: #fff;
+  border: 1px dashed #b4cbbc;
+  border-radius: 16px;
+  text-align: center;
+  padding: 44px 16px;
+}
+.libraryEmpty h3 {
+  font-size: 20px;
+  margin: 15px 0 7px;
+}
+.libraryEmpty p {
+  margin: 0;
+  color: #56705f;
+  font-size: 15px;
+}
+.stackIcon {
+  display: inline-block;
+  width: 36px;
+  height: 26px;
+  border: 2px solid #5e8a70;
+  border-radius: 5px;
+  background: #e9f5ed;
+  box-shadow:
+    3px -4px 0 #fff,
+    4px -5px 0 #8da897;
+  transform: rotate(-5deg);
+}
+.topicTree {
+  background: white;
+  border: 1px solid #d5e1d9;
+  border-radius: 15px;
+  padding: 8px 20px;
+}
+.treeScene {
+  margin: 17px 0;
+}
+.treeScene h3 {
+  margin: 0 0 10px;
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.treeScene h3:before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+.branch {
+  margin-left: 5px;
+  border-left: 1px solid #bad1c4;
+  padding-left: 18px;
+}
+.branch summary {
+  cursor: pointer;
+  padding: 8px 0;
+  font-size: 15px;
+}
+.branch small {
+  margin-left: 8px;
+  color: #476351;
+}
+.leaf,
+.related button {
+  display: block;
+  text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  margin: 3px 0 6px 10px;
+}
+#libStatus:not(:empty) {
+  margin-top: 10px;
+}
+#libStatus button,
+.more {
+  font-size: 14px;
+}
+.more {
+  margin-top: 14px;
+}
+#reader {
+  padding: 0;
+  color: inherit;
+  border: 1px solid #ccdbd2;
+  border-radius: 18px;
+  width: min(620px, 94vw);
+  max-height: 84dvh;
+  box-shadow: 0 26px 100px #102e3240;
+}
+#reader::backdrop {
+  background: #102e3278;
+}
+.readerBar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  justify-content: space-between;
+  background: #f2f7f3;
+  border-bottom: 1px solid #dbe5de;
+  padding: 13px 20px;
+}
+.readerBar small {
+  color: #45614f;
+}
+.readerBar button {
+  font-size: 14px;
+}
+.reading {
+  padding: 22px;
+  overflow-wrap: anywhere;
+}
+.reading h2 {
+  font-size: 25px;
+  line-height: 1.4;
+}
+.noteBody p,
+.noteBody li {
+  font-size: 16px;
+  line-height: 1.75;
+}
+.noteBody h3,
+.related h3 {
+  font-size: 17px;
+  margin: 1em 0 0.4em;
+}
+.noteBody ul {
+  padding-left: 1.5em;
+}
+.noteBody p {
+  margin: 0.5em 0;
+}
+.sourceLines {
+  padding: 14px 0;
+  border-block: 1px solid #e2e9e4;
+  margin-top: 18px;
+}
+.sourceLines summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.readerActions:not(:empty),
+.related {
+  margin-top: 20px;
+}
+.readerActions {
+  flex-wrap: wrap;
+}
+.related button {
+  margin-left: 0;
+}
+#libView #noteForm {
+  margin: 0 0 16px;
+}
+@media (max-width: 820px) {
+  .liblayout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 13px;
+  }
+  .shelf {
+    padding: 8px;
+  }
+  .shelf h2 {
+    display: none;
+  }
+  #sceneFilters {
+    display: flex;
+    gap: 3px;
+    overflow: auto;
+  }
+  .shelfItem {
+    width: auto;
+    white-space: nowrap;
+    flex: none;
+  }
+  .shelfItem small {
+    margin-left: 2px;
+  }
+}
+@media (max-width: 560px) {
+  .cardGrid {
+    grid-template-columns: 1fr;
+  }
+  .libtools {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .switch {
+    align-self: start;
+  }
+  .noteCard {
+    min-height: 136px;
+  }
+  .reading {
+    padding: 17px;
+  }
+  .readerBar {
+    padding: 11px 15px;
+  }
+  .readerBar button {
+    flex-shrink: 0;
+  }
+}

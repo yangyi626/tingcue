@@ -1,0 +1,26 @@
+[project]
+name = "tingcue-backend"
+version = "1.0.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "httpx>=0.28,<1",
+    "pydantic-settings>=2.7,<3",
+    "websockets>=15,<17",
+    "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+local-speech = ["sherpa-onnx==2.0.3", "numpy==2.5.5"]
+dev = ["ruff>=0.10,<1"]
+
+[tool.ruff]
+extend-exclude = ["integrations/hermes/source", ".runtime"]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]

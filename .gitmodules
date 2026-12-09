@@ -1,0 +1,4 @@
+[submodule "backend/integrations/hermes/source"]
+	path = backend/integrations/hermes/source
+	url = https://github.com/NousResearch/hermes-agent.git
+	shallow = true

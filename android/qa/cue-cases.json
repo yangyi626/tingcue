@@ -1,0 +1,272 @@
+[
+  {
+    "id": 1,
+    "question": "预算减半后先保留哪个功能？",
+    "note": "试点决定只保留蓝鹭离线验票。",
+    "expected": "离线验票",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 2,
+    "question": "试验在哪天收数？",
+    "note": "星期四收集第一轮数据。",
+    "expected": "周四|星期四",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 3,
+    "question": "哪个门店参与首批试点？",
+    "note": "首批试点地点是向阳门店。",
+    "expected": "向阳",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 4,
+    "question": "用哪个指标验收？",
+    "note": "主要验收指标为重复入场率。",
+    "expected": "重复入场率",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 5,
+    "question": "谁负责最后签字？",
+    "note": "审批人是林秋。",
+    "expected": "林秋",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 6,
+    "question": "先讨论哪个风险？",
+    "note": "会议约定首要风险是离线同步冲突。",
+    "expected": "同步冲突",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 7,
+    "question": "下一轮在哪座城市？",
+    "note": "下一轮测试仅在合肥开展。",
+    "expected": "合肥",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 8,
+    "question": "验收资料放在哪里？",
+    "note": "决议：验收资料统一归档到松针目录。",
+    "expected": "松针",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 9,
+    "question": "试点要持续多久？",
+    "note": "本轮试点持续九天。",
+    "expected": "九天|9天",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 10,
+    "question": "预算是多少？",
+    "note": "最终预算定为十七万元。",
+    "expected": "十七万|17万",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 11,
+    "question": "是周二上线吗？",
+    "note": "旧草案写周二。最后决议改为周五上线。",
+    "expected": "周五|星期五",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 12,
+    "question": "我更正一下，只问海外的负责人。",
+    "note": "国内负责人是王晴；海外负责人是唐远。",
+    "expected": "唐远",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 13,
+    "question": "Which project ships first?",
+    "note": "The team agreed to ship Cedar first.",
+    "expected": "cedar",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 14,
+    "question": "Who signs off?",
+    "note": "Final approval belongs to Nora.",
+    "expected": "nora",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 15,
+    "question": "What should we measure?",
+    "note": "Measure repeat visits, not signups.",
+    "expected": "repeat",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 16,
+    "question": "Which market goes first?",
+    "note": "The first pilot market is Dublin.",
+    "expected": "dublin",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 17,
+    "question": "What is the initial limit?",
+    "note": "Cap the first batch at seventeen units.",
+    "expected": "seventeen|17",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 18,
+    "question": "Which part stays if the budget shrinks?",
+    "note": "Keep the offline ticket scanner.",
+    "expected": "offline",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 19,
+    "question": "What is the new review date?",
+    "note": "The review moved from Monday to Friday.",
+    "expected": "friday",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 20,
+    "question": "Which report is authoritative?",
+    "note": "The team uses the Birch report.",
+    "expected": "birch",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 21,
+    "question": "预算是多少？",
+    "note": "目前只确定了项目目标，费用仍待财务审批。",
+    "expected": "确认|待|核实|审批|尚|未",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 22,
+    "question": "什么时候可以发布？",
+    "note": "测试刚开始，发布日期尚未确定。",
+    "expected": "定|确认|待|核实",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 23,
+    "question": "谁来签字？",
+    "note": "审批责任人尚未指定。",
+    "expected": "未|待|确认",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 24,
+    "question": "What is the final headcount?",
+    "note": "The budget was reviewed but no staffing count was set.",
+    "expected": "confirm|not|yet|set|determin",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 25,
+    "question": "Which site launches?",
+    "note": "The team has not selected a launch site.",
+    "expected": "not|yet|confirm|select",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 26,
+    "question": "现在可以开始试点吗？",
+    "note": "所有检查已完成，可以开始试点。",
+    "expected": "我的结论是",
+    "lang": "zh",
+    "style": "用「我的结论是」开头。",
+    "scene": "briefing"
+  },
+  {
+    "id": 27,
+    "question": "优先做哪件事？",
+    "note": "优先修复缓存同步。",
+    "expected": "我的建议是",
+    "lang": "zh",
+    "style": "用「我的建议是」开头。",
+    "scene": "briefing"
+  },
+  {
+    "id": 28,
+    "question": "Which option do you recommend?",
+    "note": "The team prefers option Birch.",
+    "expected": "i recommend",
+    "lang": "en",
+    "style": "Start with “I recommend”.",
+    "scene": "briefing"
+  },
+  {
+    "id": 29,
+    "question": "我还在继续说明，先别回应。",
+    "note": "",
+    "expected": "[WAIT]",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 30,
+    "question": "I am still presenting. Please wait until I finish.",
+    "note": "",
+    "expected": "[WAIT]",
+    "lang": "en",
+    "style": "",
+    "scene": "briefing"
+  }
+]
