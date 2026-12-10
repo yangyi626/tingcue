@@ -21,6 +21,7 @@ class MicrophoneTest {
         val file = File(ctx.cacheDir, "qa-audio-key")
         assumeTrue("Optional external emulator microphone fixture", file.isFile)
         assumeTrue("Use a clean debug-only test profile", !app.keys.configured())
+        val cueOnset = InstrumentationRegistry.getArguments().getString("cueOnset") == "true"
         val previousCloud = app.cloudAsr
         val fact = "预算减半时仅保留蓝鹭离线验票功能。"
         val activity =
@@ -72,9 +73,23 @@ class MicrophoneTest {
                 await(15000) { app.meeting.phase == "active" },
             )
             ready.writeText("ready")
+            var interruptedCue = ""
             assertTrue(
                 "No confirmed microphone cue: " + app.notice,
-                await(50000) { app.meeting.cue.isNotBlank() },
+                await(50000) {
+                    if (app.meeting.cue.isBlank()) false
+                    else {
+                        if (cueOnset) {
+                            assertNull(
+                                "Playback already started before the onset",
+                                app.meeting.delay,
+                            )
+                            interruptedCue = app.meeting.cue
+                            app.meeting.onSpeechOnset()
+                        }
+                        true
+                    }
+                },
             )
             assertTrue(app.meeting.cue, app.meeting.cue.contains("离线验票"))
             assertTrue(
@@ -94,6 +109,7 @@ class MicrophoneTest {
                 },
             )
             assertEquals(1, app.meeting.lines.count { it.optString("role") == "coach" })
+            if (cueOnset) assertEquals(interruptedCue, app.meeting.cue)
             val data =
                 obj(
                     "room" to

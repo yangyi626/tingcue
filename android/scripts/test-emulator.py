@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--emulator-sdk", type=Path, help="SDK containing emulator/lib")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--microphone-only", action="store_true", help="Run just the microphone, cloud ASR and playback check")
+    parser.add_argument("--cue-onset", action="store_true", help="Deliver a new speech onset as soon as a confirmed cue is displayed")
     args = parser.parse_args()
     if not args.serial.startswith("emulator-"):
         parser.error("Select a local emulator running the debug build.")
@@ -54,6 +55,8 @@ def main():
                 subprocess.run(private + ["sh", "-c", f"'umask 077; mkdir -p cache; cat > cache/{key}'"], input=secret, check=True)
             with (args.output / "instrumentation.txt").open("w") as log, grpc.insecure_channel("127.0.0.1:" + config["grpc.port"]) as channel:
                 select = ["-e", "class", "io.tingcue.lite.MicrophoneTest"] if args.microphone_only else []
+                if args.cue_onset:
+                    select += ["-e", "cueOnset", "true"]
                 proc = subprocess.Popen(adb + ["shell", "am", "instrument", "-w", *select, "io.tingcue.lite.debug.test/androidx.test.runner.AndroidJUnitRunner"], stdout=log, stderr=log)
                 try:
                     until = time.monotonic() + 75

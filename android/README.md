@@ -10,6 +10,10 @@
 
 TingCue Lite 的 Agent 在手机组织证据、偏好和当前问题，通过 HTTPS 调用 DeepSeek。应用只在用户开启的会话中采集环境音。手机使用流式 Paraformer 转写普通话，使用英语 Zipformer 转写英文，随包的量化 MeloTTS 和 VITS LJS 分别在手机合成中文和英文，AudioTrack 使用系统当前媒体输出，录音 PCM 仅在内存中处理。相关转写、笔记或表达偏好会发送给所选云模型。会后抽取失败时本机保留定稿转写，可在知识库点击重试。应用私有存储随卸载或清除数据而移除。此版不含跨设备同步。
 
+## 0.1.6 会中播报修复
+
+麦克风在提示文字出现后再次检测到声音时，已提交的播报会继续。下一条已确认的提示可替换它，结束会话或失去音频焦点会停止播放。在耳机里复测时，等第一条文字出现后立即再发出一声短音，观察这条提示能否起播，随后点结束确认播放停止。
+
 ## 0.1.4 云端逐句定稿
 
 在「会话设置 → 转写方式」选择「本机实时字幕 + DeepSeek 逐句定稿」。首次安装和升级都保留本机转写作为默认值。云端模式复用已有 DeepSeek Key，按音频时长计费，界面语言、现场发言语言和 AI 回复语言可分别设置。
@@ -69,4 +73,4 @@ Use a dedicated ARM64 Android 15 emulator with a local token-authenticated emula
 python android/scripts/test-emulator.py emulator-5582 --output /tmp/tingcue-qa
 ```
 
-Pass `--microphone-only` to repeat just the real microphone → cloud transcript → playback integration check. Pass `--emulator-sdk /path/to/sdk` when the emulator and build tools use different SDK roots. The output directory contains the instrumentation result, the 30 generated text replies with request durations, and one microphone conversation with the recalled evidence and stage timings. The physical-earbud procedure above is a separate test.
+Use `--cue-onset` to deliver the microphone onset callback immediately after the cue appears and check that the same cue starts playback. Pass `--microphone-only` to repeat just the real microphone → cloud transcript → playback integration check. Pass `--emulator-sdk /path/to/sdk` when the emulator and build tools use different SDK roots. The output directory contains the instrumentation result, the 30 generated text replies with request durations, and one microphone conversation with the recalled evidence and stage timings. The physical-earbud procedure above is a separate test.

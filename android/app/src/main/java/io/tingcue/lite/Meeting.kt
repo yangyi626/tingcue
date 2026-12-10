@@ -32,6 +32,7 @@ class Meeting(private val app: TingCue) {
     private var capture: Capture? = null
     private var closing: (() -> Unit)? = null
     private var id = ""
+    private var playbackId = 0L
     private var version = 0
     private var turn = 0
     private var question = ""
@@ -179,18 +180,7 @@ class Meeting(private val app: TingCue) {
                     }
 
                     override fun onset() {
-                        ui {
-                            if (phase == "active") {
-                                cancel()
-                                turn++
-                                timings.keys().asSequence().toList().forEach { timings.remove(it) }
-                                references = emptyList()
-                                retrievedQuestion = ""
-                                partial = ""
-                                searchedAt = 0
-                                app.update()
-                            }
-                        }
+                        ui { onSpeechOnset() }
                     }
 
                     override fun partial(text: String) {
@@ -231,7 +221,7 @@ class Meeting(private val app: TingCue) {
                     }
 
                     override fun resume() {
-                        ui { cancel() }
+                        ui { cancelGeneration() }
                     }
 
                     override fun final(
@@ -255,7 +245,7 @@ class Meeting(private val app: TingCue) {
                                     confirmed = true
                                     deliver()
                                 }
-                            } else cancel()
+                            } else cancelGeneration()
                             if (text.isNotBlank() || pcm != null) {
                                 val line =
                                     addLine("room", text, pcm) { corrected ->
@@ -303,6 +293,18 @@ class Meeting(private val app: TingCue) {
         app.update()
     }
 
+    internal fun onSpeechOnset() {
+        if (phase != "active") return
+        cancelGeneration()
+        turn++
+        timings.keys().asSequence().toList().forEach { timings.remove(it) }
+        references = emptyList()
+        retrievedQuestion = ""
+        partial = ""
+        searchedAt = 0
+        app.update()
+    }
+
     private fun normalized(text: String) = text.filter { it.isLetterOrDigit() }.lowercase()
 
     private fun addLine(
@@ -329,11 +331,10 @@ class Meeting(private val app: TingCue) {
         return line
     }
 
-    private fun cancel() {
+    private fun cancelGeneration() {
         version++
         generation?.cancel()
         generation = null
-        speech.stop()
         confirmed = false
         spoken = false
         prepared = ""
@@ -357,7 +358,7 @@ class Meeting(private val app: TingCue) {
     }
 
     private fun begin(text: String, final: Boolean, excludeCurrent: Boolean = false) {
-        if (generation != null) cancel()
+        if (generation != null) cancelGeneration()
         question = text
         confirmed = final
         prepared = ""
@@ -434,7 +435,11 @@ class Meeting(private val app: TingCue) {
         latestRefs = preparedRefs
         delay = null
         addLine("coach", cue)
-        val token = version
+        // Mic onsets invalidate speculative replies. Only replacement playback or a
+        // session boundary invalidates the confirmed cue that is already on screen.
+        val token = ++playbackId
+        val cueTurn = turn
+        val cueEnd = endTime
         timings.put("ttsSubmitMs", SystemClock.elapsedRealtime() - endTime)
         speech.speak(
             cue,
@@ -442,9 +447,9 @@ class Meeting(private val app: TingCue) {
             {
                 val at = SystemClock.elapsedRealtime()
                 app.main.post {
-                    if (version == token && phase == "active") {
-                        val elapsed = at - endTime
-                        timings.put("ttsStartMs", elapsed)
+                    if (playbackId == token && phase == "active") {
+                        val elapsed = at - cueEnd
+                        if (turn == cueTurn) timings.put("ttsStartMs", elapsed)
                         delay = elapsed / 1000.0
                         app.update()
                     }
@@ -452,7 +457,7 @@ class Meeting(private val app: TingCue) {
             },
         ) { error ->
             if (error != null)
-                app.main.post { if (version == token && phase == "active") app.message(error) }
+                app.main.post { if (playbackId == token && phase == "active") app.message(error) }
         }
         app.update()
     }
@@ -460,7 +465,8 @@ class Meeting(private val app: TingCue) {
     fun stop(reason: String = "") {
         if (phase == "idle" || phase == "ending") return
         phase = "ending"
-        cancel()
+        speech.stop()
+        cancelGeneration()
         capture?.stop()
         if (reason.isNotBlank()) app.message(reason)
         if (capture == null) cleanup() else app.update()
@@ -468,9 +474,10 @@ class Meeting(private val app: TingCue) {
 
     private fun cleanup() {
         phase = "idle"
+        playbackId++
         capture = null
         partial = ""
-        cancel()
+        cancelGeneration()
         focus?.let { audio.abandonAudioFocusRequest(it) }
         focus = null
         speech.release()
