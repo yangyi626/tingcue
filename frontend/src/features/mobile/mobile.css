@@ -1,122 +1,914 @@
+/* TingCue Lite Mobile — Acoustic Minimalism */
 .mobileApp {
   min-height: 100dvh;
-  background: #f0f4f2;
-  color: #18372c;
-}
-.mobileApp main {
-  max-width: 760px;
-  padding: 12px 16px 56px;
-  margin: auto;
-}
-.mobileHead {
-  padding: 14px 20px;
+  background: #f5f5f2;
+  color: #14171a;
   display: flex;
+  flex-direction: column;
+  padding-bottom: calc(68px + env(safe-area-inset-bottom));
+}
+
+.mobileBoot {
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
+  padding: 24px;
 }
-.mobileHead strong {
-  font-size: 23px;
-  letter-spacing: -0.8px;
-}
-.mobileHead span {
-  font-weight: 400;
-  color: #507463;
-}
-.mobileHead select {
-  width: auto;
-}
-.mobileNav {
+
+.bootCard {
+  background: #ffffff;
+  border: 1px solid #e6e4df;
+  border-radius: 24px;
+  padding: 28px 24px;
+  text-align: center;
   display: flex;
-  gap: 8px;
-  margin: 0 0 18px;
-}
-.mobileNav button[aria-current="page"] {
-  color: white;
-  background: #1c614a;
-}
-.mobileHeading {
-  display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-}
-.mobileApp h1 {
-  font-size: 30px;
-  margin: 8px 0 16px;
-}
-.mobileApp .panel,
-.mobileCue {
-  margin: 12px 0;
-  padding: 18px;
-  border-radius: 14px;
-  overflow-wrap: anywhere;
-}
-.mobileApp h2 {
-  font-size: 19px;
-}
-.mobileCue {
-  background: #173f34;
-  color: white;
-  display: grid;
   gap: 10px;
 }
-.mobileCue p {
-  font-size: 21px;
+
+.mobileHead {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(245, 245, 242, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mobileBrand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mobileBrand strong {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.brandMark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: #0e1214;
+}
+
+.brandMark b {
+  width: 2.5px;
+  height: 7px;
+  border-radius: 999px;
+  background: #34d399;
+}
+
+.brandMark b:nth-child(2) {
+  height: 15px;
+  background: #6ee7b7;
+}
+
+.brandMark b:nth-child(3) {
+  height: 10px;
+}
+
+.brandMark b:nth-child(4) {
+  height: 5px;
+}
+
+.liteBadge {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #d1fae5;
+  color: #065f46;
+}
+
+.headActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pinnedPill {
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  min-height: 30px;
+}
+
+.langSelect {
+  width: auto;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: #ffffff;
+  border: 1px solid #e6e4df;
+}
+
+.mobileMain {
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 4px 14px 24px;
+}
+
+.mobileStack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mobileNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 13px;
+}
+
+.mobileNotice button {
+  padding: 4px 10px;
+  font-size: 12px;
+  min-height: 30px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+}
+
+/* Obsidian Acoustic Cue Stage */
+.mobileCue {
+  position: relative;
+  overflow: hidden;
+  border-radius: 24px;
+  padding: 18px;
+  color: #f8fafc;
+  background: radial-gradient(
+    120% 100% at 50% 0%,
+    #172622 0%,
+    #0e1214 58%,
+    #0a0d0e 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 16px 36px -14px rgba(10, 13, 14, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mobileCue.phase-active::before {
+  content: "";
+  position: absolute;
+  inset: -40% -20% auto -20%;
+  height: 160px;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(16, 185, 129, 0.24) 0%,
+    rgba(16, 185, 129, 0) 70%
+  );
+  pointer-events: none;
+}
+
+.stageTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stageChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #d6d3d1;
+}
+
+.stageDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #a8a29e;
+}
+
+.stageChip.active {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.3);
+  color: #6ee7b7;
+}
+
+.stageChip.active .stageDot {
+  background: #34d399;
+}
+
+.outputBadge {
+  font-size: 11px;
+  color: #a8a29e;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.stageContext {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.contextPill {
+  border: 0;
+  border-radius: 9px;
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e7e5e4;
+}
+
+.contextPill.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.contextPill.accent {
+  background: rgba(16, 185, 129, 0.16);
+  color: #a7f3d0;
+}
+
+.stageWave {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.stageWaveBar {
+  width: 3px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.mobileCue.phase-active .stageWaveBar {
+  background: rgba(52, 211, 153, 0.85);
+  animation: mobileWave 1.15s ease-in-out infinite;
+}
+
+@keyframes mobileWave {
+  0%,
+  100% {
+    height: 6px;
+  }
+  50% {
+    height: 28px;
+  }
+}
+
+.cueBox {
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  padding: 14px 16px;
+}
+
+.cueMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.cueMeta small {
+  font-size: 11px;
+  font-weight: 600;
+  color: #6ee7b7;
+}
+
+.cueMeta .cueDelay {
+  color: #94a3b8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.cueText {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
   line-height: 1.45;
-  margin: 6px 0 10px;
+  color: #ffffff;
+  overflow-wrap: anywhere;
 }
-.mobileCue .primary {
-  background: #b8f2d0;
-  color: #143b2d;
+
+.cuePlaceholder {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #a8a29e;
 }
-.mobileCue small {
-  color: #cff0de;
+
+.cueRefs {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
-.mobileApp details {
-  margin: 12px 0;
+
+.refPill {
+  border: 1px solid rgba(129, 140, 248, 0.35);
+  background: rgba(99, 102, 241, 0.2);
+  color: #c7d2fe;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 9px;
+  min-height: 30px;
 }
-.mobileApp summary {
-  cursor: pointer;
-  padding: 8px 0;
+
+.stageControls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.stagePrimary {
+  flex: 1;
+  border: 0;
+  border-radius: 13px;
+  min-height: 46px;
+  font-size: 14px;
+  font-weight: 700;
+  background: #34d399;
+  color: #022c22;
+}
+
+.stagePrimary.isStop {
+  background: #f43f5e;
+  color: #ffffff;
+}
+
+.stageSecondary {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e7e5e4;
+  border-radius: 13px;
+  min-height: 46px;
+  padding: 0 14px;
+  font-size: 13px;
   font-weight: 600;
 }
-.mobileApp .settings fieldset {
-  min-width: 0;
+
+/* White Surface Cards */
+.mobileCard {
+  background: #ffffff;
+  border: 1px solid #e6e4df;
+  border-radius: 20px;
+  padding: 16px;
+  box-shadow: 0 1px 2px rgba(20, 23, 26, 0.04);
+  overflow-wrap: anywhere;
 }
+
+.mobileCard h2 {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #14171a;
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.cardHead h2 {
+  margin: 0;
+}
+
+.countBadge {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #7b848c;
+  background: #f3f3ef;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.cardDesc {
+  margin: -4px 0 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #5b636a;
+}
+
+/* Conversational Transcript */
+.transcriptStream {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bubbleRow {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.bubbleRow.role-coach {
+  align-items: flex-end;
+}
+
+.bubbleMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #7b848c;
+  padding: 0 4px;
+}
+
+.bubbleRow.role-coach .bubbleMeta {
+  color: #047857;
+}
+
+.asrTag {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #f3f3ef;
+  color: #5b636a;
+}
+
+.asrTag.asr-cloud {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.asrTag.asr-pending {
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.bubbleText {
+  margin: 0;
+  max-width: 92%;
+  padding: 10px 13px;
+  border-radius: 15px;
+  font-size: 14px;
+  line-height: 1.5;
+  background: #f4f4f1;
+  border: 1px solid #e7e5df;
+  color: #14171a;
+}
+
+.bubbleRow.role-coach .bubbleText {
+  background: #ecfdf5;
+  border-color: rgba(16, 185, 129, 0.28);
+  color: #064e3b;
+}
+
+.bubbleRow.isDraft .bubbleText {
+  background: #fffbeb;
+  border: 1px dashed rgba(245, 158, 11, 0.55);
+  color: #78350f;
+  font-style: italic;
+}
+
+/* Settings & Forms */
+.settingsGroup fieldset,
+.prefEditor {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.fieldBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.fieldLabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: #5b636a;
+}
+
+.fieldHint {
+  font-size: 12px;
+  color: #7b848c;
+  line-height: 1.45;
+}
+
+.segmentGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.segmentBtn {
+  padding: 9px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 11px;
+  background: #f5f5f2;
+  border: 1px solid #e6e4df;
+  color: #5b636a;
+}
+
+.segmentBtn.isSelected {
+  background: #14171a;
+  border-color: #14171a;
+  color: #ffffff;
+}
+
+.twoColFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
 .mobileApp input,
 .mobileApp select,
 .mobileApp textarea {
+  width: 100%;
   max-width: 100%;
+  font-size: 15px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: #f8f8f6;
+  border: 1px solid #e6e4df;
+  color: #14171a;
+}
+
+.keyRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid #f0efeb;
+}
+
+.keyButton {
+  font-size: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #f5f5f2;
+  border: 1px solid #e6e4df;
+}
+
+.keyButton.needsKey {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+
+.prefList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prefRow {
+  background: #f8f8f6;
+  border: 1px solid #e6e4df;
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prefRow p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.prefActions {
+  display: flex;
+  gap: 8px;
+}
+
+.prefActions button {
+  padding: 5px 10px;
+  font-size: 12px;
+  min-height: 30px;
+  border-radius: 8px;
+}
+
+.inlineActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.fullWidth {
+  width: 100%;
+}
+
+.darkBtn {
+  background: #14171a;
+  color: #ffffff;
+  border: 0;
+  border-radius: 12px;
+  padding: 10px 16px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.emeraldBtn {
+  background: #059669;
+  color: #ffffff;
+  border: 0;
+  border-radius: 11px;
+  padding: 9px 14px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.softEmeraldBtn {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dangerBtn {
+  background: #e11d48;
+  color: #ffffff;
+  border: 0;
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ghostDangerBtn {
+  background: transparent;
+  color: #7b848c;
+  border: 0;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+/* Prep & Library */
+.sectionTag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #047857;
+  margin-bottom: 8px;
+}
+
+.sectionTag.neutral {
+  background: #f3f3ef;
+  color: #5b636a;
+}
+
+.prepText {
+  margin: 0 0 10px;
+  font-size: 15px;
+  line-height: 1.55;
+  color: #14171a;
+}
+
+.quoteDetails summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: #4f46e5;
+}
+
+.quoteDetails blockquote {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-left: 3px solid #6366f1;
+  background: #eef2ff;
+  border-radius: 0 8px 8px 0;
+  font-size: 12px;
+  color: #312e81;
+}
+
+.docCard.isPinned {
+  border-color: #10b981;
+}
+
+.docTitle {
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: left;
   font-size: 16px;
+  font-weight: 700;
+  color: #14171a;
+  min-height: 0;
 }
-.mobileApp button {
-  min-height: 42px;
+
+.docExcerpt {
+  margin: 6px 0 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #5b636a;
 }
-.mobileNotice {
-  border-left: 3px solid #cc8032;
-  padding: 10px;
-  background: #fff6e9;
+
+.docActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 10px;
+  border-top: 1px solid #f0efeb;
 }
-.mobileApp .readerCover {
+
+.pendingBanner {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #92400e;
+}
+
+.noteComposer {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #f0efeb;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hitList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hitItem + .hitItem {
+  padding-top: 12px;
+  border-top: 1px solid #f0efeb;
+}
+
+.emptyCard {
+  text-align: center;
+  padding: 28px 18px;
+}
+
+.emptyText {
+  margin: 0;
+  font-size: 13px;
+  color: #7b848c;
+  text-align: center;
+}
+
+.privacyNote {
+  margin: 2px 4px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #7b848c;
+}
+
+/* Floating Bottom Tab Bar */
+.mobileTabBar {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-top: 1px solid #e6e4df;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+}
+
+.mobileTabBtn {
+  border: 0;
+  background: transparent;
+  color: #7b848c;
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 44px;
+  border-radius: 12px;
+  padding: 6px 4px;
+}
+
+.mobileTabBtn[aria-current="page"] {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+/* Reader Modal */
+.readerCover {
   position: fixed;
   inset: 0;
-  z-index: 5;
-  background: #edf4f0;
+  z-index: 50;
+  background: rgba(14, 18, 20, 0.48);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px;
+}
+
+.readerPane {
+  width: 100%;
+  max-width: 680px;
+  max-height: 85dvh;
+  background: #ffffff;
+  border-radius: 24px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 24px 64px rgba(14, 18, 20, 0.32);
+}
+
+.readerHead {
+  padding: 14px 18px;
+  border-bottom: 1px solid #e6e4df;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.readerHead h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.readerHead button {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+.readerText {
+  margin: 0;
+  padding: 18px;
   overflow: auto;
-}
-.mobileApp .readerPane {
-  padding: 20px;
-  max-width: 800px;
-  margin: auto;
-}
-.readerPane p {
+  font-size: 14px;
+  line-height: 1.75;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  color: #272c31;
 }
-.mobileApp .docTitle {
-  border: none;
-  background: none;
-  text-align: left;
-  padding: 0;
-  font-size: 19px;
-  font-weight: bold;
+
+.readerText mark {
+  background: #fef08a;
+  color: #14171a;
+  padding: 1px 4px;
+  border-radius: 4px;
 }

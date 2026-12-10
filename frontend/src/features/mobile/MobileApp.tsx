@@ -30,8 +30,14 @@ const errors: Record<string, [string, string]> = {
     "Preferences allow up to 1375 characters in total.",
   ],
   stale: ["偏好已被修改，请重新打开。", "This preference changed. Reopen it."],
-  voiceFailed: ["内置语音合成失败，请重试。", "The built-in voice could not synthesize this cue. Try again."],
-  audioFailed: ["播放失败，请检查手机的媒体输出后重试。", "Playback failed. Check your media output and try again."],
+  voiceFailed: [
+    "内置语音合成失败，请重试。",
+    "The built-in voice could not synthesize this cue. Try again.",
+  ],
+  audioFailed: [
+    "播放失败，请检查手机的媒体输出后重试。",
+    "Playback failed. Check your media output and try again.",
+  ],
   voiceLoading: ["正在准备内置语音…", "Preparing the built-in voice…"],
   voicePlaying: ["正在播放试听。", "Playing the sample."],
   voiceComplete: ["试听播放结束。", "Sample playback finished."],
@@ -45,11 +51,16 @@ const errors: Record<string, [string, string]> = {
   ],
   imported: ["文件已存入本机知识库。", "File added to the device library."],
 };
+
 type PickText = (zh: string, en: string) => string;
+type MobileTab = "session" | "prep" | "library" | "settings";
+
+const waveBars = Array.from({ length: 24 }, (_, i) => i);
+
 export function MobileApp() {
   const [s, set] = useState<MobileState>();
   const [error, fail] = useState("");
-  const [page, nav] = useState<"session" | "library">("session");
+  const [page, nav] = useState<MobileTab>("session");
   const [docs, setDocs] = useState<Doc[]>([]);
   const [pending, setPending] = useState(0);
   const [preparation, prep] = useState<Preparation>();
@@ -60,16 +71,19 @@ export function MobileApp() {
     offset: number;
     length: number;
   } | null>(null);
+
   const refresh = useCallback(() => {
     void native<MobileState>("state")
       .then(set)
-      .catch((e) => fail(e.message));
+      .catch((e: Error) => fail(e.message));
   }, []);
+
   useEffect(() => {
     refresh();
     window.addEventListener("tingcue-update", refresh);
     return () => window.removeEventListener("tingcue-update", refresh);
   }, [refresh]);
+
   const ready = !!s;
   useEffect(() => {
     if (!ready) return;
@@ -81,32 +95,46 @@ export function MobileApp() {
           setPending(p);
         }
       })
-      .catch((e) => fail(e.message));
+      .catch((e: Error) => fail(e.message));
     return () => {
       active = false;
     };
   }, [s?.revision, s?.phase, page, ready]);
+
   useEffect(() => {
     prep(undefined);
   }, [s?.scene, s?.lang, s?.topic, s?.pinned]);
-  if (!s)
+
+  if (!s) {
     return (
-      <main>
-        <h1>TingCue Lite</h1>
-        <p>{error || "正在启动 · Starting…"}</p>
-      </main>
+      <div className="mobileApp mobileBoot">
+        <div className="bootCard">
+          <div className="brandMark" aria-hidden="true">
+            <b />
+            <b />
+            <b />
+            <b />
+          </div>
+          <h1>TingCue Lite</h1>
+          <p>{error || "正在启动 · Starting…"}</p>
+        </div>
+      </div>
     );
+  }
+
   const state = s;
   const t = translator(s.ui);
   const l: PickText = (zh, en) => (s.ui === "zh" ? zh : en);
   const cmd = (method: string, args?: Record<string, unknown>) =>
-    native(method, args).catch((e) => {
+    native(method, args).catch((e: Error) => {
       fail(e.message);
     });
+
   const prefs = (patch: Record<string, string | boolean>) => {
     set({ ...state, ...patch });
     void cmd("settings", patch);
   };
+
   const code = error || s.notice;
   const message =
     code in errors
@@ -114,6 +142,7 @@ export function MobileApp() {
       : Object.hasOwn(words, code)
         ? t(code as Message)
         : code;
+
   async function open(id: string, offset = 0, length = 0) {
     try {
       const d = await native<{ title: string; text: string } | null>("read", {
@@ -124,6 +153,7 @@ export function MobileApp() {
       fail((e as Error).message);
     }
   }
+
   async function prepare() {
     setPreparing(true);
     fail("");
@@ -135,37 +165,58 @@ export function MobileApp() {
       setPreparing(false);
     }
   }
+
+  const pinnedDoc = docs.find((d) => d.id === s.pinned);
+  const langRoute = `${s.speechLang === "zh" ? "中" : "EN"} → ${s.lang === "zh" ? "中" : "EN"}`;
+
+  const tabs: { id: MobileTab; label: string }[] = [
+    { id: "session", label: l("聆听", "Live") },
+    { id: "prep", label: l("备稿", "Prep") },
+    { id: "library", label: t("library") },
+    { id: "settings", label: l("设置", "Settings") },
+  ];
+
   return (
-    <div className="mobileApp">
+    <div className="mobileApp" data-phase={s.phase}>
       <header className="mobileHead">
-        <strong>
-          TingCue <span>Lite</span>
-        </strong>
-        <select
-          aria-label="Interface language"
-          value={s.ui}
-          onChange={(e) => prefs({ ui: e.target.value })}
-        >
-          <option value="zh">中文</option>
-          <option value="en">English</option>
-        </select>
-      </header>
-      <main>
-        <nav className="mobileNav">
-          {(["session", "library"] as const).map((v) => (
+        <div className="mobileBrand">
+          <i className="brandMark" aria-hidden="true">
+            <b />
+            <b />
+            <b />
+            <b />
+          </i>
+          <strong>TingCue</strong>
+          <span className="liteBadge">Lite</span>
+        </div>
+        <div className="headActions">
+          {pinnedDoc && (
             <button
-              key={v}
-              aria-current={v === page ? "page" : undefined}
-              onClick={() => nav(v)}
+              type="button"
+              className="pinnedPill"
+              onClick={() => nav("settings")}
             >
-              {t(v === "session" ? "live" : "library")}
+              {l("已固定资料", "Pinned")}
             </button>
-          ))}
-        </nav>
+          )}
+          <select
+            className="langSelect"
+            aria-label="Interface language"
+            value={s.ui}
+            onChange={(e) => prefs({ ui: e.target.value })}
+          >
+            <option value="zh">中文</option>
+            <option value="en">EN</option>
+          </select>
+        </div>
+      </header>
+
+      <main className="mobileMain">
         {message && (
-          <p role="status" className="mobileNotice">
-            {message}{" "}
+          <div role="status" className="mobileNotice">
+            <span>{message}</span>
             <button
+              type="button"
               onClick={() => {
                 fail("");
                 void cmd("dismiss");
@@ -173,117 +224,297 @@ export function MobileApp() {
             >
               {l("关闭", "Dismiss")}
             </button>
-          </p>
+          </div>
         )}
-        {page === "session" ? (
-          <>
-            <div className="mobileHeading">
-              <h1>{t("studio")}</h1>
-              <span className={"chip " + s.phase}>{t(s.phase)}</span>
-            </div>
-            <section className="mobileCue">
-              <small>{l("语音提示", "Spoken cue")}</small>
-              <p aria-live="polite">{s.cue || t("waiting")}</p>
-              {s.delay !== null && (
-                <small>
-                  {t("playerDelay")} · {s.delay.toFixed(2)} s
-                </small>
-              )}
-              {s.refs.length > 0 && (
-                <details>
-                  <summary>
-                    {l("本轮参考资料", "References for this cue")}
-                  </summary>
-                  {s.refs.map((r) => (
-                    <button
-                      key={r.id + r.offset}
-                      onClick={() => void open(r.id, r.offset, r.text.length)}
-                    >
-                      {r.title} · {l("第", "p.")}
-                      {r.page}
-                      {l("页", "")}
-                    </button>
-                  ))}
-                </details>
-              )}
-              <button
-                className="primary"
-                disabled={s.phase === "ending"}
-                onClick={() => void cmd(s.phase === "idle" ? "start" : "stop")}
-              >
-                {t(
-                  s.phase === "idle"
-                    ? "start"
-                    : s.phase === "connecting"
-                      ? "cancel"
-                      : s.phase === "active"
-                        ? "stop"
-                        : "ending",
+
+        {page === "session" && (
+          <div className="mobileStack">
+            <section className={`mobileCue phase-${s.phase}`}>
+              <div className="stageTop">
+                <span className={`stageChip ${s.phase}`}>
+                  <i className="stageDot" aria-hidden="true" />
+                  {t(s.phase)}
+                </span>
+                <span className="outputBadge">
+                  {l("当前媒体输出", "Media output")}
+                </span>
+              </div>
+
+              <div className="stageContext">
+                <button
+                  type="button"
+                  className="contextPill"
+                  onClick={() => nav("settings")}
+                >
+                  {t(s.scene)}
+                </button>
+                <button
+                  type="button"
+                  className="contextPill mono"
+                  onClick={() => nav("settings")}
+                >
+                  {langRoute}
+                </button>
+                {s.topic && (
+                  <button
+                    type="button"
+                    className="contextPill accent"
+                    onClick={() => nav("settings")}
+                  >
+                    # {s.topic}
+                  </button>
                 )}
-              </button>
-              {s.phase === "idle" && <button onClick={() => { fail(""); void cmd("previewVoice"); }}>
-                {l("试听播报", "Test audio")}
-              </button>}
-              <small>
-                {l("使用手机当前的媒体输出", "Uses your current media output")}
-              </small>
+              </div>
+
+              <div className="stageWave" aria-hidden="true">
+                {waveBars.map((i) => (
+                  <span
+                    key={i}
+                    className="stageWaveBar"
+                    style={{
+                      animationDelay: `${(i % 7) * 0.14}s`,
+                    }}
+                  />
+                ))}
+              </div>
+
+              <div className="cueBox">
+                <div className="cueMeta">
+                  <small>{l("耳机直出建议", "In-ear spoken cue")}</small>
+                  {s.delay !== null && (
+                    <small className="cueDelay">
+                      {t("playerDelay")} · {s.delay.toFixed(2)}s
+                    </small>
+                  )}
+                </div>
+                <p
+                  className={s.cue ? "cueText" : "cuePlaceholder"}
+                  aria-live="polite"
+                >
+                  {s.cue || t("waiting")}
+                </p>
+                {s.refs.length > 0 && (
+                  <div className="cueRefs">
+                    {s.refs.map((r) => (
+                      <button
+                        type="button"
+                        key={r.id + r.offset}
+                        className="refPill"
+                        onClick={() => void open(r.id, r.offset, r.text.length)}
+                      >
+                        {r.title} · {l("第", "p.")}
+                        {r.page}
+                        {l("页", "")}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="stageControls">
+                <button
+                  type="button"
+                  className={`stagePrimary ${s.phase === "active" ? "isStop" : ""}`}
+                  disabled={s.phase === "ending"}
+                  onClick={() =>
+                    void cmd(s.phase === "idle" ? "start" : "stop")
+                  }
+                >
+                  {t(
+                    s.phase === "idle"
+                      ? "start"
+                      : s.phase === "connecting"
+                        ? "cancel"
+                        : s.phase === "active"
+                          ? "stop"
+                          : "ending",
+                  )}
+                </button>
+                {s.phase === "idle" && (
+                  <button
+                    type="button"
+                    className="stageSecondary"
+                    onClick={() => {
+                      fail("");
+                      void cmd("previewVoice");
+                    }}
+                  >
+                    {l("试听播报", "Test audio")}
+                  </button>
+                )}
+              </div>
             </section>
-            <section className="panel settings">
+
+            <section className="mobileCard transcriptCard">
+              <div className="cardHead">
+                <h2>{t("transcript")}</h2>
+                <span className="countBadge">{s.lines.length}</span>
+              </div>
+              <div className="transcriptStream">
+                {s.lines.slice(-20).map((v, i) => (
+                  <div key={i} className={`bubbleRow role-${v.role}`}>
+                    <div className="bubbleMeta">
+                      <span>{t(v.role)}</span>
+                      {v.asr && (
+                        <span className={`asrTag asr-${v.asr}`}>
+                          {v.asr === "pending"
+                            ? l("定稿中", "Finalizing")
+                            : v.asr === "cloud"
+                              ? l("云端定稿", "Cloud final")
+                              : l("本机兜底", "Local fallback")}
+                        </span>
+                      )}
+                    </div>
+                    <p className="bubbleText">{v.text}</p>
+                  </div>
+                ))}
+                {s.partial && (
+                  <div className="bubbleRow role-room isDraft">
+                    <div className="bubbleMeta">
+                      <span>{t("streamingDraft")}</span>
+                    </div>
+                    <p className="bubbleText">{s.partial}</p>
+                  </div>
+                )}
+                {!s.lines.length && !s.partial && (
+                  <p className="emptyText">{t("emptyFeed")}</p>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {page === "prep" && (
+          <div className="mobileStack">
+            <section className="mobileCard">
+              <h2>{l("会前准备 · Hermes", "Pre-meeting Prep · Hermes")}</h2>
+              <p className="cardDesc">
+                {l(
+                  "基于选中或召回的历史笔记，提前生成开场白与可能遇到的追问。",
+                  "Draft an opening and likely follow-ups from your selected or recalled notes.",
+                )}
+              </p>
+              <button
+                type="button"
+                className="darkBtn fullWidth"
+                disabled={preparing || s.phase !== "idle"}
+                onClick={() => void prepare()}
+              >
+                {preparing
+                  ? l("正在准备…", "Preparing…")
+                  : l("根据笔记准备发言", "Prepare from notes")}
+              </button>
+            </section>
+
+            {preparation ? (
+              <div className="mobileStack">
+                <section className="mobileCard">
+                  <span className="sectionTag">{t("opening")}</span>
+                  <p className="prepText">{preparation.opening.text}</p>
+                  <details className="quoteDetails">
+                    <summary>
+                      {preparation.sources[preparation.opening.source - 1]
+                        ?.title ?? l("原文出处", "Source")}
+                    </summary>
+                    <blockquote>{preparation.opening.quote}</blockquote>
+                  </details>
+                </section>
+
+                {preparation.questions.map((v, i) => (
+                  <section key={i} className="mobileCard">
+                    <span className="sectionTag neutral">Q{i + 1}</span>
+                    <p className="prepText">{v.text}</p>
+                    <details className="quoteDetails">
+                      <summary>
+                        {preparation.sources[v.source - 1]?.title ??
+                          l("原文出处", "Source")}
+                      </summary>
+                      <blockquote>{v.quote}</blockquote>
+                    </details>
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <div className="mobileCard emptyCard">
+                <p className="emptyText">
+                  {l(
+                    "点击上方按钮，结合本机知识库生成带原文出处的发言准备。",
+                    "Tap above to generate a source-backed opening and follow-ups.",
+                  )}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {page === "library" && (
+          <Library
+            docs={docs}
+            pinnedId={s.pinned}
+            working={s.working}
+            pending={pending}
+            l={l}
+            fail={fail}
+            open={open}
+            select={(id) => {
+              prefs({ pinned: s.pinned === id ? "" : id });
+              if (s.pinned !== id) nav("session");
+            }}
+            idle={s.phase === "idle"}
+          />
+        )}
+
+        {page === "settings" && (
+          <div className="mobileStack">
+            <section className="mobileCard settingsGroup">
               <h2>{t("setup")}</h2>
               <fieldset disabled={s.phase !== "idle"}>
-                <label>
-                  {l("模型服务", "Model provider")}
-                  <button className="keyButton" onClick={() => void cmd("key")}>
-                    DeepSeek ·{" "}
-                    {s.key
-                      ? l("已配置，更改密钥", "Configured · change key")
-                      : l("配置 API Key", "Set API key")}
-                  </button>
-                </label>
-                <label>
-                  {t("scene")}
-                  <select
-                    value={s.scene}
-                    onChange={(e) => prefs({ scene: e.target.value })}
-                  >
+                <div className="fieldBlock">
+                  <span className="fieldLabel">{t("scene")}</span>
+                  <div className="segmentGrid">
                     {scenarios.map((v) => (
-                      <option key={v} value={v}>
+                      <button
+                        type="button"
+                        key={v}
+                        className={`segmentBtn ${s.scene === v ? "isSelected" : ""}`}
+                        onClick={() => prefs({ scene: v })}
+                      >
                         {t(v)}
-                      </option>
+                      </button>
                     ))}
-                  </select>
-                </label>
-                <label>
-                  {l("现场发言语言", "Spoken language")}
-                  <select
-                    value={s.speechLang}
-                    onChange={(e) => prefs({ speechLang: e.target.value })}
-                  >
-                    <option value="zh">{l("普通话（支持中英混说）", "Mandarin (with English terms)")}</option>
-                    <option value="en">English</option>
-                  </select>
-                </label>
-                <label>
-                  {l("转写方式", "Transcription")}
-                  <select value={s.cloudAsr ? "cloud" : "local"}
-                    onChange={(e) => prefs({ cloudAsr: e.target.value === "cloud" })}>
-                    <option value="local">{l("仅本机转写", "On-device only")}</option>
-                    <option value="cloud">{l("本机实时字幕 + DeepSeek 逐句定稿", "Live on device + DeepSeek final transcript")}</option>
-                  </select>
-                  {s.cloudAsr && <small>{l("聆听时，每句话的原音会发给 DeepSeek 转写，按音频时长计费。", "While listening, each spoken segment is sent to DeepSeek and billed by audio duration.")}</small>}
-                </label>
-                <label>
-                  {t("output")}
-                  <select
-                    value={s.lang}
-                    onChange={(e) => prefs({ lang: e.target.value })}
-                  >
-                    <option value="zh">中文</option>
-                    <option value="en">English</option>
-                  </select>
-                </label>
-                <label>
-                  {t("topic")}
+                  </div>
+                </div>
+
+                <div className="twoColFields">
+                  <label className="fieldBlock">
+                    <span className="fieldLabel">
+                      {l("现场发言语言", "Spoken language")}
+                    </span>
+                    <select
+                      value={s.speechLang}
+                      onChange={(e) => prefs({ speechLang: e.target.value })}
+                    >
+                      <option value="zh">
+                        {l("普通话（中英混）", "Mandarin (+ EN)")}
+                      </option>
+                      <option value="en">English</option>
+                    </select>
+                  </label>
+
+                  <label className="fieldBlock">
+                    <span className="fieldLabel">{t("output")}</span>
+                    <select
+                      value={s.lang}
+                      onChange={(e) => prefs({ lang: e.target.value })}
+                    >
+                      <option value="zh">中文</option>
+                      <option value="en">English</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label className="fieldBlock">
+                  <span className="fieldLabel">{t("topic")}</span>
                   <input
                     maxLength={100}
                     value={s.topic}
@@ -291,8 +522,9 @@ export function MobileApp() {
                     onChange={(e) => prefs({ topic: e.target.value })}
                   />
                 </label>
-                <label>
-                  {t("reference")}
+
+                <label className="fieldBlock">
+                  <span className="fieldLabel">{t("reference")}</span>
                   <select
                     value={s.pinned}
                     onChange={(e) => prefs({ pinned: e.target.value })}
@@ -307,85 +539,114 @@ export function MobileApp() {
                     ))}
                   </select>
                 </label>
-                <button disabled={preparing} onClick={() => void prepare()}>
-                  {preparing
-                    ? l("正在准备…", "Preparing…")
-                    : l("根据笔记准备发言", "Prepare from notes")}
-                </button>
               </fieldset>
-              {preparation && (
-                <div>
-                  <h3>{t("opening")}</h3>
-                  {[preparation.opening, ...preparation.questions].map(
-                    (v, i) => (
-                      <div key={i}>
-                        <p>{v.text}</p>
-                        <details>
-                          <summary>
-                            {preparation.sources[v.source - 1]?.title}
-                          </summary>
-                          <blockquote>{v.quote}</blockquote>
-                        </details>
-                      </div>
-                    ),
+            </section>
+
+            <section className="mobileCard settingsGroup">
+              <h2>{l("语音与模型服务", "Speech & Model")}</h2>
+              <fieldset disabled={s.phase !== "idle"}>
+                <label className="fieldBlock">
+                  <span className="fieldLabel">
+                    {l("转写方式", "Transcription")}
+                  </span>
+                  <select
+                    value={s.cloudAsr ? "cloud" : "local"}
+                    onChange={(e) =>
+                      prefs({ cloudAsr: e.target.value === "cloud" })
+                    }
+                  >
+                    <option value="local">
+                      {l("仅本机转写", "On-device only")}
+                    </option>
+                    <option value="cloud">
+                      {l(
+                        "本机实时字幕 + DeepSeek 逐句定稿",
+                        "Live on device + DeepSeek final transcript",
+                      )}
+                    </option>
+                  </select>
+                  {s.cloudAsr && (
+                    <small className="fieldHint">
+                      {l(
+                        "聆听时，每句话的原音会发给 DeepSeek 转写，按音频时长计费。",
+                        "While listening, each spoken segment is sent to DeepSeek and billed by audio duration.",
+                      )}
+                    </small>
                   )}
+                </label>
+
+                <div className="keyRow">
+                  <div>
+                    <span className="fieldLabel">
+                      {l("模型服务", "Model provider")}
+                    </span>
+                    <small className="fieldHint">
+                      DeepSeek ·{" "}
+                      {s.key ? l("已配置密钥", "Configured") : l("未配置", "Not set")}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className={`keyButton ${s.key ? "" : "needsKey"}`}
+                    onClick={() => void cmd("key")}
+                  >
+                    {s.key
+                      ? l("更改密钥", "Change key")
+                      : l("配置 API Key", "Set API key")}
+                  </button>
                 </div>
-              )}
-              <details>
-                <summary>{t("speakingPreferences")}</summary>
-                <Styles cue={s.cue} ui={s.ui} l={l} fail={fail} />
-              </details>
-              <p>
-                {l(
-                  "相关文字与偏好交给 DeepSeek 生成回复，笔记保存在本机。",
-                  "Relevant text and preferences go to DeepSeek. Notes stay on this device.",
-                )}
-              </p>
+              </fieldset>
             </section>
-            <section className="panel">
-              <h2>{t("transcript")}</h2>
-              {s.lines.slice(-20).map((v, i) => (
-                <p key={i}>
-                  <small>{t(v.role)}{v.asr && " · "}{v.asr === "pending" ? l("定稿中", "Finalizing") : v.asr === "cloud" ? l("云端定稿", "Cloud transcript") : v.asr === "fallback" ? l("云端未定稿，使用本机结果", "Cloud unavailable, using local result") : ""}</small>
-                  <br />
-                  {v.text}
-                </p>
-              ))}
-              {s.partial && (
-                <p>
-                  <small>{t("streamingDraft")}</small>
-                  <br />
-                  {s.partial}
-                </p>
-              )}
-              {!s.lines.length && !s.partial && <p>{t("emptyFeed")}</p>}
+
+            <section className="mobileCard settingsGroup">
+              <h2>{t("speakingPreferences")}</h2>
+              <Styles cue={s.cue} ui={s.ui} l={l} fail={fail} />
             </section>
-          </>
-        ) : (
-          <Library
-            docs={docs}
-            working={s.working}
-            pending={pending}
-            l={l}
-            fail={fail}
-            open={open}
-            select={(id) => {
-              prefs({ pinned: id });
-              nav("session");
-            }}
-            idle={s.phase === "idle"}
-          />
+
+            <p className="privacyNote">
+              {l(
+                "录音 PCM 仅在内存中处理，相关文字与偏好发给 DeepSeek 生成回复，笔记保存在本机。",
+                "Microphone audio stays in memory only. Relevant text and preferences go to DeepSeek; notes stay on this device.",
+              )}
+            </p>
+          </div>
         )}
       </main>
+
+      <nav className="mobileTabBar" aria-label={l("主导航", "Main navigation")}>
+        {tabs.map((tb) => (
+          <button
+            type="button"
+            key={tb.id}
+            className="mobileTabBtn"
+            aria-current={tb.id === page ? "page" : undefined}
+            onClick={() => nav(tb.id)}
+          >
+            <span>{tb.label}</span>
+          </button>
+        ))}
+      </nav>
+
       {reader && (
-        <div className="readerCover">
-          <section className="readerPane" role="dialog" aria-modal="true">
-            <button onClick={() => read(null)}>{l("返回", "Back")}</button>
-            <h2>{reader.title}</h2>
-            <p>
+        <div className="readerCover" onClick={() => read(null)}>
+          <section
+            className="readerPane"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="readerHead">
+              <h2>{reader.title}</h2>
+              <button type="button" onClick={() => read(null)}>
+                {l("返回", "Back")}
+              </button>
+            </div>
+            <p className="readerText">
               {reader.text.slice(0, reader.offset)}
               {reader.length > 0 && (
-                <mark ref={(node) => node?.scrollIntoView({ block: "center" })}>
+                <mark
+                  ref={(node) => node?.scrollIntoView({ block: "center" })}
+                >
                   {reader.text.slice(
                     reader.offset,
                     reader.offset + reader.length,
@@ -400,6 +661,7 @@ export function MobileApp() {
     </div>
   );
 }
+
 function Styles({
   cue,
   ui,
@@ -416,11 +678,13 @@ function Styles({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const t = translator(ui);
+
   useEffect(() => {
     void native<string[]>("prefs")
       .then(setItems)
-      .catch((e) => fail(e.message));
+      .catch((e: Error) => fail(e.message));
   }, [fail]);
+
   async function change(prev: string, next: string) {
     setBusy(true);
     try {
@@ -433,26 +697,34 @@ function Styles({
       setBusy(false);
     }
   }
+
   return (
-    <fieldset disabled={busy}>
-      {items.map((v) => (
-        <div className="prefRow" key={v}>
-          <p>{v}</p>
-          <button
-            onClick={() => {
-              setOld(v);
-              setText(v);
-            }}
-          >
-            {t("editPreference")}
-          </button>{" "}
-          <button onClick={() => void change(v, "")}>
-            {t("forgetPreference")}
-          </button>
+    <fieldset disabled={busy} className="prefEditor">
+      {items.length > 0 && (
+        <div className="prefList">
+          {items.map((v) => (
+            <div className="prefRow" key={v}>
+              <p>{v}</p>
+              <div className="prefActions">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOld(v);
+                    setText(v);
+                  }}
+                >
+                  {t("editPreference")}
+                </button>
+                <button type="button" onClick={() => void change(v, "")}>
+                  {t("forgetPreference")}
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
-      ))}
-      <label>
-        {t("speakingStyle")}
+      )}
+      <label className="fieldBlock">
+        <span className="fieldLabel">{t("speakingStyle")}</span>
         <textarea
           rows={2}
           maxLength={1375}
@@ -461,33 +733,40 @@ function Styles({
           placeholder={t("styleExample")}
         />
       </label>
-      <button
-        disabled={!text.trim()}
-        onClick={() => void change(old, text.trim())}
-      >
-        {t("rememberStyle")}
-      </button>
-      {cue && (
+      <div className="inlineActions">
         <button
-          onClick={() => {
-            setBusy(true);
-            void native<string>("suggest", { sample: cue })
-              .then((v) => {
-                setOld("");
-                setText(v);
-              })
-              .catch((e) => fail(e.message))
-              .finally(() => setBusy(false));
-          }}
+          type="button"
+          className="emeraldBtn"
+          disabled={!text.trim()}
+          onClick={() => void change(old, text.trim())}
         >
-          {l("从这一句提取偏好", "Suggest from this cue")}
+          {t("rememberStyle")}
         </button>
-      )}
+        {cue && (
+          <button
+            type="button"
+            onClick={() => {
+              setBusy(true);
+              void native<string>("suggest", { sample: cue })
+                .then((v) => {
+                  setOld("");
+                  setText(v);
+                })
+                .catch((e: Error) => fail(e.message))
+                .finally(() => setBusy(false));
+            }}
+          >
+            {l("从这一句提取偏好", "Suggest from this cue")}
+          </button>
+        )}
+      </div>
     </fieldset>
   );
 }
+
 function Library({
   docs,
+  pinnedId,
   working,
   pending,
   l,
@@ -497,6 +776,7 @@ function Library({
   idle,
 }: {
   docs: Doc[];
+  pinnedId: string;
   working: number;
   pending: number;
   l: PickText;
@@ -511,6 +791,7 @@ function Library({
   const [body, setBody] = useState("");
   const [remove, del] = useState("");
   const [writing, write] = useState(false);
+
   useEffect(() => {
     if (!search.trim()) {
       setHits([]);
@@ -522,45 +803,65 @@ function Library({
         .then((v) => {
           if (valid) setHits(v);
         })
-        .catch((e) => fail(e.message));
+        .catch((e: Error) => fail(e.message));
     }, 120);
     return () => {
       valid = false;
       clearTimeout(timer);
     };
   }, [search, docs, fail]);
+
   const action = (m: string, p?: Record<string, unknown>) =>
-    native(m, p).catch((e) => fail(e.message));
+    native(m, p).catch((e: Error) => fail(e.message));
+
   return (
-    <>
-      <h1>{l("知识库", "Library")}</h1>
-      <section className="panel settings">
-        <label>
-          {l("搜索原文", "Search notes and files")}
+    <div className="mobileStack">
+      <section className="mobileCard">
+        <label className="fieldBlock">
+          <span className="fieldLabel">
+            {l("搜索原文", "Search notes and files")}
+          </span>
           <input
             type="search"
             value={search}
+            placeholder={l("搜索标题或正文段落…", "Search titles or passages…")}
             onChange={(e) => setSearch(e.target.value)}
           />
         </label>
-        <button onClick={() => void action("import")} disabled={working > 0}>
-          {working
-            ? l("正在导入…", "Importing…")
-            : l("导入 TXT / PDF", "Import TXT / PDF")}
-        </button>{" "}
-        <button onClick={() => write(!writing)}>
-          {l("写笔记", "Write a note")}
-        </button>
+
+        <div className="inlineActions">
+          <button
+            type="button"
+            onClick={() => void action("import")}
+            disabled={working > 0}
+          >
+            {working
+              ? l("正在导入…", "Importing…")
+              : l("导入 TXT / PDF", "Import TXT / PDF")}
+          </button>
+          <button
+            type="button"
+            className="emeraldBtn"
+            onClick={() => write(!writing)}
+          >
+            {l("写笔记", "Write a note")}
+          </button>
+        </div>
+
         {pending > 0 && (
-          <p>
-            {l("待整理会话", "Pending meetings")} · {pending}{" "}
-            <button onClick={() => void action("retry")}>
+          <div className="pendingBanner">
+            <span>
+              {l("待整理会话", "Pending meetings")} · {pending}
+            </span>
+            <button type="button" onClick={() => void action("retry")}>
               {l("重试", "Retry")}
             </button>
-          </p>
+          </div>
         )}
+
         {writing && (
           <form
+            className="noteComposer"
             onSubmit={(e) => {
               e.preventDefault();
               void native("saveNote", {
@@ -572,11 +873,11 @@ function Library({
                   setBody("");
                   write(false);
                 })
-                .catch((e) => fail(e.message));
+                .catch((err: Error) => fail(err.message));
             }}
           >
-            <label>
-              {l("标题", "Title")}
+            <label className="fieldBlock">
+              <span className="fieldLabel">{l("标题", "Title")}</span>
               <input
                 maxLength={180}
                 required
@@ -584,65 +885,104 @@ function Library({
                 onChange={(e) => setTitle(e.target.value)}
               />
             </label>
-            <label>
-              {l("正文", "Note")}
+            <label className="fieldBlock">
+              <span className="fieldLabel">{l("正文", "Note")}</span>
               <textarea
+                rows={4}
                 required
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
               />
             </label>
-            <button disabled={!title.trim() || !body.trim()}>
+            <button
+              type="submit"
+              className="darkBtn"
+              disabled={!title.trim() || !body.trim()}
+            >
               {l("保存", "Save")}
             </button>
           </form>
         )}
       </section>
+
       {search.trim() ? (
-        <section className="panel">
-          {hits.length
-            ? hits.map((r) => (
-                <div key={r.id + r.offset}>
-                  <button onClick={() => open(r.id, r.offset, r.text.length)}>
+        <section className="mobileCard">
+          {hits.length ? (
+            <div className="hitList">
+              {hits.map((r) => (
+                <div className="hitItem" key={r.id + r.offset}>
+                  <button
+                    type="button"
+                    className="docTitle"
+                    onClick={() => open(r.id, r.offset, r.text.length)}
+                  >
                     {r.title}
                   </button>
-                  <p>{r.text}</p>
+                  <p className="docExcerpt">{r.text}</p>
                 </div>
-              ))
-            : l("没有找到相关段落。", "No matching passages.")}
+              ))}
+            </div>
+          ) : (
+            <p className="emptyText">
+              {l("没有找到相关段落。", "No matching passages.")}
+            </p>
+          )}
         </section>
       ) : docs.length ? (
-        docs.map((d) => (
-          <article key={d.id} className="panel">
-            <button className="docTitle" onClick={() => open(d.id)}>
-              {d.title}
-            </button>
-            <p>{d.excerpt}</p>
-            <button disabled={!idle} onClick={() => select(d.id)}>
-              {l("会中引用", "Use in session")}
-            </button>{" "}
-            <button
-              onClick={() => {
-                if (remove === d.id) {
-                  void action("delete", { id: d.id });
-                  del("");
-                } else del(d.id);
-              }}
+        docs.map((d) => {
+          const isPinned = pinnedId === d.id;
+          return (
+            <article
+              key={d.id}
+              className={`mobileCard docCard ${isPinned ? "isPinned" : ""}`}
             >
-              {remove === d.id
-                ? l("确认删除", "Confirm deletion")
-                : l("删除", "Delete")}
-            </button>
-          </article>
-        ))
+              <button
+                type="button"
+                className="docTitle"
+                onClick={() => open(d.id)}
+              >
+                {d.title}
+              </button>
+              <p className="docExcerpt">{d.excerpt}</p>
+              <div className="docActions">
+                <button
+                  type="button"
+                  className={isPinned ? "emeraldBtn" : "softEmeraldBtn"}
+                  disabled={!idle}
+                  onClick={() => select(d.id)}
+                >
+                  {isPinned
+                    ? l("已带入本场", "Pinned")
+                    : l("会中引用", "Use in session")}
+                </button>
+                <button
+                  type="button"
+                  className={remove === d.id ? "dangerBtn" : "ghostDangerBtn"}
+                  onClick={() => {
+                    if (remove === d.id) {
+                      void action("delete", { id: d.id });
+                      del("");
+                    } else del(d.id);
+                  }}
+                >
+                  {remove === d.id
+                    ? l("确认删除", "Confirm deletion")
+                    : l("删除", "Delete")}
+                </button>
+              </div>
+            </article>
+          );
+        })
       ) : (
-        <p className="empty">
-          {l(
-            "可以直接开始第一场会话，也可以先添加资料。",
-            "Start your first session or add reference material.",
-          )}
-        </p>
+        <div className="mobileCard emptyCard">
+          <p className="emptyText">
+            {l(
+              "可以直接开始第一场会话，也可以先添加资料。",
+              "Start your first session or add reference material.",
+            )}
+          </p>
+        </div>
       )}
-    </>
+    </div>
   );
 }

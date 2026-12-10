@@ -1,4 +1,4 @@
-TingCue Lite 0.1.4
+TingCue Lite 0.1.5
 Silero VAD (MIT), license in assets/vad/LICENSE. https://github.com/snakers4/silero-vad
 The mobile controller implements TingCue's task-specific coaching, recall and speaking-profile behavior. No Hermes or WeKnora server is packaged.
 Chinese overlapping Han-pair tokenization follows Tencent WeKnora v0.9.1 (MIT; see accompanying license).
