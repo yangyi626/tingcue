@@ -19,6 +19,7 @@ def main():
     parser.add_argument("serial", help="ADB serial of a dedicated disposable emulator")
     parser.add_argument("--emulator-sdk", type=Path, help="SDK containing emulator/lib")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--microphone-only", action="store_true", help="Run just the microphone, cloud ASR and playback check")
     args = parser.parse_args()
     if not args.serial.startswith("emulator-"):
         parser.error("Select a local emulator running the debug build.")
@@ -45,14 +46,15 @@ def main():
         discovery = subprocess.check_output(adb + ["emu", "avd", "discoverypath"], text=True).splitlines()[0].strip()
         config = dict(line.split("=", 1) for line in Path(discovery).read_text().splitlines() if "=" in line)
         keys = ["qa-model-key", "qa-comparison-key", "qa-audio-key"]
-        outputs = ["qa-comparison-results.json", "qa-mic-result.json"]
+        outputs = ["qa-mic-result.json"] if args.microphone_only else ["qa-comparison-results.json", "qa-mic-result.json"]
         files = ["cache/" + name for name in keys + outputs + ["qa-mic-ready"]]
         subprocess.run(private + ["rm", "-f", *files], check=True)
         try:
             for key in keys:
                 subprocess.run(private + ["sh", "-c", f"'umask 077; mkdir -p cache; cat > cache/{key}'"], input=secret, check=True)
             with (args.output / "instrumentation.txt").open("w") as log, grpc.insecure_channel("127.0.0.1:" + config["grpc.port"]) as channel:
-                proc = subprocess.Popen(adb + ["shell", "am", "instrument", "-w", "io.tingcue.lite.debug.test/androidx.test.runner.AndroidJUnitRunner"], stdout=log, stderr=log)
+                select = ["-e", "class", "io.tingcue.lite.MicrophoneTest"] if args.microphone_only else []
+                proc = subprocess.Popen(adb + ["shell", "am", "instrument", "-w", *select, "io.tingcue.lite.debug.test/androidx.test.runner.AndroidJUnitRunner"], stdout=log, stderr=log)
                 try:
                     until = time.monotonic() + 75
                     while time.monotonic() < until:

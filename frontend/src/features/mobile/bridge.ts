@@ -12,11 +12,13 @@ export interface MobileState {
   cue: string;
   delay: number | null;
   refs: MobileRef[];
-  lines: { role: "coach" | "room"; text: string }[];
+  lines: { role: "coach" | "room"; text: string; asr?: "pending" | "fallback" | "cloud" }[];
   notice: string;
   key: boolean;
   ui: Language;
   lang: Language;
+  speechLang: Language;
+  cloudAsr: boolean;
   topic: string;
   scene: Scenario;
   pinned: string;

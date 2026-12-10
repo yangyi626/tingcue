@@ -4,12 +4,20 @@ import android.content.Context
 import android.media.*
 import android.os.SystemClock
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 
 class Meeting(private val app: TingCue) {
     private val captureThread = Executors.newSingleThreadExecutor()
     private val persistence = Executors.newSingleThreadExecutor()
     private val liveRequests = Executors.newFixedThreadPool(2)
+    private val corrections =
+        ThreadPoolExecutor(2, 2, 0L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(2))
+    private lateinit var transcript: CloudTranscript
     private val retrieval = Executors.newSingleThreadExecutor()
     private val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val attributes =
@@ -31,7 +39,7 @@ class Meeting(private val app: TingCue) {
     private var spoken = false
     private var prepared = ""
     private var preparedRefs = listOf<Source>()
-    private var history = mutableListOf<String>()
+    private var history = mutableListOf<JSONObject>()
     private var references = listOf<Source>()
     private var retrievedQuestion = ""
     private var sessionRefs = listOf<Source>()
@@ -116,6 +124,17 @@ class Meeting(private val app: TingCue) {
         val topic = app.topic
         val lang = app.lang
         persistence.execute { app.library.start(topic, lang, session) }
+        val cloud = app.cloudAsr
+        transcript =
+            CloudTranscript(
+                app.library,
+                session,
+                persistence,
+                corrections,
+                Executor { action -> app.main.post(action) },
+                app.agent::transcribe,
+                app::retryArchive,
+            )
         turn = 0
         sessionRefs = emptyList()
         val pinAtStart = app.pinned
@@ -183,7 +202,8 @@ class Meeting(private val app: TingCue) {
                                     searchedAt = SystemClock.elapsedRealtime()
                                     val v = ++queryVersion
                                     val t = turn
-                                    val previousTurn = history.lastOrNull().orEmpty()
+                                    val previousTurn =
+                                        history.lastOrNull()?.optString("text").orEmpty()
                                     val initial = sessionRefs
                                     retrieval.execute {
                                         val refs =
@@ -214,29 +234,57 @@ class Meeting(private val app: TingCue) {
                         ui { cancel() }
                     }
 
-                    override fun final(text: String, end: Long, continued: Boolean) {
+                    override fun final(
+                        text: String,
+                        end: Long,
+                        continued: Boolean,
+                        pcm: ByteArray?,
+                    ) {
                         ui {
                             partial = ""
-                            if (text.isNotBlank()) {
-                                addLine("room", text)
-                                if (!continued && phase == "active") {
-                                    endTime = end
-                                    timings.put("confirmedMs", SystemClock.elapsedRealtime() - end)
-                                    if (question != text || generation == null) {
-                                        cancel()
-                                        begin(text, true)
-                                    } else {
-                                        confirmed = true
-                                        deliver()
-                                    }
-                                } else cancel()
-                                history.add(text)
-                                if (history.size > 10) history.removeAt(0)
+                            val finishedTurn = turn
+                            val canPrompt = !continued && phase == "active"
+                            if (canPrompt) {
+                                endTime = end
+                                timings.put("confirmedMs", SystemClock.elapsedRealtime() - end)
+                            }
+                            if (canPrompt && text.isNotBlank()) {
+                                if (normalized(question) != normalized(text) || generation == null)
+                                    begin(text, true)
+                                else {
+                                    confirmed = true
+                                    deliver()
+                                }
                             } else cancel()
+                            if (text.isNotBlank() || pcm != null) {
+                                val line =
+                                    addLine("room", text, pcm) { corrected ->
+                                        if (
+                                            session == id &&
+                                                turn == finishedTurn &&
+                                                phase == "active" &&
+                                                canPrompt
+                                        ) {
+                                            timings.put(
+                                                "cloudAsrMs",
+                                                SystemClock.elapsedRealtime() - end,
+                                            )
+                                            if (
+                                                !spoken && normalized(corrected) != normalized(text)
+                                            ) {
+                                                begin(corrected, true, excludeCurrent = true)
+                                            }
+                                        }
+                                    }
+                                history.add(line)
+                                if (history.size > 10) history.removeAt(0)
+                            }
                             app.update()
                         }
                     }
                 },
+                speechLang = app.speechLang,
+                cloudAsr = cloud,
             )
         capture = worker
         captureThread.execute {
@@ -255,11 +303,30 @@ class Meeting(private val app: TingCue) {
         app.update()
     }
 
-    private fun addLine(role: String, text: String) {
-        lines.add(obj("role" to role, "text" to text))
+    private fun normalized(text: String) = text.filter { it.isLetterOrDigit() }.lowercase()
+
+    private fun addLine(
+        role: String,
+        text: String,
+        pcm: ByteArray? = null,
+        onCorrected: (String) -> Unit = {},
+    ): JSONObject {
+        val line = obj("role" to role, "text" to text)
+        if (pcm != null) line.put("asr", "pending")
+        lines.add(line)
         if (lines.size > 120) lines.removeAt(0)
         val session = id
-        persistence.execute { app.library.line(session, role, text) }
+        transcript.append(role, text, pcm) { corrected ->
+            if (session == id) {
+                line.put("asr", if (corrected == null) "fallback" else "cloud")
+                if (corrected != null) {
+                    line.put("text", corrected)
+                    onCorrected(corrected)
+                }
+                app.update()
+            }
+        }
+        return line
     }
 
     private fun cancel() {
@@ -289,7 +356,7 @@ class Meeting(private val app: TingCue) {
         return initial
     }
 
-    private fun begin(text: String, final: Boolean) {
+    private fun begin(text: String, final: Boolean, excludeCurrent: Boolean = false) {
         if (generation != null) cancel()
         question = text
         confirmed = final
@@ -298,11 +365,13 @@ class Meeting(private val app: TingCue) {
         val token = Generation()
         generation = token
         val v = version
-        val previous = history.takeLast(8).joinToString("\n").takeLast(4500)
+        val priorTurns = if (excludeCurrent) history.dropLast(1) else history
+        val previous =
+            priorTurns.takeLast(8).joinToString("\n") { it.optString("text") }.takeLast(4500)
         val cached = if (retrievedQuestion == text) references else null
         val topic = app.topic
         val pin = app.pinned
-        val previousTurn = history.lastOrNull().orEmpty()
+        val previousTurn = priorTurns.lastOrNull()?.optString("text").orEmpty()
         val initial = sessionRefs
         val scene = app.scene
         val lang = app.lang
@@ -405,11 +474,7 @@ class Meeting(private val app: TingCue) {
         focus?.let { audio.abandonAudioFocusRequest(it) }
         focus = null
         speech.release()
-        val session = id
-        persistence.execute {
-            app.library.finish(session)
-            app.retryArchive()
-        }
+        transcript.close()
         closing?.invoke()
         closing = null
         app.update()

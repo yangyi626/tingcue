@@ -21,6 +21,7 @@ class MicrophoneTest {
         val file = File(ctx.cacheDir, "qa-audio-key")
         assumeTrue("Optional external emulator microphone fixture", file.isFile)
         assumeTrue("Use a clean debug-only test profile", !app.keys.configured())
+        val previousCloud = app.cloudAsr
         val fact = "预算减半时仅保留蓝鹭离线验票功能。"
         val activity =
             ins.startActivitySync(
@@ -41,7 +42,12 @@ class MicrophoneTest {
         try {
             app.keys.save(file.readText().trim())
             file.delete()
-            app.settings.edit().putString("topic", "预算").putString("lang", "zh").commit()
+            app.settings
+                .edit()
+                .putString("topic", "预算")
+                .putString("lang", "zh")
+                .putBoolean("cloudAsr", true)
+                .commit()
             app.library.line(previous, "room", "会议决定：" + fact)
             app.library.finish(previous)
             app.retryArchive()
@@ -79,6 +85,15 @@ class MicrophoneTest {
                 "Meeting cue did not start playing on the default media output",
                 await(15000) { app.meeting.delay != null },
             )
+            assertTrue(
+                "Cloud transcript did not reach the live feed",
+                await(12000) {
+                    app.meeting.lines.any {
+                        it.optString("asr") == "cloud" && it.optString("text").contains("功能")
+                    }
+                },
+            )
+            assertEquals(1, app.meeting.lines.count { it.optString("role") == "coach" })
             val data =
                 obj(
                     "room" to
@@ -102,6 +117,7 @@ class MicrophoneTest {
                 app.meeting.stop()
                 activity.finish()
             }
+            app.settings.edit().putBoolean("cloudAsr", previousCloud).commit()
             file.delete()
             ready.delete()
             app.keys.save("")

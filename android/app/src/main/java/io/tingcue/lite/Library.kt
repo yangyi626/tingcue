@@ -301,8 +301,19 @@ class Library(context: Context, name: String = "tingcue.db") {
         id.also { exec("INSERT INTO meetings VALUES(?,?,?,'active')", it, topic, lang) }
 
     @Synchronized
-    fun line(id: String, role: String, text: String) =
+    fun line(id: String, role: String, text: String): Long {
         exec("INSERT INTO turns(meeting,role,body) VALUES(?,?,?)", id, role, text)
+        return rows("SELECT last_insert_rowid()") { it.getLong(0) }.single()
+    }
+
+    @Synchronized
+    fun correct(id: String, row: Long, text: String) =
+        exec(
+            "UPDATE turns SET body=? WHERE meeting=? AND n=? AND role='room'",
+            text,
+            id,
+            row.toString(),
+        )
 
     @Synchronized
     fun finish(id: String) = exec("UPDATE meetings SET state='pending' WHERE id=?", id)

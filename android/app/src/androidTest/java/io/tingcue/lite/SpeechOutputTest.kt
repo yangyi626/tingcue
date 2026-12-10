@@ -22,50 +22,45 @@ class SpeechOutputTest {
 
     @Test
     fun localModelSpeaksMandarinAndEnglish() {
-        val asr = Capture.recognizer(ctx)
-        try {
-            for ((line, expected) in
-                listOf(
-                    "我们先讨论项目预算。" to listOf("项目", "预算", "讨论"),
-                    "Please check the ticket before Monday." to
-                        listOf("check", "ticket", "before", "monday"),
-                )) {
-                val tts = openSpeech(ctx, if (line.startsWith("Please")) "en" else "zh")
-                val wave =
-                    try {
-                        tts.generate(line, 0, 1.0f)
-                    } finally {
-                        tts.release()
-                    }
-                assertTrue(wave.samples.any { kotlin.math.abs(it) > 0.01f })
-                val stream = asr.createStream()
+        for ((line, expected) in
+            listOf(
+                "我们先讨论项目预算。" to listOf("项目", "预算", "讨论"),
+                "Please check the ticket before Monday." to
+                    listOf("check", "ticket", "before", "monday"),
+            )) {
+            val language = if (line.startsWith("Please")) "en" else "zh"
+            val tts = openSpeech(ctx, language)
+            val wave =
                 try {
-                    stream.acceptWaveform(FloatArray(wave.sampleRate / 4), wave.sampleRate)
-                    val block = wave.sampleRate / 20
-                    for (offset in wave.samples.indices step block) {
-                        stream.acceptWaveform(
-                            wave.samples.copyOfRange(
-                                offset,
-                                minOf(offset + block, wave.samples.size),
-                            ),
-                            wave.sampleRate,
-                        )
-                        while (asr.isReady(stream)) asr.decode(stream)
-                    }
-                    stream.acceptWaveform(FloatArray(wave.sampleRate), wave.sampleRate)
-                    stream.inputFinished()
-                    while (asr.isReady(stream)) asr.decode(stream)
-                    val transcript = asr.getResult(stream).text.lowercase()
-                    assertTrue(
-                        "Expected $expected in $transcript",
-                        expected.count { it in transcript } >= 2,
-                    )
+                    tts.generate(line, 0, 1.0f)
                 } finally {
-                    stream.release()
+                    tts.release()
                 }
+            assertTrue(wave.samples.any { kotlin.math.abs(it) > 0.01f })
+            val asr = Capture.recognizer(ctx, language)
+            val stream = asr.createStream()
+            try {
+                stream.acceptWaveform(FloatArray(wave.sampleRate / 4), wave.sampleRate)
+                val block = wave.sampleRate / 20
+                for (offset in wave.samples.indices step block) {
+                    stream.acceptWaveform(
+                        wave.samples.copyOfRange(offset, minOf(offset + block, wave.samples.size)),
+                        wave.sampleRate,
+                    )
+                    while (asr.isReady(stream)) asr.decode(stream)
+                }
+                stream.acceptWaveform(FloatArray(wave.sampleRate), wave.sampleRate)
+                stream.inputFinished()
+                while (asr.isReady(stream)) asr.decode(stream)
+                val transcript = asr.getResult(stream).text.lowercase()
+                assertTrue(
+                    "Expected $expected in $transcript",
+                    expected.count { it in transcript } >= 2,
+                )
+            } finally {
+                stream.release()
+                asr.release()
             }
-        } finally {
-            asr.release()
         }
     }
 

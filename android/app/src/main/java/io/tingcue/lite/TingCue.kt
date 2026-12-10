@@ -25,6 +25,12 @@ class TingCue : Application() {
     val lang
         get() = settings.getString("lang", "zh") ?: "zh"
 
+    val cloudAsr
+        get() = settings.getBoolean("cloudAsr", false)
+
+    val speechLang
+        get() = settings.getString("speechLang", "zh") ?: "zh"
+
     val scene
         get() = settings.getString("scene", "discussion") ?: "discussion"
 

@@ -109,6 +109,162 @@ class MobileIntegrationTest {
     }
 
     @Test
+    fun archiveUsesCorrectedRowsInOrderAndKeepsOfflineDrafts() {
+        val name = "qa-asr-" + UUID.randomUUID() + ".db"
+        val db = Library(ctx, name)
+        try {
+            val jobs = mutableListOf<Runnable>()
+            val inline = java.util.concurrent.Executor { it.run() }
+            val session = db.start("", "zh")
+            var archives = 0
+            val result = mutableListOf<String?>()
+            val transcript =
+                CloudTranscript(
+                    db,
+                    session,
+                    inline,
+                    java.util.concurrent.Executor { jobs.add(it) },
+                    inline,
+                    { data ->
+                        when (data[0].toInt()) {
+                            1 -> "项目预算减半"
+                            2 -> "保留验票功能"
+                            else -> throw java.io.IOException("timeout")
+                        }
+                    },
+                    { archives++ },
+                )
+            transcript.append("room", "项目预赛", byteArrayOf(1)) { result.add(it) }
+            transcript.append("room", "", byteArrayOf(2)) { result.add(it) }
+            transcript.append("room", "第三句", byteArrayOf(3)) { result.add(it) }
+            transcript.append("room", "仅本机", null) { fail("Unexpected upload") }
+            transcript.close()
+            jobs[2].run()
+            jobs[1].run()
+            assertTrue(db.pending().isEmpty())
+            jobs[0].run()
+            assertEquals(1, archives)
+            assertEquals(listOf(null, "保留验票功能", "项目预算减半"), result)
+            assertEquals("项目预算减半\n保留验票功能\n第三句\n仅本机", db.pending().single().text)
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun quietMandarinSurvivesTheMicrophoneGateAndFinalFlush() {
+        val original =
+            instrumentation.context.assets.open("budget-question.pcm").use { it.readBytes() }
+        val input = ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val quiet = ShortArray(input.remaining()) { (input.get().toInt() / 20).toShort() }
+        val partials = mutableListOf<String>()
+        val turns = mutableListOf<String>()
+        val capture =
+            Capture(
+                ctx,
+                object : CaptureEvents {
+                    override fun ready() {}
+
+                    override fun onset() {}
+
+                    override fun partial(text: String) {
+                        partials.add(text)
+                    }
+
+                    override fun candidate(text: String) {}
+
+                    override fun resume() {}
+
+                    override fun final(
+                        text: String,
+                        end: Long,
+                        continued: Boolean,
+                        pcm: ByteArray?,
+                    ) {
+                        assertNull("Offline mode must not retain an upload buffer", pcm)
+                        turns.add(text)
+                    }
+                },
+            )
+        val model = Capture.recognizer(ctx)
+        try {
+            fun replay(audio: ShortArray) {
+                var offset = 0
+                capture.process(model) { block ->
+                    val n = minOf(block.size, audio.size - offset)
+                    audio.copyInto(block, 0, offset, offset + n)
+                    offset += n
+                    n
+                }
+            }
+            replay(ShortArray(32000))
+            assertTrue(turns.isEmpty())
+            replay(quiet)
+            val text = turns.joinToString("")
+            assertTrue("No incremental text before final", partials.isNotEmpty())
+            assertTrue("Lost quiet words: $text", "预算" in text && "保留" in text && "功能" in text)
+        } finally {
+            model.release()
+        }
+    }
+
+    @Test
+    fun cloudGateRejectsContinuousHumAndKeepsUnamplifiedSpeech() {
+        val data = instrumentation.context.assets.open("budget-question.pcm").use { it.readBytes() }
+        val source = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val speech = ShortArray(source.remaining()) { (source.get().toInt() / 8).toShort() }
+        val hum =
+            ShortArray(16000 * 8) {
+                (390 * kotlin.math.sin(2 * Math.PI * 180 * it / 16000)).toInt().toShort()
+            }
+        val turns = mutableListOf<ByteArray>()
+        val events =
+            object : CaptureEvents {
+                override fun ready() {}
+
+                override fun onset() {}
+
+                override fun partial(text: String) {}
+
+                override fun candidate(text: String) {}
+
+                override fun resume() {}
+
+                override fun final(text: String, end: Long, continued: Boolean, pcm: ByteArray?) {
+                    turns.add(requireNotNull(pcm))
+                }
+            }
+        val capture = Capture(ctx, events, cloudAsr = true)
+        val model = Capture.recognizer(ctx)
+        try {
+            fun replay(audio: ShortArray) {
+                var offset = 0
+                capture.process(model) { block ->
+                    val n = minOf(block.size, audio.size - offset)
+                    audio.copyInto(block, 0, offset, offset + n)
+                    offset += n
+                    n
+                }
+            }
+            replay(hum)
+            assertTrue("Steady hum triggered cloud upload", turns.isEmpty())
+            replay(speech + ShortArray(16000))
+            assertTrue("Quiet question was missed", turns.isNotEmpty())
+            val peak = speech.maxOf { kotlin.math.abs(it.toInt()) }
+            val uploadedPeak =
+                turns.maxOf { pcm ->
+                    val samples =
+                        ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                    (0 until samples.limit()).maxOf { kotlin.math.abs(samples.get(it).toInt()) }
+                }
+            assertEquals("Upload must preserve original microphone levels", peak, uploadedPeak)
+        } finally {
+            model.release()
+        }
+    }
+
+    @Test
     fun bundledModelDecodesActualMandarinPcm() {
         val model = Capture.recognizer(ctx)
         val stream = model.createStream()

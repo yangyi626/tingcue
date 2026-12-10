@@ -37,6 +37,30 @@ class Agent(private val credentials: Credentials) {
             .callTimeout(40, TimeUnit.SECONDS)
             .build()
 
+    fun transcribe(pcm: ByteArray): String {
+        val form =
+            okhttp3.MultipartBody.Builder()
+                .setType(okhttp3.MultipartBody.FORM)
+                .addFormDataPart(
+                    "file",
+                    "turn.wav",
+                    pcmWave(pcm).toRequestBody("audio/wav".toMediaType()),
+                )
+                .build()
+        val req =
+            Request.Builder()
+                .url("https://api.deepseek.com/v1/tools/asr")
+                .header("Authorization", "Bearer " + credentials.read())
+                .post(form)
+                .build()
+        val call = http.newCall(req)
+        call.timeout().timeout(6, TimeUnit.SECONDS)
+        return call.execute().use {
+            if (!it.isSuccessful) throw IOException("provider")
+            JSONObject(it.body?.string() ?: error("provider")).getString("text").trim()
+        }
+    }
+
     fun generate(
         task: String,
         input: JSONObject,

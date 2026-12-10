@@ -2,13 +2,39 @@
 
 ## 手机安装和使用
 
-将 [TingCue Lite 0.1.2 arm64 APK](https://github.com/yangyi626/tingcue/releases/download/v0.1.2/TingCue-Lite-0.1.2-arm64.apk) 传到 Android 8.0 或更高版本的 64 位 ARM 手机。已安装 0.1.0 或 0.1.1 的设备可以直接覆盖安装。0.1.1 发布页沿用的旧 APK 文件名也提供同一份 0.1.2 修复包。
+下载 [TingCue Lite 0.1.4 arm64 APK](https://github.com/yangyi626/tingcue/releases/download/v0.1.4/TingCue-Lite-0.1.4-arm64.apk)，在 Android 8.0 或更高版本的 64 位 ARM 手机上安装。已安装同签名旧版的设备可以覆盖安装。
 
 1. 在「会话设置 → AI 回复语言」选择中文或 English，回到上方点击「试听播报」。试听使用内置语音，无需填写 Key、打开麦克风或下载语音包。
 2. 实时会话需要自己的 DeepSeek API Key。填好后点击「开始聆听」并允许麦克风权限。Android 13+ 可允许通知以便从通知栏结束会话。
 3. 设置发言偏好或从知识库导入 UTF-8 TXT / 含文本层的 PDF。试听和会中提示均走当前媒体输出。手机选择扬声器时会外放，选择蓝牙耳机时从耳机播放。
 
-TingCue Lite 的 Agent 在手机组织证据、偏好和当前问题，通过 HTTPS 调用 DeepSeek。应用只在用户开启的会话中采集环境音。Zipformer 在设备上实时转写，随包的量化 MeloTTS 和 VITS LJS 分别在手机合成中文和英文，AudioTrack 使用系统当前媒体输出，录音 PCM 仅在内存中处理。相关转写、笔记或表达偏好会发送给所选云模型。会后抽取失败时本机保留定稿转写，可在知识库点击重试。应用私有存储随卸载或清除数据而移除。此版不含跨设备同步。
+TingCue Lite 的 Agent 在手机组织证据、偏好和当前问题，通过 HTTPS 调用 DeepSeek。应用只在用户开启的会话中采集环境音。手机使用流式 Paraformer 转写普通话，使用英语 Zipformer 转写英文，随包的量化 MeloTTS 和 VITS LJS 分别在手机合成中文和英文，AudioTrack 使用系统当前媒体输出，录音 PCM 仅在内存中处理。相关转写、笔记或表达偏好会发送给所选云模型。会后抽取失败时本机保留定稿转写，可在知识库点击重试。应用私有存储随卸载或清除数据而移除。此版不含跨设备同步。
+
+## 0.1.4 云端逐句定稿
+
+在「会话设置 → 转写方式」选择「本机实时字幕 + DeepSeek 逐句定稿」。首次安装和升级都保留本机转写作为默认值。云端模式复用已有 DeepSeek Key，按音频时长计费，界面语言、现场发言语言和 AI 回复语言可分别设置。
+
+云端模式用 Silero VAD 检测人声，同时在手机显示草稿、检索笔记。每个语段结束时，手机将包含句首缓冲的 16 kHz 原始单声道 PCM 封装为 WAV，从内存发给 [DeepSeek ASR](https://api-docs.deepseek.com/zh-cn/guides/asr/)。手机不写录音文件。定稿会替换对应行，笔记使用替换后的文字。耳机提示可以先用本地文字生成，云端改词若在提示提交播放前到达，会用修正后的问题重新生成。已提交播放的提示不会因同一句的修订再次播报。
+
+网络失败、单次请求超时（6 秒）或等待队列已满时，该行使用本机草稿并显示状态。用户可立即开始下一场会话，上一场的定稿完成或回落到本机结果后再归档。如果应用进程意外退出，下次启动会从已写入的文字恢复归档。
+
+按下文相同的 24 段普通话测试音频在开发机逐个提交完整文件，DeepSeek 返回的文字共 60 个编辑错误 / 783 个参考字（7.7%），本地 0.1.3 为 75 个（9.6%）。这组结果衡量单人朗读，不衡量手机断句、多人重叠说话或蓝牙播放延迟。
+
+## 0.1.3 端侧转写基线
+
+「会话设置 → 现场发言语言」独立于「AI 回复语言」。普通话会议可保留默认值，使用流式 Paraformer 识别普通话和夹杂的英文术语。全英文会议可选择 English，使用英语专用的流式 Zipformer。切换在下次开始聆听时生效。
+
+麦克风原音只经过内存缓冲区，不能在会后回放。定稿文字、提示和笔记保存在 TingCue 应用私有目录的 `databases/tingcue.db`，归档笔记可在「知识库」中阅读。
+
+用 sherpa-onnx 2.0.3 在开发机逐帧回放同一批公开录音，按增、删、替换计算错误率，忽略大小写和标点。下表是朗读样本的结果。多人重叠说话、现场噪声和卓易通的麦克风采集质量仍需真机验证。
+
+| 测试集 | 0.1.2 | 0.1.3 |
+| --- | ---: | ---: |
+| 普通话，24 段 / 783 字 | 48.0% 字错率 | 9.6% 字错率 |
+| 同一批普通话，振幅降至 5% | 99.6% 字错率，23 段空白 | 10.7% 字错率，0 段空白 |
+| 英语，8 段 / 205 词 | 26.8% 词错率 | 15.6% 词错率 |
+
+普通话样本来自 [THCHS-30 测试集](https://huggingface.co/datasets/FluidInference/THCHS-30-tests/tree/cb125be05c3059f5ef7ad796dfd460a026508dff)，按原始 metadata 顺序用 Python 的 `random.Random(626).sample(rows, 24)` 抽取。英文使用 [LibriSpeech dummy](https://huggingface.co/datasets/hf-internal-testing/librispeech_asr_dummy) 的 clean 验证集前 8 段。结果衡量转写质量，不含耳机播报延迟。
 
 ## Build
 
@@ -43,4 +69,4 @@ Use a dedicated ARM64 Android 15 emulator with a local token-authenticated emula
 python android/scripts/test-emulator.py emulator-5582 --output /tmp/tingcue-qa
 ```
 
-Pass `--emulator-sdk /path/to/sdk` when the emulator and build tools use different SDK roots. The output directory contains the instrumentation result, the 30 generated text replies with request durations, and one microphone conversation with the recalled evidence and stage timings. The physical-earbud procedure above is a separate test.
+Pass `--microphone-only` to repeat just the real microphone → cloud transcript → playback integration check. Pass `--emulator-sdk /path/to/sdk` when the emulator and build tools use different SDK roots. The output directory contains the instrumentation result, the 30 generated text replies with request durations, and one microphone conversation with the recalled evidence and stage timings. The physical-earbud procedure above is a separate test.

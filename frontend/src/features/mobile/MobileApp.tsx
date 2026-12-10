@@ -103,7 +103,7 @@ export function MobileApp() {
     native(method, args).catch((e) => {
       fail(e.message);
     });
-  const prefs = (patch: Record<string, string>) => {
+  const prefs = (patch: Record<string, string | boolean>) => {
     set({ ...state, ...patch });
     void cmd("settings", patch);
   };
@@ -254,6 +254,25 @@ export function MobileApp() {
                   </select>
                 </label>
                 <label>
+                  {l("现场发言语言", "Spoken language")}
+                  <select
+                    value={s.speechLang}
+                    onChange={(e) => prefs({ speechLang: e.target.value })}
+                  >
+                    <option value="zh">{l("普通话（支持中英混说）", "Mandarin (with English terms)")}</option>
+                    <option value="en">English</option>
+                  </select>
+                </label>
+                <label>
+                  {l("转写方式", "Transcription")}
+                  <select value={s.cloudAsr ? "cloud" : "local"}
+                    onChange={(e) => prefs({ cloudAsr: e.target.value === "cloud" })}>
+                    <option value="local">{l("仅本机转写", "On-device only")}</option>
+                    <option value="cloud">{l("本机实时字幕 + DeepSeek 逐句定稿", "Live on device + DeepSeek final transcript")}</option>
+                  </select>
+                  {s.cloudAsr && <small>{l("聆听时，每句话的原音会发给 DeepSeek 转写，按音频时长计费。", "While listening, each spoken segment is sent to DeepSeek and billed by audio duration.")}</small>}
+                </label>
+                <label>
                   {t("output")}
                   <select
                     value={s.lang}
@@ -318,8 +337,8 @@ export function MobileApp() {
               </details>
               <p>
                 {l(
-                  "语音在手机转写。相关文字与偏好交给 DeepSeek 生成回复，笔记保存在本机。",
-                  "Speech is transcribed on device. Relevant text and preferences go to DeepSeek. Notes stay on this device.",
+                  "相关文字与偏好交给 DeepSeek 生成回复，笔记保存在本机。",
+                  "Relevant text and preferences go to DeepSeek. Notes stay on this device.",
                 )}
               </p>
             </section>
@@ -327,7 +346,7 @@ export function MobileApp() {
               <h2>{t("transcript")}</h2>
               {s.lines.slice(-20).map((v, i) => (
                 <p key={i}>
-                  <small>{t(v.role)}</small>
+                  <small>{t(v.role)}{v.asr && " · "}{v.asr === "pending" ? l("定稿中", "Finalizing") : v.asr === "cloud" ? l("云端定稿", "Cloud transcript") : v.asr === "fallback" ? l("云端未定稿，使用本机结果", "Cloud unavailable, using local result") : ""}</small>
                   <br />
                   {v.text}
                 </p>
