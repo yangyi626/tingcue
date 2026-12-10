@@ -21,7 +21,6 @@ export interface MobileState {
   scene: Scenario;
   pinned: string;
   revision: number;
-  headphones: boolean;
   working: number;
 }
 export interface Doc {

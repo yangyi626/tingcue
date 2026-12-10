@@ -1,4 +1,4 @@
-TingCue Lite 0.1.1
+TingCue Lite 0.1.2
 The mobile controller implements TingCue's task-specific coaching, recall and speaking-profile behavior. No Hermes or WeKnora server is packaged.
 Chinese overlapping Han-pair tokenization follows Tencent WeKnora v0.9.1 (MIT; see accompanying license).
 Sherpa-onnx Android v2.0.3 (Apache-2.0) https://github.com/k2-fsa/sherpa-onnx

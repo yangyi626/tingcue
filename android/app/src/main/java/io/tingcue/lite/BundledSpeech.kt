@@ -2,9 +2,7 @@ package io.tingcue.lite
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioDeviceInfo
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.SystemClock
 import com.k2fsa.sherpa.onnx.OfflineTts
@@ -12,18 +10,6 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.util.concurrent.Executors
-
-internal fun earbud(device: AudioDeviceInfo): Boolean =
-    device.type in
-        setOf(
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_BLE_HEADSET,
-            AudioDeviceInfo.TYPE_HEARING_AID,
-        )
 
 internal fun openSpeech(context: Context, lang: String): OfflineTts {
     val english = lang == "en"
@@ -52,31 +38,15 @@ internal fun openSpeech(context: Context, lang: String): OfflineTts {
     )
 }
 
-/** The model lives on one worker. Only silence is sent until Android confirms the output route. */
+/** Synthesis and playback run on one worker. Android routes the media track. */
 internal class BundledSpeech(
     private val context: Context,
     private val attributes: AudioAttributes,
-    private val permitted: (AudioDeviceInfo) -> Boolean = ::earbud,
 ) {
-    private val manager = context.getSystemService(AudioManager::class.java)
     private val worker = Executors.newSingleThreadExecutor()
     private var engine: OfflineTts? = null
     @Volatile private var generation = 0L
     private var playing: AudioTrack? = null
-
-    fun output(): AudioDeviceInfo? {
-        val devices = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter(permitted)
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            val routed =
-                runCatching { manager.getAudioDevicesForAttributes(attributes) }.getOrNull()
-            devices
-                .firstOrNull { device -> routed?.any { it.type == device.type } == true }
-                ?.let {
-                    return it
-                }
-        }
-        return devices.firstOrNull()
-    }
 
     private var loadedLang = ""
 
@@ -139,32 +109,19 @@ internal class BundledSpeech(
             if (token != generation) return@execute
             var track: AudioTrack? = null
             try {
-                val device = output() ?: error("headphones")
                 val voice = model(lang)
                 val rate = voice.sampleRate()
                 val sink = openTrack(rate)
                 track = sink
-                var frames: Int
+                var frames = 0
                 synchronized(this) {
                     if (token != generation) return@execute
                     playing = sink
-                    check(sink.setPreferredDevice(device)) { "headphones" }
-                    val pad = FloatArray(sink.bufferSizeInFrames)
-                    frames = sink.write(pad, 0, pad.size, AudioTrack.WRITE_NON_BLOCKING)
-                    check(frames > 0) { "audioFailed" }
                     sink.play()
                 }
-                val routeDeadline = SystemClock.elapsedRealtime() + 550
-                while (
-                    token == generation &&
-                        sink.routedDevice?.let(permitted) != true &&
-                        SystemClock.elapsedRealtime() < routeDeadline
-                ) Thread.sleep(5)
-                val first = frames
                 var announced = false
                 fun checkPlayback() {
-                    check(sink.routedDevice?.let(permitted) == true) { "headphones" }
-                    if (!announced && sink.playbackHeadPosition > first) {
+                    if (!announced && sink.playbackHeadPosition > 0) {
                         announced = true
                         started()
                     }
@@ -198,7 +155,7 @@ internal class BundledSpeech(
                     }
                 }
                 if (token != generation) return@execute
-                check(frames > first) { "voiceFailed" }
+                check(frames > 0) { "voiceFailed" }
                 val deadline =
                     SystemClock.elapsedRealtime() +
                         2500 +
@@ -214,10 +171,7 @@ internal class BundledSpeech(
                 }
             } catch (e: Exception) {
                 if (token == generation)
-                    finished(
-                        e.message?.takeIf { it in setOf("headphones", "audioFailed") }
-                            ?: "voiceFailed"
-                    )
+                    finished(if (e.message == "audioFailed") "audioFailed" else "voiceFailed")
             } finally {
                 synchronized(this) {
                     if (playing === track) playing = null

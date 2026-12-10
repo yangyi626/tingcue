@@ -62,7 +62,6 @@ class TingCue : Application() {
                 "stale",
                 "invalid",
                 "micDenied",
-                "headphones",
                 "voiceFailed",
                 "audioFailed",
             )

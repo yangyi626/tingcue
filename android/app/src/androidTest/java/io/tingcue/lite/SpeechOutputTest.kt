@@ -1,7 +1,6 @@
 package io.tingcue.lite
 
 import android.media.AudioAttributes
-import android.media.AudioDeviceInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
@@ -72,8 +71,7 @@ class SpeechOutputTest {
 
     @Test
     fun devicePlaybackAdvancesAndCancellationSuppressesObsoleteSpeech() {
-        // Only the test instance may route to the emulator's virtual speaker.
-        val speech = BundledSpeech(ctx, attrs) { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        val speech = BundledSpeech(ctx, attrs)
         try {
             val started = CountDownLatch(1)
             val done = CountDownLatch(1)

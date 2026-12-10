@@ -75,6 +75,10 @@ class MicrophoneTest {
                 "Prior meeting retrieved automatically",
                 app.meeting.latestRefs.any { it.id == previous },
             )
+            assertTrue(
+                "Meeting cue did not start playing on the default media output",
+                await(15000) { app.meeting.delay != null },
+            )
             val data =
                 obj(
                     "room" to
@@ -85,7 +89,6 @@ class MicrophoneTest {
                     "refs" to jsonList(app.meeting.latestRefs.map { it.json() }),
                     "playbackCallbackSeconds" to app.meeting.delay,
                     "timings" to app.meeting.timings,
-                    "headset" to app.meeting.hasHeadset(),
                 )
             File(ctx.cacheDir, "qa-mic-result.json").writeText(data.toString())
             ins.runOnMainSync { app.meeting.stop() }

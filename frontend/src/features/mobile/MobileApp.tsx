@@ -30,14 +30,10 @@ const errors: Record<string, [string, string]> = {
     "Preferences allow up to 1375 characters in total.",
   ],
   stale: ["偏好已被修改，请重新打开。", "This preference changed. Reopen it."],
-  headphones: [
-    "请连接耳机，并确认媒体声音输出到耳机。",
-    "Connect earbuds and select them for media audio.",
-  ],
   voiceFailed: ["内置语音合成失败，请重试。", "The built-in voice could not synthesize this cue. Try again."],
-  audioFailed: ["耳机音频播放失败，请检查媒体音量和耳机连接。", "Audio playback failed. Check media volume and your earbud connection."],
+  audioFailed: ["播放失败，请检查手机的媒体输出后重试。", "Playback failed. Check your media output and try again."],
   voiceLoading: ["正在准备内置语音…", "Preparing the built-in voice…"],
-  voicePlaying: ["正在耳机中播放试听。", "Playing the sample in your earbuds."],
+  voicePlaying: ["正在播放试听。", "Playing the sample."],
   voiceComplete: ["试听播放结束。", "Sample playback finished."],
   focusLost: [
     "音频被其他应用占用，会话已暂停。",
@@ -186,7 +182,7 @@ export function MobileApp() {
               <span className={"chip " + s.phase}>{t(s.phase)}</span>
             </div>
             <section className="mobileCue">
-              <small>{t("latest")}</small>
+              <small>{l("语音提示", "Spoken cue")}</small>
               <p aria-live="polite">{s.cue || t("waiting")}</p>
               {s.delay !== null && (
                 <small>
@@ -226,15 +222,10 @@ export function MobileApp() {
                 )}
               </button>
               {s.phase === "idle" && <button onClick={() => { fail(""); void cmd("previewVoice"); }}>
-                {l("试听耳机播报", "Test earbud audio")}
+                {l("试听播报", "Test audio")}
               </button>}
               <small>
-                {s.headphones
-                  ? l("耳机已连接", "Earbuds connected")
-                  : l(
-                      "未连接耳机时仅显示文字提示",
-                      "Text cues until earbuds connect",
-                    )}
+                {l("使用手机当前的媒体输出", "Uses your current media output")}
               </small>
             </section>
             <section className="panel settings">

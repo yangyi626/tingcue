@@ -124,7 +124,6 @@ class MainActivity : Activity() {
             "scene" to tc.scene,
             "pinned" to tc.pinned,
             "revision" to tc.documentRevision,
-            "headphones" to m.hasHeadset(),
             "working" to tc.working,
         )
     }

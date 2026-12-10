@@ -59,8 +59,6 @@ class Meeting(private val app: TingCue) {
 
     val lines = mutableListOf<org.json.JSONObject>()
 
-    fun hasHeadset() = speech.output() != null
-
     fun stopPreview() {
         previewId++
         previewFocus?.let {
@@ -73,10 +71,6 @@ class Meeting(private val app: TingCue) {
     fun preview() {
         if (phase != "idle") return
         stopPreview()
-        if (!hasHeadset()) {
-            app.message("headphones")
-            return
-        }
         val token = previewId
         val request =
             AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -92,7 +86,7 @@ class Meeting(private val app: TingCue) {
         }
         previewFocus = request
         app.message("voiceLoading")
-        val text = if (app.lang == "en") "Your headphones are ready." else "耳机播报已就绪。"
+        val text = if (app.lang == "en") "Audio playback is ready." else "语音播报已就绪。"
         speech.speak(
             text,
             app.lang,
@@ -106,13 +100,6 @@ class Meeting(private val app: TingCue) {
             }
         }
     }
-
-    private val devices =
-        object : AudioDeviceCallback() {
-            override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) {
-                if (phase == "active" && removed.any(::earbud)) stop("route")
-            }
-        }
 
     fun start(onClosed: () -> Unit) {
         if (phase != "idle") return
@@ -144,7 +131,6 @@ class Meeting(private val app: TingCue) {
         cue = ""
         partial = ""
         delay = null
-        audio.registerAudioDeviceCallback(devices, app.main)
         focus =
             AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(attributes)
@@ -379,28 +365,25 @@ class Meeting(private val app: TingCue) {
         latestRefs = preparedRefs
         delay = null
         addLine("coach", cue)
-        if (!hasHeadset()) app.message("headphones")
-        else {
-            val token = version
-            timings.put("ttsSubmitMs", SystemClock.elapsedRealtime() - endTime)
-            speech.speak(
-                cue,
-                app.lang,
-                {
-                    val at = SystemClock.elapsedRealtime()
-                    app.main.post {
-                        if (version == token && phase == "active") {
-                            val elapsed = at - endTime
-                            timings.put("ttsStartMs", elapsed)
-                            delay = elapsed / 1000.0
-                            app.update()
-                        }
+        val token = version
+        timings.put("ttsSubmitMs", SystemClock.elapsedRealtime() - endTime)
+        speech.speak(
+            cue,
+            app.lang,
+            {
+                val at = SystemClock.elapsedRealtime()
+                app.main.post {
+                    if (version == token && phase == "active") {
+                        val elapsed = at - endTime
+                        timings.put("ttsStartMs", elapsed)
+                        delay = elapsed / 1000.0
+                        app.update()
                     }
-                },
-            ) { error ->
-                if (error != null)
-                    app.main.post { if (version == token && phase == "active") app.message(error) }
-            }
+                }
+            },
+        ) { error ->
+            if (error != null)
+                app.main.post { if (version == token && phase == "active") app.message(error) }
         }
         app.update()
     }
@@ -419,7 +402,6 @@ class Meeting(private val app: TingCue) {
         capture = null
         partial = ""
         cancel()
-        runCatching { audio.unregisterAudioDeviceCallback(devices) }
         focus?.let { audio.abandonAudioFocusRequest(it) }
         focus = null
         speech.release()
