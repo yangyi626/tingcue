@@ -4,6 +4,7 @@ import { native } from "./bridge";
 export interface RecordingInfo {
   status: string;
   samples: number;
+  gaps?: { sample: number; reason: string }[];
   turns: { n: number; text: string; start: number; end: number }[];
 }
 export function clockTime(ms: number) {
@@ -85,11 +86,32 @@ export function RecordingPanel({
           {audio.status === "interrupted" && (
             <p>
               {en
-                ? "Recording interrupted. Saved through "
-                : "保存中断，已保留到 "}
+                ? "Audio may be missing. Saved duration "
+                : "录音可能有缺失，已保存时长 "}
               {clockTime(duration)}
             </p>
           )}
+          {audio.gaps?.map((gap) => (
+            <p key={gap.sample + "-" + gap.reason}>
+              {clockTime(gap.sample / 16)} ·{" "}
+              {en
+                ? "Microphone restarted. Check audio here."
+                : "麦克风曾重启，请核对此处录音。"}
+              {duration > 0 && (
+                <button
+                  type="button"
+                  disabled={!idle}
+                  onClick={() =>
+                    void start(
+                      Math.max(0, Math.min(gap.sample / 16, duration) - 3000),
+                    )
+                  }
+                >
+                  {en ? "Replay" : "回听附近"}
+                </button>
+              )}
+            </p>
+          ))}
           {duration > 0 && (
             <>
               <button

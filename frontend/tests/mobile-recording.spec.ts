@@ -9,6 +9,8 @@ test("opt in for one meeting, replay a turn, and keep the note after deleting au
       phase: "idle",
       recording: "off",
       recordingSamples: 0,
+      listening: "ZERO",
+      turnStatus: "NOTE",
       partial: "",
       cue: "",
       delay: null,
@@ -50,7 +52,8 @@ test("opt in for one meeting, replay a turn, and keep the note after deleting au
             ...note,
             text: "会议笔记保留",
             recording: {
-              status: deleted ? "deleted" : "ready",
+              status: deleted ? "deleted" : "interrupted",
+              gaps: deleted ? [] : [{ sample: 160000, reason: "DEAD_OBJECT" }],
               samples: deleted ? 0 : 640000,
               turns: [{ n: 1, text: "核对预算", start: 480000, end: 496000 }],
             },
@@ -68,10 +71,15 @@ test("opt in for one meeting, replay a turn, and keep the note after deleting au
   await toggle.check();
   await page.getByRole("button", { name: "开始聆听" }).click();
   await expect(page.getByText(/保存本场录音/)).toBeVisible();
+  await expect(page.getByText(/输入持续全零/)).toBeVisible();
+  await expect(page.getByText(/上一段 · 只记录，不播报/)).toBeVisible();
   await page.getByRole("button", { name: "结束会话" }).click();
   await expect(toggle).not.toBeChecked();
   await page.getByRole("button", { name: "知识库", exact: true }).click();
   await page.getByRole("button", { name: "项目讨论" }).click();
+  await expect(page.getByText(/麦克风曾重启/)).toBeVisible();
+  await page.getByText("回听附近").click();
+  await expect(page.locator("body")).toHaveAttribute("data-seek", "7000");
   await page.getByRole("button", { name: "0:30 ▶" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-seek", "29700");
   await page.getByRole("button", { name: "仅删除录音" }).click();

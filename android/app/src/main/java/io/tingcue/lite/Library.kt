@@ -124,6 +124,9 @@ class Library(context: Context, name: String = "tingcue.db") {
             exec(
                 "CREATE TABLE IF NOT EXISTS recording_segments(meeting TEXT REFERENCES recordings(meeting) ON DELETE CASCADE,start INTEGER,count INTEGER,PRIMARY KEY(meeting,start))"
             )
+            exec(
+                "CREATE TABLE IF NOT EXISTS recording_gaps(meeting TEXT REFERENCES recordings(meeting) ON DELETE CASCADE, sample INTEGER, reason TEXT, PRIMARY KEY(meeting,sample,reason))"
+            )
             val columns = rows("PRAGMA table_info(turns)") { it.getText(1) }
             if ("start_sample" !in columns)
                 exec("ALTER TABLE turns ADD COLUMN start_sample INTEGER")
@@ -154,6 +157,15 @@ class Library(context: Context, name: String = "tingcue.db") {
     @Synchronized
     internal fun recordingStatus(id: String, status: String) =
         exec("UPDATE recordings SET status=? WHERE meeting=?", status, id)
+
+    @Synchronized
+    internal fun recordingGap(id: String, sample: Long, reason: InputRecovery) =
+        exec(
+            "INSERT OR IGNORE INTO recording_gaps VALUES(?,?,?)",
+            id,
+            sample.toString(),
+            reason.name,
+        )
 
     internal fun parts(id: String): List<AudioPart> =
         readRows("SELECT start,count FROM recording_segments WHERE meeting=? ORDER BY start", id) {
@@ -205,6 +217,7 @@ class Library(context: Context, name: String = "tingcue.db") {
         check(!directory.exists() || directory.deleteRecursively()) { "recordingFailed" }
         transaction {
             exec("DELETE FROM recording_segments WHERE meeting=?", id)
+            exec("DELETE FROM recording_gaps WHERE meeting=?", id)
             recordingStatus(id, "deleted")
         }
     }
@@ -261,6 +274,15 @@ class Library(context: Context, name: String = "tingcue.db") {
                     "status" to record.first,
                     "samples" to parts(id).sumOf { it.count.toLong() },
                     "turns" to jsonList(turns),
+                    "gaps" to
+                        jsonList(
+                            readRows(
+                                "SELECT sample,reason FROM recording_gaps WHERE meeting=? ORDER BY sample",
+                                id,
+                            ) {
+                                obj("sample" to it.getLong(0), "reason" to it.getText(1))
+                            }
+                        ),
                 ),
             )
     }

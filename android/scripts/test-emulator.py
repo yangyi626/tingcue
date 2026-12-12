@@ -1,6 +1,8 @@
 """Run the full suite on a dedicated local Android emulator with a synthetic microphone."""
 
 import argparse
+import array
+import math
 import importlib
 import os
 import subprocess
@@ -27,7 +29,10 @@ def main():
     parser.add_argument("--without-recording", action="store_true", help="Verify that opting out leaves no microphone audio on disk")
     parser.add_argument("--hands-free-prefix", type=Path, help="16 kHz mono S16LE fixture: a coupon advert then a Friday budget decision, with pauses")
     parser.add_argument("--local-asr", action="store_true", help="Exercise the default on-device transcript path")
+    parser.add_argument("--steady-hum", action="store_true", help="Mix a steady 180 Hz tone through speech and pauses")
     parser.add_argument("--question-pcm", type=Path, help="Alternate synthetic budget question, 16 kHz mono S16LE (microphone test only)")
+    parser.add_argument("--expect-half", action="store_true", help="Assert that the budget condition and the last word both survived transcription")
+    parser.add_argument("--installed", action="store_true", help="Reuse the debug and test APKs already installed on the test emulator")
     parser.add_argument("--continuity", action="store_true", help="Repeat a synthetic utterance across a recording segment boundary without calling an AI provider")
     args = parser.parse_args()
     if args.question_pcm and not args.microphone_only:
@@ -44,8 +49,9 @@ def main():
     package = "io.tingcue.lite.hermesprobe.debug" if args.hermes_probe_build else "io.tingcue.lite.debug"
     private = adb + ["shell", "run-as", package]
     args.output.mkdir(parents=True, exist_ok=True)
-    for name in ["debug/app-debug.apk", "androidTest/debug/app-debug-androidTest.apk"]:
-        subprocess.run(adb + ["install", "--no-incremental", "-r", project / "app/build/outputs/apk" / name], check=True)
+    if not args.installed:
+        for name in ["debug/app-debug.apk", "androidTest/debug/app-debug-androidTest.apk"]:
+            subprocess.run(adb + ["install", "--no-incremental", "-r", project / "app/build/outputs/apk" / name], check=True)
     proto = (args.emulator_sdk or sdk) / "emulator/lib/emulator_controller.proto"
     if args.continuity:
         subprocess.run(adb + ["shell", "pm", "grant", package, "android.permission.RECORD_AUDIO"], check=True)
@@ -64,7 +70,7 @@ def main():
         outputs = ["qa-mic-result.json"] if args.microphone_only else ["qa-comparison-results.json", "qa-mic-result.json"]
         if args.continuity:
             keys, outputs = [], []
-        files = ["cache/" + name for name in keys + outputs + ["qa-mic-ready"]]
+        files = ["cache/" + name for name in keys + outputs + ["qa-mic-ready", "qa-injection-done", "qa-diagnostics.json"]]
         subprocess.run(private + ["rm", "-f", *files], check=True)
         try:
             for key in keys:
@@ -74,6 +80,8 @@ def main():
                 loops = 8
                 if args.continuity:
                     select = ["-e", "class", "io.tingcue.lite.AudioContinuityTest", "-e", "continuity", str(loops)]
+                if args.expect_half:
+                    select += ["-e", "expectHalf", "true"]
                 if args.local_asr:
                     select += ["-e", "localAsr", "true"]
                 if args.without_recording:
@@ -107,6 +115,17 @@ def main():
                             raw += args.filler_suffix.read_bytes() + bytes(32000)
                     raw = bytes(32000) + raw + bytes(16000)
 
+                    if args.steady_hum:
+                        samples = array.array("h", raw)
+                        if sys.byteorder != "little":
+                            samples.byteswap()
+                        for i, value in enumerate(samples):
+                            tone = int(390 * math.sin(2 * math.pi * 180 * i / 16000))
+                            samples[i] = max(-32768, min(32767, value + tone))
+                        if sys.byteorder != "little":
+                            samples.byteswap()
+                        raw = samples.tobytes()
+
                     def packets():
                         # MODE_UNSPECIFIED applies backpressure at the emulator's own
                         # capture clock. Host sleep can starve the mic during scheduling stalls.
@@ -114,12 +133,18 @@ def main():
                             yield pb.AudioPacket(format=fmt, audio=raw[pos:pos + 1280])
 
                     rpc.EmulatorControllerStub(channel).injectAudio(packets(), metadata=[("authorization", "Bearer " + config["grpc.token"])], timeout=18 + len(raw) / 32000)
+                    if args.continuity:
+                        subprocess.run(private + ["touch", "cache/qa-injection-done"], check=True)
                     proc.wait(timeout=220)
                 finally:
                     if proc.poll() is None:
                         proc.terminate()
                         proc.wait()
             report = (args.output / "instrumentation.txt").read_text()
+            if not args.continuity:
+                trace = subprocess.run(private + ["cat", "cache/qa-diagnostics.json"], capture_output=True)
+                if trace.returncode == 0:
+                    (args.output / "qa-diagnostics.json").write_bytes(trace.stdout)
             if "OK (" not in report or "FAILURES" in report:
                 raise RuntimeError(report)
             for name in outputs:

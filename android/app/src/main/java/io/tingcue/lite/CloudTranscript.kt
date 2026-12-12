@@ -51,12 +51,14 @@ internal class CloudTranscript(
                             null
                         }
                     }
-                val text = corrected ?: draft
+                val text = BudgetCheck.checked(draft, corrected)
                 val action =
                     try {
                         if (isFiller(text)) TurnAction.DROP else classify(text)
                     } catch (e: Exception) {
-                        val reason = e.message?.takeIf { it in setOf("keyDenied", "balance", "busy") }
+                        val reason =
+                            if (e is java.io.InterruptedIOException) "filterTimeout"
+                            else e.message?.takeIf { it in setOf("keyDenied", "balance", "busy") }
                         main.execute { unavailable(reason) }
                         TurnAction.DROP
                     }

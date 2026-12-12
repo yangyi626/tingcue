@@ -13,13 +13,17 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.ArrayDeque
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.FutureTask
-import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
 interface CaptureEvents {
+    fun inputSummary(total: Long, zeroSamples: Long) {}
+
+    fun inputRecovered(reason: InputRecovery, samplesRead: Long) {}
+
+    fun decoderGap(start: Long, count: Long) {}
+
     fun ready()
 
     fun onset()
@@ -34,26 +38,49 @@ interface CaptureEvents {
 }
 
 /**
- * Some HALs keep returning successful reads of digital zeros after losing the input. Require a hard
- * cut from a strong signal and a sustained run of exact zero samples. A quiet room, gradual fade,
- * mic privacy switch or ordinary brief pause must not loop.
+ * Some HALs return digital zeros from startup or after abrupt signal loss. A quiet room, gradual
+ * fade, mic privacy switch or ordinary brief pause must not loop.
  */
 internal class InputWatchdog {
+    var total = 0L
+        private set
+
+    var zeroSamples = 0L
+        private set
+
+    private var startupChecked = false
     private var strong = false
-    private var silentSamples = 0
+    var silentSamples = 0L
+        private set
+
+    private var checkedRun = false
     private var retryAt = 0L
 
     fun shouldRestart(frame: ShortArray, count: Int, now: Long, muted: () -> Boolean): Boolean {
         var peak = 0
         for (i in 0 until count) peak = maxOf(peak, kotlin.math.abs(frame[i].toInt()))
+        total += count
+        if (peak == 0) zeroSamples += count
         if (peak != 0) {
             strong = peak >= 512
             silentSamples = 0
+            checkedRun = false
             return false
         }
-        if (!strong) return false
         silentSamples += count
-        if (silentSamples < 2 * recordingRate) return false
+        // Some drivers deliver a few noisy frames before getting stuck. Compare
+        // the uninterrupted zero run and nonzero duration, not just the first frame.
+        val startupStall =
+            !startupChecked &&
+                total - zeroSamples < recordingRate &&
+                silentSamples >= 3L * recordingRate
+        val abruptLoss = strong && silentSamples >= 2L * recordingRate
+        // A driver may fade to low levels before flatlining. A prolonged
+        // exact-zero run gets at most one check, even across recorder reopen.
+        val fadedLoss = total - zeroSamples >= recordingRate && silentSamples >= 8L * recordingRate
+        if (checkedRun || (!startupStall && !abruptLoss && !fadedLoss)) return false
+        checkedRun = true
+        startupChecked = true
         strong = false
         if (now < retryAt || muted()) return false
         retryAt = now + 30000
@@ -69,14 +96,19 @@ class Capture(
     private val useVoiceContext: Boolean = false,
     private val retain: ((ShortArray, Int) -> Unit)? = null,
 ) {
+    internal val health = ListeningHealth()
     @Volatile private var stopped = false
     @Volatile private var mic: AudioRecord? = null
 
     fun stop() {
+        if (stopped) return
         stopped = true
-        try {
-            mic?.stop()
-        } catch (_: IllegalStateException) {}
+        // Let the single in-flight 40 ms read reach the writer. A stuck driver
+        // still needs a bounded escape. Never stop a later recorder instance.
+        val active = mic ?: return
+        android.os
+            .Handler(android.os.Looper.getMainLooper())
+            .postDelayed({ if (mic === active) runCatching { active.stop() } }, 160)
     }
 
     companion object {
@@ -119,8 +151,6 @@ class Capture(
         }
     }
 
-    private class Frame(val data: ShortArray, val size: Int, val at: Long)
-
     @SuppressLint("MissingPermission")
     private fun openMic(): AudioRecord {
         val size =
@@ -160,7 +190,8 @@ class Capture(
         val model = recognizer(context, speechLang)
         // Keep reading and archiving while the decoder flushes a turn or loads its VAD.
         // Stamp at capture time so decoder backlog is included in reported latency.
-        val frames = ArrayBlockingQueue<Frame>(250)
+        val frames = InputFrames(retain)
+        val watchdog = InputWatchdog()
         val reader = FutureTask {
             try {
                 try {
@@ -168,7 +199,6 @@ class Capture(
                 } catch (_: SecurityException) {
                     // Compatibility containers may disallow changing the thread priority.
                 }
-                val watchdog = InputWatchdog()
                 val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 var r = openMic()
                 if (!stopped) events.ready()
@@ -177,43 +207,50 @@ class Capture(
                     val data = ShortArray(640)
                     val n = r.read(data, 0, data.size, AudioRecord.READ_BLOCKING)
                     if (n <= 0 && stopped) break
-                    if (n == AudioRecord.ERROR_DEAD_OBJECT && !reopened) {
+                    if (
+                        (n == AudioRecord.ERROR_DEAD_OBJECT || n == AudioRecord.ERROR) && !reopened
+                    ) {
                         closeMic()
                         reopened = true
-                        if (!stopped) r = openMic()
+                        if (!stopped) {
+                            r = openMic()
+                            events.inputRecovered(
+                                if (n == AudioRecord.ERROR_DEAD_OBJECT) InputRecovery.DEAD_OBJECT
+                                else InputRecovery.READ_ERROR,
+                                watchdog.total,
+                            )
+                        }
                         continue
                     }
                     check(n > 0) { "micDenied" }
                     reopened = false
-                    val frame = Frame(data, n, SystemClock.elapsedRealtime())
-                    retain?.invoke(data, n)
-                    check(frames.offer(frame)) { "recordingFailed" }
-                    if (
-                        !stopped &&
-                            watchdog.shouldRestart(data, n, frame.at) {
-                                manager.isMicrophoneMute ||
-                                    (Build.VERSION.SDK_INT >= 29 &&
-                                        r.activeRecordingConfiguration?.isClientSilenced == true)
-                            }
-                    ) {
+                    val at = SystemClock.elapsedRealtime()
+                    frames.push(data, n, at)
+                    val restart =
+                        watchdog.shouldRestart(data, n, at) {
+                            manager.isMicrophoneMute ||
+                                (Build.VERSION.SDK_INT >= 29 &&
+                                    r.activeRecordingConfiguration?.isClientSilenced != false)
+                        }
+                    health.read(watchdog.total, watchdog.silentSamples, at)
+                    if (restart && !stopped) {
                         closeMic()
-                        if (!stopped) r = openMic()
+                        if (!stopped) {
+                            r = openMic()
+                            events.inputRecovered(InputRecovery.DIGITAL_SILENCE, watchdog.total)
+                        }
                     }
                 }
             } finally {
                 closeMic()
+                events.inputSummary(watchdog.total, watchdog.zeroSamples)
             }
         }
         try {
             if (stopped) return
             thread(name = "TingCue-mic") { reader.run() }
             try {
-                decodeFrames(model) {
-                    var frame = frames.poll(40, TimeUnit.MILLISECONDS)
-                    while (frame == null && !reader.isDone) frame =
-                        frames.poll(40, TimeUnit.MILLISECONDS)
-                    frame ?: frames.poll()
-                }
+                decodeFrames(model) { frames.next { reader.isDone } }
             } finally {
                 stop()
                 try {
@@ -229,29 +266,31 @@ class Capture(
 
     internal fun process(model: OnlineRecognizer, read: (ShortArray) -> Int) {
         val block = ShortArray(640)
+        var offset = 0L
         decodeFrames(model) {
             val count = read(block)
-            if (count == 0) null else Frame(block, count, SystemClock.elapsedRealtime())
+            if (count == 0) null
+            else Frame(block, count, SystemClock.elapsedRealtime(), offset).also { offset += count }
         }
     }
 
-    private fun decodeFrames(model: OnlineRecognizer, next: () -> Frame?) {
+    internal fun decodeFrames(model: OnlineRecognizer, next: () -> Frame?) {
+        // Steady noise can exceed a level gate indefinitely. Local recognition
+        // needs the same speech endpoints, even when no audio leaves the device.
         val vad =
-            if (cloudAsr)
-                Vad(
-                    context.assets,
-                    VadModelConfig(
-                        sileroVadModelConfig =
-                            SileroVadModelConfig(
-                                model = "vad/silero_vad.onnx",
-                                threshold = 0.42f,
-                                minSpeechDuration = 0.064f,
-                                minSilenceDuration = 0.064f,
-                                maxSpeechDuration = 24f,
-                            )
-                    ),
-                )
-            else null
+            Vad(
+                context.assets,
+                VadModelConfig(
+                    sileroVadModelConfig =
+                        SileroVadModelConfig(
+                            model = "vad/silero_vad.onnx",
+                            threshold = 0.42f,
+                            minSpeechDuration = 0.064f,
+                            minSilenceDuration = 0.064f,
+                            maxSpeechDuration = 24f,
+                        )
+                ),
+            )
         val audio = if (cloudAsr || useVoiceContext) ByteArrayOutputStream() else null
         val rawPreroll = ArrayDeque<ByteArray>()
         var stream: OnlineStream? = null
@@ -263,6 +302,7 @@ class Capture(
         }
         val leftContext = FloatArray(1600)
         val tail = FloatArray(12800)
+        val review = if (speechLang != "en" && !cloudAsr) MandarinTail() else null
         val preroll = ArrayDeque<FloatArray>()
         var samplesRead = 0L
         var startSample = 0L
@@ -271,6 +311,7 @@ class Capture(
         var silence = 0
         var tentative = false
         var tentativeText = ""
+        var previewText = ""
         var attempts = 0
         var last = ""
         fun finish(continued: Boolean) {
@@ -279,45 +320,54 @@ class Capture(
             if (speechLang != "en") s.setOption("is_final", "1")
             s.inputFinished()
             while (model.isReady(s)) model.decode(s)
-            val text = model.getResult(s).text.trim().ifBlank { last }
+            val first = model.getResult(s).text.trim().ifBlank { last }
             s.release()
             stream = null
+            val text =
+                when {
+                    continued || review == null -> first
+                    tentative && first == tentativeText && previewText != first -> previewText
+                    else -> review.verify(model, first, silence)
+                }
+            review?.reset()
             events.final(
                 text,
                 voicedEnd,
                 continued,
                 audio?.toByteArray(),
-                startSample until (samplesRead - silence),
+                startSample until (samplesRead - (silence - 3200).coerceAtLeast(0)),
             )
             audio?.reset()
             last = ""
             preroll.clear()
         }
         try {
-            var noiseFloor = 0.0006
             var envelope = 0.004
             while (true) {
                 val frame = next() ?: break
+                if (frame.offset != samplesRead) {
+                    finish(true)
+                    events.decoderGap(samplesRead, frame.offset - samplesRead)
+                    preroll.clear()
+                    rawPreroll.clear()
+                    vad.reset()
+                    samplesRead = frame.offset
+                    envelope = 0.004
+                }
                 val block = frame.data
                 val count = frame.size
                 samplesRead += count
                 val samples = FloatArray(count) { block[it] / 32768f }
                 val rms = sqrt(samples.sumOf { (it * it).toDouble() } / count)
-                val threshold = (noiseFloor * if (stream == null) 3 else 2).coerceIn(0.0007, 0.014)
-                val aboveThreshold = rms > threshold
-                if (!aboveThreshold) noiseFloor = 0.96 * noiseFloor + 0.04 * rms
                 // Boost quiet speech before feature extraction. Fast attack prevents sustained
                 // clipping.
                 envelope = maxOf(rms, envelope * 0.96)
                 val gain = (0.07 / envelope.coerceAtLeast(0.00001)).coerceIn(1.0, 24.0).toFloat()
                 for (i in samples.indices) samples[i] = (samples[i] * gain).coerceIn(-1f, 1f)
-                val loud =
-                    if (vad == null) aboveThreshold
-                    else {
-                        vad.acceptWaveform(samples)
-                        while (!vad.empty()) vad.pop()
-                        vad.isSpeechDetected()
-                    }
+                vad.acceptWaveform(samples)
+                while (!vad.empty()) vad.pop()
+                val loud = vad.isSpeechDetected()
+                health.frame(samplesRead, count, loud)
                 val raw =
                     if (audio != null)
                         ByteArray(count * 2).also {
@@ -358,6 +408,7 @@ class Capture(
                     voicedEnd = frame.at
                 } else silence += count
                 age += count
+                review?.add(samples)
                 val text = decode(samples)
                 if (text.isNotBlank() && text != last) {
                     last = text
@@ -373,20 +424,25 @@ class Capture(
                     tentative = true
                     tentativeText = last
                     attempts++
-                    events.candidate(last)
+                    previewText = review?.preview(model, last, silence) ?: last
+                    events.candidate(previewText)
                 }
                 // Refine the speculative request if the decoder catches up during the pause.
                 if (tentative && last != tentativeText && last.isNotBlank() && attempts < 2) {
                     attempts++
                     tentativeText = last
-                    events.candidate(last)
+                    previewText = review?.preview(model, last, silence) ?: last
+                    events.candidate(previewText)
                 }
-                if (silence >= 6400 || age >= 320000) finish(age >= 320000)
+                // Prefer a real endpoint at the 20s limit. If a pause is already in
+                // progress, give it the remaining endpoint window before forcing a cut.
+                if (silence >= 6400) finish(false)
+                else if (age >= 320000 && silence == 0) finish(true)
             }
             finish(false)
         } finally {
             stream?.release()
-            vad?.release()
+            vad.release()
         }
     }
 }

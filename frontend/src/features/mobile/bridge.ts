@@ -10,6 +10,9 @@ export interface MobileState {
   phase: "idle" | "connecting" | "active" | "ending";
   recording: string;
   recordingSamples: number;
+  listening?:
+    "STARTING" | "NO_FRAMES" | "ZERO" | "BEHIND" | "SPEECH" | "LISTENING";
+  turnStatus?: string;
   partial: string;
   cue: string;
   delay: number | null;

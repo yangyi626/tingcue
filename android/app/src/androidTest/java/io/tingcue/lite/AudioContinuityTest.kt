@@ -15,7 +15,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class AudioContinuityTest {
-    private fun decodedVoicedMs(file: File): Int {
+    internal fun decodedVoicedMs(file: File, pcm: java.io.ByteArrayOutputStream? = null): Int {
         val extractor = MediaExtractor()
         val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         try {
@@ -48,6 +48,13 @@ class AudioContinuityTest {
                 if (i >= 0) {
                     val data =
                         codec.getOutputBuffer(i)!!.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                    if (pcm != null) {
+                        val bytes =
+                            java.nio.ByteBuffer.allocate(data.remaining() * 2)
+                                .order(ByteOrder.LITTLE_ENDIAN)
+                        bytes.asShortBuffer().put(data.duplicate())
+                        pcm.write(bytes.array())
+                    }
                     if ((0 until data.remaining()).any { abs(data.get(it).toInt()) > 500 })
                         voiced += data.remaining()
                     codec.releaseOutputBuffer(i, false)
@@ -74,6 +81,8 @@ class AudioContinuityTest {
             return restarts
         }
         assertEquals(0, send(0, 70))
+        assertEquals(640L * 70, detector.total)
+        assertEquals(detector.total, detector.zeroSamples)
         send(2000, 1)
         assertEquals(0, send(0, 20))
         send(12, 1)
@@ -97,6 +106,8 @@ class AudioContinuityTest {
                 Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         val ready = File(ctx.cacheDir, "qa-mic-ready")
+        val injected = File(ctx.cacheDir, "qa-injection-done")
+        var injectedAt: Long? = null
         val dir = File(ctx.cacheDir, "qa-${UUID.randomUUID()}")
         val parts = mutableListOf<AudioPart>()
         val texts = mutableListOf<String>()
@@ -153,7 +164,17 @@ class AudioContinuityTest {
                         last = samples + n
                     }
                     samples += n
-                    if (samples > (loops * 5 + 3) * recordingRate) capture.stop()
+                    // The guest capture clock can advance before the host finishes injection.
+                    // Wait for the RPC acknowledgement and drain the last buffers.
+                    if (samples >= loops * 5L * recordingRate) {
+                        if (injectedAt == null && injected.isFile) injectedAt = samples
+                        val done = injectedAt
+                        if (
+                            (done != null && samples - done >= recordingRate) ||
+                                samples >= (loops * 5L + 28) * recordingRate
+                        )
+                            capture.stop()
+                    }
                 },
             )
         try {
@@ -166,6 +187,7 @@ class AudioContinuityTest {
             val info =
                 "decodedMs=$decodedMs, voicedMs=${voiced.map { it/16 }}, texts=$texts, saved=$saved, read=$samples, segments=${parts.map { it.count }}"
             android.util.Log.i("CueContinuity", info)
+            assertNotNull("Host did not acknowledge the audio stream", injectedAt)
             assertEquals(info, "ready", state)
             assertEquals(info, samples, saved)
             assertTrue(info, decodedMs >= loops * 3200)
@@ -173,6 +195,7 @@ class AudioContinuityTest {
             assertTrue(info, voiced.all { it > 3200 * 16 })
             assertEquals(info, loops, texts.count { "预算" in it && "功能" in it })
         } finally {
+            injected.delete()
             ready.delete()
             dir.deleteRecursively()
             ins.runOnMainSync { activity.finish() }

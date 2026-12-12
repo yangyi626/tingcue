@@ -22,7 +22,8 @@ class MicrophoneTest {
         assumeTrue("Optional external emulator microphone fixture", file.isFile)
         assumeTrue("Use a clean debug-only test profile", !app.keys.configured())
         val cueOnset = InstrumentationRegistry.getArguments().getString("cueOnset") == "true"
-        val pendingOnset = InstrumentationRegistry.getArguments().getString("pendingOnset") == "true"
+        val pendingOnset =
+            InstrumentationRegistry.getArguments().getString("pendingOnset") == "true"
         val keepAudio = InstrumentationRegistry.getArguments().getString("keepAudio") != "false"
         val useCloud = InstrumentationRegistry.getArguments().getString("localAsr") != "true"
         val previousCloud = app.cloudAsr
@@ -96,17 +97,25 @@ class MicrophoneTest {
                     )
                         drafts.add(app.meeting.partial)
 
-                    app.meeting.lines.filter { it.optString("asr") == "pending" }.forEach {
-                        screenedCandidates.add(it.optString("text"))
-                    }
+                    app.meeting.lines
+                        .filter { it.optString("asr") == "pending" }
+                        .forEach { screenedCandidates.add(it.optString("text")) }
                     if (pendingOnset && app.meeting.cue.isBlank()) {
-                        val questionRows = app.meeting.lines.filter {
-                            it.optString("role") == "room" && "预算" in it.optString("text")
-                        }
-                        if (sawQuestionDraft && app.meeting.partial.isEmpty() && questionRows.isEmpty())
+                        val questionRows =
+                            app.meeting.lines.filter {
+                                it.optString("role") == "room" && "预算" in it.optString("text")
+                            }
+                        if (
+                            sawQuestionDraft &&
+                                app.meeting.partial.isEmpty() &&
+                                questionRows.isEmpty()
+                        )
                             sawBlankAfterDraft = true
                         if ("预算" in app.meeting.partial) sawQuestionDraft = true
-                        if (!sawPendingQuestion && questionRows.any { it.optString("asr") == "pending" }) {
+                        if (
+                            !sawPendingQuestion &&
+                                questionRows.any { it.optString("asr") == "pending" }
+                        ) {
                             // The next noise starts while the question is waiting for its verdict.
                             sawPendingQuestion = true
                             app.meeting.onSpeechOnset()
@@ -137,7 +146,10 @@ class MicrophoneTest {
             if (pendingOnset) {
                 assertTrue("No live question draft", sawQuestionDraft)
                 assertTrue("Never saw the question awaiting screening", sawPendingQuestion)
-                assertFalse("Transcript vanished between partial and accepted row", sawBlankAfterDraft)
+                assertFalse(
+                    "Transcript vanished between partial and accepted row",
+                    sawBlankAfterDraft,
+                )
             }
             assertTrue(app.meeting.cue, app.meeting.cue.contains("离线验票"))
             assertTrue(
@@ -152,7 +164,10 @@ class MicrophoneTest {
                 "Playback did not reach the end of the reply",
                 await(20000) { app.meeting.timings.has("ttsFinishedMs") },
             )
-            assertTrue(app.meeting.timings.getLong("ttsFinishedMs") > app.meeting.timings.getLong("ttsStartMs"))
+            assertTrue(
+                app.meeting.timings.getLong("ttsFinishedMs") >
+                    app.meeting.timings.getLong("ttsStartMs")
+            )
             fun acceptedRoom(line: org.json.JSONObject) =
                 line.optString("role") == "room" &&
                     (if (useCloud) line.optString("asr") == "cloud" else !line.has("asr"))
@@ -171,20 +186,46 @@ class MicrophoneTest {
             )
             val finalQuestion =
                 app.meeting.lines
-                    .first { acceptedRoom(it) && it.optString("text").contains("预算") }
+                    .last {
+                        acceptedRoom(it) &&
+                            "预算" in it.optString("text") &&
+                            "保留" in it.optString("text")
+                    }
                     .getString("text")
+            if (InstrumentationRegistry.getArguments().getString("expectHalf") == "true") {
+                assertTrue("Missing the last word: $finalQuestion", "功能" in finalQuestion)
+                assertTrue(
+                    "Lost the fraction: $finalQuestion",
+                    "一半" in finalQuestion || "减半" in finalQuestion,
+                )
+                assertFalse(
+                    "Invented amount: $finalQuestion",
+                    Regex("(?:一一?|1)万").containsMatchIn(finalQuestion),
+                )
+            }
             assertEquals(1, app.meeting.lines.count { it.optString("role") == "coach" })
             if (cueOnset) assertEquals(interruptedCue, app.meeting.cue)
+            val diagnostics = app.meeting.diagnosticsReport()!!
+            val turnsLog = diagnostics.getJSONArray("turns")
+            assertTrue(
+                (0 until turnsLog.length()).any {
+                    val row = turnsLog.getJSONObject(it)
+                    row.optString("result") == "PLAYED" &&
+                        row.optString("decision") == "REPLY" &&
+                        row.getJSONObject("timings").getLong("ttsStartMs") ==
+                            app.meeting.timings.getLong("ttsStartMs")
+                }
+            )
+            assertFalse(diagnostics.toString().contains("预算"))
+            assertFalse(diagnostics.toString().contains("验票"))
             val data =
                 obj(
-                    "room" to
-                        app.meeting.lines
-                            .first { it.optString("role") == "room" }
-                            .getString("text"),
+                    "room" to finalQuestion,
                     "cue" to app.meeting.cue,
                     "refs" to jsonList(app.meeting.latestRefs.map { it.json() }),
                     "playbackCallbackSeconds" to app.meeting.delay,
                     "timings" to app.meeting.timings,
+                    "diagnostics" to diagnostics,
                     "onsetWhilePending" to sawPendingQuestion,
                     "blankAfterDraft" to sawBlankAfterDraft,
                 )
@@ -232,8 +273,11 @@ class MicrophoneTest {
             assertTrue(question.getLong("end") <= audio.getLong("samples"))
             app.library.delete(savedId)
         } finally {
+            var report: String? = null
+            ins.runOnMainSync { app.meeting.stop() }
+            await(10000) { app.meeting.phase == "idle" }
             ins.runOnMainSync {
-                app.meeting.stop()
+                report = app.meeting.diagnosticsReport()?.toString()
                 activity.finish()
             }
             app.settings.edit().putBoolean("cloudAsr", previousCloud).commit()
@@ -241,6 +285,7 @@ class MicrophoneTest {
             ready.delete()
             app.keys.save("")
             app.library.delete(previous)
+            report?.let { File(ctx.cacheDir, "qa-diagnostics.json").writeText(it) }
         }
     }
 }

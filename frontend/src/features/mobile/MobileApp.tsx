@@ -1,3 +1,4 @@
+import { Diagnostics, listeningLabel } from "./Diagnostics";
 import {
   RecordingPanel,
   clockTime,
@@ -10,6 +11,7 @@ import { native, type MobileState, type Doc, type MobileRef } from "./bridge";
 import "./mobile.css";
 
 const errors: Record<string, [string, string]> = {
+  diagnosticsSaved: ["已保存诊断文件。", "Diagnostics saved."],
   noKey: [
     "请先在会话设置中填写 DeepSeek API Key。",
     "Set your DeepSeek API key in Session settings.",
@@ -54,13 +56,25 @@ const errors: Record<string, [string, string]> = {
     "转写已保存在手机，笔记等待重试。",
     "Transcript saved locally. Note extraction is pending.",
   ],
+  filterTimeout: [
+    "发言筛选超时，这段未保存。",
+    "Screening timed out. This segment was omitted.",
+  ],
   filterUnavailable: [
     "有一段发言未能完成筛选，已跳过保存。",
     "A segment could not be screened and was omitted.",
   ],
+  micRecovered: [
+    "已重新打开麦克风，部分声音可能缺失。",
+    "Microphone reopened. Some audio may be missing.",
+  ],
+  decoderGap: [
+    "转写积压，部分语音未转写。麦克风仍在采集。",
+    "Decoder backlog. Some audio was not transcribed. Capture continues.",
+  ],
   recordingInterrupted: [
-    "录音保存中断，转写和提示继续。",
-    "Recording interrupted. Transcription and cues continue.",
+    "录音可能有缺失，请在会后回听核对。",
+    "Audio may be missing. Review the recording after the session.",
   ],
   recordingFailed: [
     "录音操作失败，请重试。",
@@ -108,10 +122,10 @@ export function MobileApp() {
     if (s?.phase !== "idle") keep(false);
   }, [s?.phase]);
   useEffect(() => {
-    if (s?.phase !== "active" || s.recording !== "writing") return;
+    if (s?.phase !== "active") return;
     const timer = window.setInterval(refresh, 1000);
     return () => window.clearInterval(timer);
-  }, [s?.phase, s?.recording, refresh]);
+  }, [s?.phase, refresh]);
   const ready = !!s;
   useEffect(() => {
     if (!ready) return;
@@ -302,7 +316,11 @@ export function MobileApp() {
                 )}
               </div>
 
-              <div className="stageWave" aria-hidden="true">
+              <div
+                className="stageWave"
+                data-voice={s.listening === "SPEECH"}
+                aria-hidden="true"
+              >
                 {waveBars.map((i) => (
                   <span
                     key={i}
@@ -314,6 +332,23 @@ export function MobileApp() {
                 ))}
               </div>
 
+              {s.phase === "active" && s.listening && (
+                <div className="listeningStatus">
+                  <span
+                    data-warn={["NO_FRAMES", "BEHIND", "ZERO"].includes(
+                      s.listening,
+                    )}
+                  >
+                    {listeningLabel(s.listening, l)}
+                  </span>
+                  {s.turnStatus && (
+                    <span>
+                      {l("上一段", "Last segment")} ·{" "}
+                      {listeningLabel(s.turnStatus, l)}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="cueBox">
                 <div className="cueMeta">
                   <small>{l("耳机直出建议", "In-ear spoken cue")}</small>
@@ -689,6 +724,7 @@ export function MobileApp() {
               <Styles cue={s.cue} ui={s.ui} l={l} fail={fail} />
             </section>
 
+            {s.phase === "idle" && <Diagnostics l={l} fail={fail} />}
             <p className="privacyNote">
               {l(
                 "原音默认不保存。候选转写和会议上下文会发给 DeepSeek 筛选，生成提示时还会使用表达偏好。通过筛选的转写和笔记保存在本机。",

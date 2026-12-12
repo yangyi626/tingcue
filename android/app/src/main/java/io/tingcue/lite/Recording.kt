@@ -51,7 +51,10 @@ internal class RecordingWriter(
     }
 
     // Called after capture has joined. Even a full final queue must drain before the tail.
-    fun finish() {
+    @Volatile private var inputInterrupted = false
+
+    fun finish(interrupted: Boolean = false) {
+        inputInterrupted = interrupted
         closing = true
         worker.join()
     }
@@ -82,7 +85,7 @@ internal class RecordingWriter(
             failed = true
         } finally {
             queue.clear()
-            status(if (failed) "interrupted" else "ready", saved)
+            status(if (failed || inputInterrupted || saved == 0L) "interrupted" else "ready", saved)
         }
     }
 

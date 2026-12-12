@@ -2,6 +2,7 @@ package io.tingcue.lite
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.SystemClock
@@ -154,7 +155,7 @@ internal class BundledSpeech(
     fun speak(
         text: String,
         lang: String,
-        started: () -> Unit,
+        started: (CueOutput) -> Unit,
         prepared: PreparedSpeech? = null,
         onAudioReady: (Long, Long) -> Unit = { _, _ -> },
         finished: (String?) -> Unit,
@@ -197,7 +198,23 @@ internal class BundledSpeech(
                 fun checkPlayback() {
                     if (!announced && sink.playbackHeadPosition > onset - skip) {
                         announced = true
-                        started()
+                        val route = runCatching { sink.routedDevice?.type }.getOrNull()
+                        started(
+                            when (route) {
+                                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                                AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                                AudioDeviceInfo.TYPE_HEARING_AID -> CueOutput.BLUETOOTH
+                                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> CueOutput.SPEAKER
+                                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                                AudioDeviceInfo.TYPE_WIRED_HEADSET -> CueOutput.WIRED
+                                AudioDeviceInfo.TYPE_USB_DEVICE,
+                                AudioDeviceInfo.TYPE_USB_HEADSET -> CueOutput.USB
+                                null -> CueOutput.UNKNOWN
+                                else -> CueOutput.OTHER
+                            }
+                        )
                     }
                 }
                 for ((index, part) in parts.withIndex()) {

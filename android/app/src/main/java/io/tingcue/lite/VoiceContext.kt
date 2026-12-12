@@ -55,6 +55,8 @@ internal class VoiceContext {
     private val meeting = ArrayDeque<FloatArray>()
     private val background = ArrayDeque<FloatArray>()
 
+    @Synchronized fun hasReference() = meeting.isNotEmpty() || background.isNotEmpty()
+
     @Synchronized
     fun hint(v: FloatArray?): String {
         if (v == null) return "unknown"

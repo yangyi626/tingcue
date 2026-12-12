@@ -142,7 +142,8 @@ class MobileIntegrationTest {
                     { if (it == "旁桌聊天") TurnAction.BACKGROUND else TurnAction.NOTE },
                     { fail("Unexpected screening failure") },
                     { accepted, _, action ->
-                        if (action == TurnAction.NOTE || action == TurnAction.REPLY) result.add(accepted)
+                        if (action == TurnAction.NOTE || action == TurnAction.REPLY)
+                            result.add(accepted)
                     },
                 )
             append("项目预赛", byteArrayOf(1))
@@ -177,15 +178,21 @@ class MobileIntegrationTest {
             var failure: String? = null
             val resolved = mutableListOf<TurnAction>()
             fun append(text: String, classify: (String) -> TurnAction) =
-                transcript.appendRoom(text, null, null, classify, { failure = it }) { _, _, action ->
+                transcript.appendRoom(text, null, null, classify, { failure = it }) { _, _, action
+                    ->
                     resolved.add(action)
                 }
+            append("网络超时") { throw java.net.SocketTimeoutException() }
+            assertEquals("filterTimeout", failure)
             append("第一句") { throw java.io.IOException("keyDenied") }
             append("嗯") { error("Filler does not require classification") }
             append("已决定周五提交") { TurnAction.NOTE }
             transcript.close()
             assertEquals("keyDenied", failure)
-            assertEquals(listOf(TurnAction.DROP, TurnAction.DROP, TurnAction.NOTE), resolved)
+            assertEquals(
+                listOf(TurnAction.DROP, TurnAction.DROP, TurnAction.DROP, TurnAction.NOTE),
+                resolved,
+            )
             assertEquals("已决定周五提交", db.pending().single().text)
         } finally {
             db.close()
@@ -359,6 +366,47 @@ class MobileIntegrationTest {
         } finally {
             stream.release()
             model.release()
+        }
+    }
+
+    @Test
+    fun uncertainAmountStillAllowsAClarifyingQuestion() {
+        val file = File(ctx.cacheDir, "qa-uncertain-key")
+        assumeTrue("Optional on-device real provider test", file.isFile)
+        val keys = Credentials(ctx, "qa-uncertain")
+        try {
+            keys.save(file.readText().trim())
+            file.delete()
+            val agent = Agent(keys)
+            val question = BudgetCheck.checked("计算万这接有一个案子你觉得应该保留什么功", "预算只有1万了，你觉得应该保留什么功能？")
+            val choice =
+                agent.generate(
+                    "relevance",
+                    obj("utterance" to question, "topic" to "预算", "previous" to ""),
+                    "zh",
+                )
+            assertEquals("REPLY", choice)
+            val answer =
+                agent.generate(
+                    "cue",
+                    obj(
+                        "question" to question,
+                        "scene" to "discussion",
+                        "topic" to "预算",
+                        "references" to
+                            jsonList(listOf(Source("fixture", "试点", "预算减半时保留蓝鹭离线验票。", 1, 0).json())),
+                    ),
+                    "zh",
+                )
+            assertTrue(
+                answer,
+                answer.contains("预算") || answer.contains("金额") || answer.contains("经费"),
+            )
+            assertFalse(answer, Regex("减半|一半|[0-9万亿]|验票").containsMatchIn(answer))
+            android.util.Log.i("BudgetTest", "$choice $answer")
+        } finally {
+            file.delete()
+            keys.save("")
         }
     }
 

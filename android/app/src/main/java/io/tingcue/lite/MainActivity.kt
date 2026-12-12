@@ -24,6 +24,8 @@ class MainActivity : Activity() {
         get() = application as TingCue
 
     private lateinit var web: WebView
+    private var previewReport: String? = null
+    private var savingReport: String? = null
     private val origin = "https://app.tingcue.local"
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -115,6 +117,8 @@ class MainActivity : Activity() {
         val m = tc.meeting
         return obj(
             "phase" to m.phase,
+            "listening" to m.listeningStatus(),
+            "turnStatus" to m.turnStatus(),
             "recording" to m.recording,
             "recordingSamples" to m.recordingSamples,
             "partial" to m.partial,
@@ -166,6 +170,40 @@ class MainActivity : Activity() {
                     val args = JSONObject(payload)
                     when (method) {
                         "state" -> reply(id, state())
+                        "diagnostics" -> {
+                            check(tc.meeting.phase == "idle") { "invalid" }
+                            val report = tc.meeting.diagnosticsReport()
+                            report?.put(
+                                "version",
+                                packageManager.getPackageInfo(packageName, 0).versionName,
+                            )
+                            // Freeze precisely the redacted snapshot that was previewed.
+                            previewReport = report?.toString(2)
+                            reply(id, report)
+                        }
+                        "clearDiagnostics" -> {
+                            tc.meeting.clearDiagnostics()
+                            previewReport = null
+                            reply(id)
+                        }
+                        "exportDiagnostics" -> {
+                            check(tc.meeting.phase == "idle" && savingReport == null) { "invalid" }
+                            savingReport = previewReport ?: error("invalid")
+                            try {
+                                startActivityForResult(
+                                    Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                        type = "application/json"
+                                        putExtra(Intent.EXTRA_TITLE, "TingCue-diagnostics.json")
+                                    },
+                                    16,
+                                )
+                            } catch (e: Exception) {
+                                savingReport = null
+                                throw e
+                            }
+                            reply(id)
+                        }
                         "settings" -> {
                             val edit = tc.settings.edit()
                             if (args.has("ui"))
@@ -325,6 +363,7 @@ class MainActivity : Activity() {
     }
 
     private fun launchListening() {
+        previewReport = null
         if (tc.meeting.phase == "idle") {
             tc.notice = ""
             playback.stop()
@@ -384,6 +423,27 @@ class MainActivity : Activity() {
     @Deprecated("System file chooser")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        if (request == 16) {
+            val snapshot = savingReport
+            savingReport = null
+            if (result != RESULT_OK) return
+            val target = data?.data
+            if (target?.scheme != "content" || snapshot == null) {
+                tc.message("operationFailed")
+                return
+            }
+            tc.io.execute {
+                try {
+                    requireNotNull(contentResolver.openOutputStream(target, "wt")).use {
+                        it.write(snapshot.toByteArray(Charsets.UTF_8))
+                    }
+                    tc.message("diagnosticsSaved")
+                } catch (_: Exception) {
+                    tc.message("operationFailed")
+                }
+            }
+            return
+        }
         val uri = data?.data ?: return
         if (request != 15 || result != RESULT_OK) return
         tc.working++
