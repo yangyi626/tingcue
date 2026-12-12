@@ -24,7 +24,7 @@ interface CaptureEvents {
 
     fun resume()
 
-    fun final(text: String, end: Long, continued: Boolean, pcm: ByteArray?)
+    fun final(text: String, end: Long, continued: Boolean, pcm: ByteArray?, range: LongRange)
 }
 
 class Capture(
@@ -32,6 +32,8 @@ class Capture(
     private val events: CaptureEvents,
     private val speechLang: String = "zh",
     private val cloudAsr: Boolean = false,
+    private val useVoiceContext: Boolean = false,
+    private val retain: ((ShortArray, Int) -> Unit)? = null,
 ) {
     @Volatile private var stopped = false
     @Volatile private var mic: AudioRecord? = null
@@ -101,7 +103,8 @@ class Capture(
                     16000,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(size * 3, 16384),
+                    // Leave room for model startup and decoder spikes. Reads still consume 40 ms.
+                    maxOf(size * 3, 16000 * 2 * 4),
                 )
             mic = r
             check(r.state == AudioRecord.STATE_INITIALIZED) { "micDenied" }
@@ -139,7 +142,7 @@ class Capture(
                     ),
                 )
             else null
-        val audio = if (cloudAsr) ByteArrayOutputStream() else null
+        val audio = if (cloudAsr || useVoiceContext) ByteArrayOutputStream() else null
         val rawPreroll = ArrayDeque<ByteArray>()
         var stream: OnlineStream? = null
         fun decode(samples: FloatArray): String {
@@ -151,6 +154,8 @@ class Capture(
         val leftContext = FloatArray(1600)
         val tail = FloatArray(12800)
         val preroll = ArrayDeque<FloatArray>()
+        var samplesRead = 0L
+        var startSample = 0L
         var voicedEnd = 0L
         var age = 0
         var silence = 0
@@ -166,7 +171,13 @@ class Capture(
             val text = model.getResult(s).text.trim().ifBlank { last }
             s.release()
             stream = null
-            events.final(text, voicedEnd, continued, audio?.toByteArray())
+            events.final(
+                text,
+                voicedEnd,
+                continued,
+                audio?.toByteArray(),
+                startSample until (samplesRead - silence),
+            )
             audio?.reset()
             last = ""
             preroll.clear()
@@ -179,6 +190,8 @@ class Capture(
                 val count = read(block)
                 if (stopped || count == 0) break
                 check(count > 0) { "micDenied" }
+                retain?.invoke(block, count)
+                samplesRead += count
                 val samples = FloatArray(count) { block[it] / 32768f }
                 val rms = sqrt(samples.sumOf { (it * it).toDouble() } / count)
                 val threshold = (noiseFloor * if (stream == null) 3 else 2).coerceIn(0.0007, 0.014)
@@ -215,6 +228,7 @@ class Capture(
                         if (preroll.size > 8) preroll.removeFirst()
                         continue
                     }
+                    startSample = samplesRead - count - preroll.sumOf { it.size }
                     stream = model.createStream()
                     age = 0
                     silence = 0

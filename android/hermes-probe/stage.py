@@ -1,0 +1,69 @@
+"""Stage the current TingCue application under a separate verification package ID."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from xml.etree import ElementTree as ET
+
+here = Path(__file__).resolve().parent
+root = here.parent.parent
+stage = Path(sys.argv[1]).resolve()
+if stage == root or stage in root.parents or root in stage.parents:
+    raise ValueError("Choose a staging directory outside the repository")
+
+android = stage / "android"
+app = android / "app"
+app.mkdir(parents=True, exist_ok=True)
+for name in ["backend", "frontend"]:
+    link = stage / name
+    if not link.exists():
+        link.symlink_to(root / name, target_is_directory=True)
+for name in ["settings.gradle.kts", "build.gradle.kts", "gradle.properties"]:
+    shutil.copy2(root / "android" / name, android / name)
+if not (app / "libs").exists():
+    (app / "libs").symlink_to(root / "android/app/libs", target_is_directory=True)
+
+(app / "src").mkdir(exist_ok=True)
+for link, source in [(app / "src/androidTest", root / "android/app/src/androidTest"),
+                     (android / "qa", root / "android/qa")]:
+    if not link.exists():
+        link.symlink_to(source, target_is_directory=True)
+src = app / "src/main"
+shutil.copytree(root / "android/app/src/main", src, dirs_exist_ok=True)
+shutil.copy2(here / "ProbeActivity.kt", src / "java/io/tingcue/lite/ProbeActivity.kt")
+(src / "python").mkdir(exist_ok=True)
+for module in ["probe.py", "probe_turn.py"]:
+    shutil.copy2(here / module, src / "python" / module)
+
+python = root / "backend/.runtime/hermes/venv/bin/python"
+subprocess.run([
+    python, here / "package-runtime.py", root / "backend/integrations/hermes/source",
+    src / "assets/hermes-runtime.zip",
+], check=True)
+interpreter = subprocess.check_output(
+    [python, "-c", "import sys; print(sys._base_executable)"], text=True
+).strip()
+
+gradle = (root / "android/app/build.gradle.kts").read_text()
+original_id = 'applicationId = "io.tingcue.lite"'
+if gradle.count(original_id) != 1:
+    raise ValueError("Could not identify the TingCue package ID")
+gradle = gradle.replace(original_id, 'applicationId = "io.tingcue.lite.hermesprobe"')
+gradle = gradle.replace("plugins {", 'plugins {\n    id("com.chaquo.python") version "17.2.0"', 1)
+gradle += '\nchaquopy { defaultConfig { version = "3.12"; buildPython(' + json.dumps(interpreter) + ') } }\n'
+(app / "build.gradle.kts").write_text(gradle)
+
+ns = "http://schemas.android.com/apk/res/android"
+ET.register_namespace("android", ns)
+manifest = ET.parse(src / "AndroidManifest.xml")
+application = manifest.find("application")
+application.set(f"{{{ns}}}label", "TingCue Hermes Probe")
+original = application.find(f"activity[@{{{ns}}}name='.MainActivity']")
+launcher = original.find("intent-filter")
+original.remove(launcher)
+probe = ET.SubElement(application, "activity", {
+    f"{{{ns}}}name": ".ProbeActivity", f"{{{ns}}}exported": "true",
+})
+probe.append(launcher)
+manifest.write(src / "AndroidManifest.xml", encoding="utf-8")

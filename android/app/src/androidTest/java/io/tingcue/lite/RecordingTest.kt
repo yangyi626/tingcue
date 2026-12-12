@@ -1,0 +1,105 @@
+package io.tingcue.lite
+
+import android.media.MediaMetadataRetriever
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class RecordingTest {
+    @Test
+    fun retainReplayRecoverAndDelete() {
+        val ins = InstrumentationRegistry.getInstrumentation()
+        val ctx = ins.targetContext
+        val name = "recording-test-${UUID.randomUUID()}.db"
+        var db = Library(ctx, name)
+        val id = db.start("录音测试", "zh")
+        val dir = db.audioDir(id)
+        val playerError = AtomicBoolean(false)
+        val playback = RecordingPlayback { playerError.set(true) }
+        try {
+            db.beginRecording(id)
+            val writer =
+                RecordingWriter(
+                    dir,
+                    { db.segment(id, it) },
+                    { state, _ -> db.recordingStatus(id, state) },
+                )
+            val tone = ShortArray(recordingRate) { if (it % 64 < 32) 4096 else -4096 }
+            repeat(120) {
+                writer.offer(tone, tone.size)
+                Thread.sleep(20)
+            }
+            writer.finish()
+            val parts = db.parts(id)
+            assertEquals(listOf(0L, 480000L, 960000L, 1440000L), parts.map { it.start })
+            for (part in parts) {
+                assertEquals(segmentSamples, part.count)
+                val decoder = MediaMetadataRetriever()
+                try {
+                    decoder.setDataSource(part.file.path)
+                    val duration =
+                        decoder
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!
+                            .toLong()
+                    assertTrue("AAC duration: $duration", duration in 29900..30200)
+                } finally {
+                    decoder.release()
+                }
+            }
+            ins.runOnMainSync { playback.play(id, parts, 29700) }
+            val before = SystemClock.elapsedRealtime()
+            var crossed = false
+            while (!crossed && SystemClock.elapsedRealtime() - before < 7000) {
+                Thread.sleep(60)
+                ins.runOnMainSync { crossed = playback.state().optLong("position") >= 30500 }
+            }
+            assertTrue("Playback should reach the next segment", crossed)
+            assertFalse(playerError.get())
+            val row = db.line(id, "room", "初稿", 472000L until 488000L)
+            db.correct(id, row, "定稿")
+            db.finish(id)
+            assertEquals(
+                "ready",
+                db.readMeeting(id)!!.getJSONObject("recording").getString("status"),
+            )
+            // Simulate process loss after a final rename, before indexing the file.
+            db.recordingStatus(id, "writing")
+            val loose = File(dir, "1920000-480000.m4a")
+            parts.first().file.copyTo(loose)
+            val partial = File(dir, "2400000-16000.m4a.part").apply { writeText("partial") }
+            db.close()
+            db = Library(ctx, name)
+            assertEquals(5, db.parts(id).size)
+            assertFalse(partial.exists())
+            assertEquals(
+                "interrupted",
+                db.readMeeting(id)!!.getJSONObject("recording").getString("status"),
+            )
+            db.deleteAudio(id)
+            assertFalse(dir.exists())
+            val transcript = db.readMeeting(id)!!.getJSONObject("recording")
+            assertEquals("deleted", transcript.getString("status"))
+            assertEquals(0L, transcript.getLong("samples"))
+            val turn = transcript.getJSONArray("turns").getJSONObject(0)
+            assertEquals("定稿", turn.getString("text"))
+            assertEquals(472000L, turn.getLong("start"))
+            assertEquals(488000L, turn.getLong("end"))
+            db.saveArchive(db.pending().single(), "笔记", "保留的笔记")
+            assertEquals("保留的笔记", db.readMeeting(id)!!.getString("text"))
+            db.delete(id)
+            assertNull(db.readMeeting(id))
+        } finally {
+            ins.runOnMainSync { playback.stop() }
+            db.close()
+            ctx.deleteDatabase(name)
+            dir.parentFile?.deleteRecursively()
+        }
+    }
+}

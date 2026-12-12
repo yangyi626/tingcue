@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import org.json.JSONArray
@@ -44,6 +45,8 @@ data class Source(
 data class Pending(val id: String, val topic: String, val lang: String, val text: String)
 
 class Library(context: Context, name: String = "tingcue.db") {
+    private val audioRoot =
+        File(context.filesDir, if (name == "tingcue.db") "recordings" else "recordings-$name")
     private val path = context.getDatabasePath(name).apply { parentFile?.mkdirs() }.path
     private val db = BundledSQLiteDriver().open(path)
     private val reader by lazy {
@@ -115,8 +118,159 @@ class Library(context: Context, name: String = "tingcue.db") {
             exec(
                 "CREATE TABLE IF NOT EXISTS turns(n INTEGER PRIMARY KEY,meeting TEXT REFERENCES meetings(id) ON DELETE CASCADE,role TEXT,body TEXT)"
             )
+            exec(
+                "CREATE TABLE IF NOT EXISTS recordings(meeting TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,status TEXT NOT NULL)"
+            )
+            exec(
+                "CREATE TABLE IF NOT EXISTS recording_segments(meeting TEXT REFERENCES recordings(meeting) ON DELETE CASCADE,start INTEGER,count INTEGER,PRIMARY KEY(meeting,start))"
+            )
+            val columns = rows("PRAGMA table_info(turns)") { it.getText(1) }
+            if ("start_sample" !in columns)
+                exec("ALTER TABLE turns ADD COLUMN start_sample INTEGER")
+            if ("end_sample" !in columns) exec("ALTER TABLE turns ADD COLUMN end_sample INTEGER")
             exec("UPDATE meetings SET state='pending' WHERE state='active'")
         }
+        recoverRecordings()
+    }
+
+    internal fun audioDir(id: String): File {
+        require(UUID.fromString(id).toString() == id)
+        return File(audioRoot, id)
+    }
+
+    @Synchronized
+    internal fun beginRecording(id: String) =
+        exec("INSERT INTO recordings VALUES(?, 'writing')", id)
+
+    @Synchronized
+    internal fun segment(id: String, part: AudioPart) =
+        exec(
+            "INSERT OR REPLACE INTO recording_segments VALUES(?,?,?)",
+            id,
+            part.start.toString(),
+            part.count.toString(),
+        )
+
+    @Synchronized
+    internal fun recordingStatus(id: String, status: String) =
+        exec("UPDATE recordings SET status=? WHERE meeting=?", status, id)
+
+    internal fun parts(id: String): List<AudioPart> =
+        readRows("SELECT start,count FROM recording_segments WHERE meeting=? ORDER BY start", id) {
+            val start = it.getLong(0)
+            val count = it.getLong(1).toInt()
+            AudioPart(File(audioDir(id), "$start-$count.m4a"), start, count)
+        }
+
+    private fun recoverRecordings() {
+        for ((id, status) in
+            rows(
+                "SELECT meeting,status FROM recordings WHERE status IN ('writing','interrupted','deleting')"
+            ) {
+                it.getText(0) to it.getText(1)
+            }) {
+            if (status == "deleting") {
+                runCatching { deleteAudio(id) }
+                continue
+            }
+            val files = audioDir(id).listFiles().orEmpty()
+            files.filter { it.name.endsWith(".part") }.forEach { it.delete() }
+            var end = 0L
+            transaction {
+                exec("DELETE FROM recording_segments WHERE meeting=?", id)
+                for (file in
+                    files
+                        .filter { it.name.matches(Regex("[0-9]+-[0-9]+[.]m4a")) }
+                        .sortedBy { it.name.substringBefore('-').toLong() }) {
+                    val start = file.name.substringBefore('-').toLong()
+                    val count = file.nameWithoutExtension.substringAfter('-').toInt()
+                    if (start != end || count !in 1..segmentSamples || file.length() == 0L) break
+                    segment(id, AudioPart(file, start, count))
+                    end += count
+                }
+                recordingStatus(id, "interrupted")
+            }
+        }
+    }
+
+    @Synchronized
+    fun deleteAudio(id: String) {
+        val status =
+            rows("SELECT status FROM recordings WHERE meeting=?", id) { it.getText(0) }
+                .firstOrNull() ?: return
+        if (status == "deleted") return
+        check(status != "writing") { "recordingFailed" }
+        recordingStatus(id, "deleting")
+        val directory = audioDir(id)
+        check(!directory.exists() || directory.deleteRecursively()) { "recordingFailed" }
+        transaction {
+            exec("DELETE FROM recording_segments WHERE meeting=?", id)
+            recordingStatus(id, "deleted")
+        }
+    }
+
+    fun visibleDocuments(): JSONArray {
+        val result = documents()
+        for (doc in
+            readRows(
+                "SELECT m.id,m.topic,m.lang FROM meetings m JOIN recordings r ON r.meeting=m.id LEFT JOIN docs d ON d.id=m.id WHERE d.id IS NULL AND m.state!='active' AND r.status IN ('interrupted','ready','deleted') ORDER BY m.rowid DESC"
+            ) {
+                obj(
+                    "id" to it.getText(0),
+                    "title" to
+                        it.getText(1).ifBlank { if (it.getText(2) == "en") "Meeting" else "会议" },
+                    "kind" to "recording",
+                    "excerpt" to "",
+                )
+            }) result.put(doc)
+        return result
+    }
+
+    fun readMeeting(id: String): JSONObject? {
+        val record =
+            readRows(
+                    "SELECT r.status,m.topic,m.lang FROM recordings r JOIN meetings m ON m.id=r.meeting WHERE r.meeting=? AND m.state!='active' AND r.status IN ('ready','interrupted','deleted')",
+                    id,
+                ) {
+                    Triple(it.getText(0), it.getText(1), it.getText(2))
+                }
+                .firstOrNull()
+        val doc = document(id)
+        if (record == null) return doc
+        val turns =
+            readRows(
+                "SELECT n,body,start_sample,end_sample FROM turns WHERE meeting=? AND role='room' AND start_sample IS NOT NULL ORDER BY n",
+                id,
+            ) {
+                obj(
+                    "n" to it.getLong(0),
+                    "text" to it.getText(1),
+                    "start" to it.getLong(2),
+                    "end" to it.getLong(3),
+                )
+            }
+        return (doc
+                ?: obj(
+                    "title" to
+                        record.second.ifBlank { if (record.third == "en") "Meeting" else "会议" },
+                    "text" to "",
+                ))
+            .put(
+                "recording",
+                obj(
+                    "status" to record.first,
+                    "samples" to parts(id).sumOf { it.count.toLong() },
+                    "turns" to jsonList(turns),
+                ),
+            )
+    }
+
+    @Synchronized
+    fun saveArchive(p: Pending, title: String, note: String) {
+        if (rows("SELECT 1 FROM meetings WHERE id=? AND state='pending'", p.id) { true }.isEmpty())
+            return
+        addDocument(p.id, title, "meeting", listOf(note))
+        archived(p.id)
     }
 
     @Synchronized
@@ -268,9 +422,12 @@ class Library(context: Context, name: String = "tingcue.db") {
             .firstOrNull()
 
     @Synchronized
-    fun delete(id: String) = transaction {
-        exec("DELETE FROM docs WHERE id=?", id)
-        exec("DELETE FROM meetings WHERE id=?", id)
+    fun delete(id: String) {
+        deleteAudio(id)
+        transaction {
+            exec("DELETE FROM docs WHERE id=?", id)
+            exec("DELETE FROM meetings WHERE id=?", id)
+        }
     }
 
     fun preferences() = readRows("SELECT text FROM prefs ORDER BY rowid") { it.getText(0) }
@@ -301,9 +458,17 @@ class Library(context: Context, name: String = "tingcue.db") {
         id.also { exec("INSERT INTO meetings VALUES(?,?,?,'active')", it, topic, lang) }
 
     @Synchronized
-    fun line(id: String, role: String, text: String): Long {
+    fun line(id: String, role: String, text: String, range: LongRange? = null): Long {
         exec("INSERT INTO turns(meeting,role,body) VALUES(?,?,?)", id, role, text)
-        return rows("SELECT last_insert_rowid()") { it.getLong(0) }.single()
+        val row = rows("SELECT last_insert_rowid()") { it.getLong(0) }.single()
+        if (range != null)
+            exec(
+                "UPDATE turns SET start_sample=?,end_sample=? WHERE n=?",
+                range.first.toString(),
+                (range.last + 1).toString(),
+                row.toString(),
+            )
+        return row
     }
 
     @Synchronized

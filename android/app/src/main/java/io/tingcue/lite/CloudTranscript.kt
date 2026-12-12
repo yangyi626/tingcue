@@ -5,11 +5,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
-/**
- * A single meeting. Append, close and correction callbacks run on the main thread. Database work
- * shares a serial executor so that a slow correction updates the original row before the archive
- * can read it, including after another meeting has started.
- */
+/** Session-local ordering keeps concurrent ASR and relevance checks away from the live cue path. */
 internal class CloudTranscript(
     private val store: Library,
     private val meeting: String,
@@ -19,50 +15,85 @@ internal class CloudTranscript(
     private val transcribe: (ByteArray) -> String,
     private val archive: () -> Unit,
 ) {
-    private var pending = 0
-    private var closed = false
+    private class Slot(var commit: (() -> Unit)? = null)
 
-    fun append(role: String, draft: String, pcm: ByteArray?, update: (String?) -> Unit) {
+    private val slots = ArrayDeque<Slot>()
+    private var closed = false
+    private var archived = false
+
+    fun appendRoom(
+        draft: String,
+        pcm: ByteArray?,
+        range: LongRange?,
+        classify: (String) -> TurnAction,
+        unavailable: (String?) -> Unit,
+        resolved: (String, Boolean, TurnAction) -> Unit,
+    ) {
         check(!closed)
-        var row = 0L // Read and written only on the serial database executor.
-        writes.execute { row = store.line(meeting, role, draft) }
-        if (pcm == null) return
-        pending++
+        val slot = Slot()
+        slots.addLast(slot)
+        fun resolve(text: String, cloud: Boolean, action: TurnAction) {
+            slot.commit = {
+                if (action == TurnAction.REPLY || action == TurnAction.NOTE) {
+                    writes.execute { store.line(meeting, "room", text, range) }
+                }
+                resolved(text, cloud, action)
+            }
+            drain()
+        }
         try {
             network.execute {
-                val text =
-                    try {
-                        transcribe(pcm).trim().takeIf { it.isNotEmpty() }
-                    } catch (_: Exception) {
-                        null
+                val corrected =
+                    pcm?.let {
+                        try {
+                            transcribe(it).trim().takeIf(String::isNotEmpty)
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
-                main.execute {
-                    if (text != null && text != draft)
-                        writes.execute { store.correct(meeting, row, text) }
-                    pending--
-                    finishIfReady()
-                    update(text)
-                }
+                val text = corrected ?: draft
+                val action =
+                    try {
+                        if (isFiller(text)) TurnAction.DROP else classify(text)
+                    } catch (e: Exception) {
+                        val reason = e.message?.takeIf { it in setOf("keyDenied", "balance", "busy") }
+                        main.execute { unavailable(reason) }
+                        TurnAction.DROP
+                    }
+                main.execute { resolve(text, corrected != null, action) }
             }
         } catch (_: RejectedExecutionException) {
-            pending--
-            update(null)
+            unavailable(null)
+            resolve(draft, false, TurnAction.DROP)
         }
     }
 
-    fun close() {
-        if (closed) return
-        closed = true
-        finishIfReady()
+    fun coach(text: String) {
+        writes.execute { store.line(meeting, "coach", text) }
     }
 
-    private fun finishIfReady() {
-        if (closed && pending == 0)
+    fun close() {
+        closed = true
+        drain()
+    }
+
+    private fun drain() {
+        while (slots.firstOrNull()?.commit != null) slots.removeFirst().commit!!.invoke()
+        if (closed && slots.isEmpty() && !archived) {
+            archived = true
             writes.execute {
                 store.finish(meeting)
                 archive()
             }
+        }
     }
+}
+
+private val filler = Regex("""(?:嗯|呃|额|唔|啊|哦|唉|um|uh|erm|hmm|mhm)+""")
+
+internal fun isFiller(text: String): Boolean {
+    val words = text.filter { it.isLetterOrDigit() }.lowercase()
+    return words.isEmpty() || filler.matches(words)
 }
 
 internal fun pcmWave(data: ByteArray): ByteArray =

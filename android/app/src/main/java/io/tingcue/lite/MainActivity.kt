@@ -95,7 +95,11 @@ class MainActivity : Activity() {
         tc.retryArchive()
     }
 
+    private val playback = RecordingPlayback { tc.message("recordingFailed") }
+    private var keepNextAudio = false
+
     override fun onStop() {
+        playback.stop()
         tc.meeting.stopPreview()
         super.onStop()
     }
@@ -111,6 +115,8 @@ class MainActivity : Activity() {
         val m = tc.meeting
         return obj(
             "phase" to m.phase,
+            "recording" to m.recording,
+            "recordingSamples" to m.recordingSamples,
             "partial" to m.partial,
             "cue" to m.cue,
             "delay" to m.delay,
@@ -195,6 +201,7 @@ class MainActivity : Activity() {
                             reply(id)
                         }
                         "start" -> {
+                            keepNextAudio = args.optBoolean("keepAudio", false)
                             if (!tc.keys.configured()) error("noKey")
                             if (
                                 checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
@@ -211,15 +218,39 @@ class MainActivity : Activity() {
                             tc.meeting.stop()
                             reply(id)
                         }
-                        "list" -> background(id) { tc.library.documents() }
-                        "read" -> background(id) { tc.library.document(args.getString("id")) }
+                        "list" -> background(id) { tc.library.visibleDocuments() }
+                        "playRecording" -> {
+                            check(tc.meeting.phase == "idle")
+                            val meeting = args.getString("id")
+                            playback.play(meeting, tc.library.parts(meeting), args.getLong("ms"))
+                            reply(id)
+                        }
+                        "playbackState" -> reply(id, playback.state())
+                        "stopRecordingPlayback" -> {
+                            playback.stop()
+                            reply(id)
+                        }
+                        "deleteRecording" -> {
+                            val meeting = args.getString("id")
+                            if (playback.id == meeting) playback.stop()
+                            background(id) {
+                                tc.library.deleteAudio(meeting)
+                                tc.main.post {
+                                    tc.documentRevision++
+                                    tc.update()
+                                }
+                                true
+                            }
+                        }
+                        "read" -> background(id) { tc.library.readMeeting(args.getString("id")) }
                         "search" ->
                             background(id) {
                                 jsonList(
                                     tc.library.search(args.optString("q"), "").map { it.json() }
                                 )
                             }
-                        "delete" ->
+                        "delete" -> {
+                            if (playback.id == args.getString("id")) playback.stop()
                             background(id) {
                                 val doc = args.getString("id")
                                 tc.library.delete(doc)
@@ -231,6 +262,7 @@ class MainActivity : Activity() {
                                 }
                                 true
                             }
+                        }
                         "saveNote" ->
                             background(id) {
                                 val doc = UUID.randomUUID().toString()
@@ -295,7 +327,11 @@ class MainActivity : Activity() {
     private fun launchListening() {
         if (tc.meeting.phase == "idle") {
             tc.notice = ""
-            startForegroundService(Intent(this, ListeningService::class.java))
+            playback.stop()
+            startForegroundService(
+                Intent(this, ListeningService::class.java).putExtra("keepAudio", keepNextAudio)
+            )
+            keepNextAudio = false
         }
     }
 

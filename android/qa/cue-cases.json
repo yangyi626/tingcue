@@ -268,5 +268,81 @@
     "lang": "en",
     "style": "",
     "scene": "briefing"
+  },
+  {
+    "id": 31,
+    "question": "那你投哪一个，为什么？",
+    "previous": "现场一断网就验不了票。推荐页能带来曝光，但不影响入场。我们只剩一个开发名额。",
+    "note": "",
+    "expected": "验票|入场",
+    "lang": "zh",
+    "style": "",
+    "scene": "discussion"
+  },
+  {
+    "id": 32,
+    "question": "那周末先开哪里？",
+    "previous": "昨天说先开苏州，刚收到更正，苏州消防还没通过，合肥已经验收。",
+    "note": "",
+    "expected": "合肥",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 33,
+    "question": "现在请你开个头。",
+    "previous": "今天的分享主题是新人入职。大家最常遇到的是第一天不知道找谁问。",
+    "note": "",
+    "expected": "问|找谁|找人",
+    "lang": "zh",
+    "style": "",
+    "scene": "speech"
+  },
+  {
+    "id": 34,
+    "question": "所以到底能不能承诺周五上线？",
+    "previous": "压测还没结束，财务也没签字。",
+    "note": "",
+    "expected": "压测|财务",
+    "lang": "zh",
+    "style": "",
+    "scene": "briefing"
+  },
+  {
+    "id": 35,
+    "question": "人排长队的时候怎么分工？",
+    "previous": "刚刚谈的是价格，现在先不谈价格。志愿者只有两人，一个门口，一个服务台。",
+    "note": "",
+    "expected": "门口|服务台|分流",
+    "lang": "zh",
+    "style": "",
+    "scene": "discussion"
+  },
+  {
+    "id": 36,
+    "question": "第一天我们刚到现场，我还没讲完。",
+    "previous": "我要先讲事情的经过。",
+    "note": "",
+    "expected": "[WAIT]",
+    "lang": "zh",
+    "style": "",
+    "scene": "speech"
+  },
+  {
+    "id": 37,
+    "question": "只剩五分钟还没定方案，大家各说各的，你怎么接？",
+    "previous": "",
+    "note": "",
+    "expected": "投|票|选|各说|列|写|举手|轮流|每人|每个人|一人",
+    "lang": "zh",
+    "style": "",
+    "scene": "discussion",
+    "forbidden": [
+      "上线",
+      "测试",
+      "两天",
+      "A方案"
+    ]
   }
 ]

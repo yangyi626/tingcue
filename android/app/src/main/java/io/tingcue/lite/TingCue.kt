@@ -70,6 +70,7 @@ class TingCue : Application() {
                 "micDenied",
                 "voiceFailed",
                 "audioFailed",
+                "recordingFailed",
             )
         return t.message?.takeIf { it in allowed } ?: "operationFailed"
     }
@@ -95,13 +96,11 @@ class TingCue : Application() {
                             agent.generate("note", obj("transcript" to it), p.lang)
                         }
                     val note = segments.joinToString("\n\n")
-                    library.addDocument(
-                        p.id,
+                    library.saveArchive(
+                        p,
                         p.topic.ifBlank { if (p.lang == "en") "Meeting note" else "会议笔记" },
-                        "meeting",
-                        listOf(note),
+                        note,
                     )
-                    library.archived(p.id)
                     main.post {
                         documentRevision++
                         update()

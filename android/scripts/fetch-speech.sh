@@ -64,3 +64,6 @@ lexicon.txt bdccfc6da71c45c48e2e0056fcf0aab760577c5f959f6c1b5eb3e3e916fd5a0e
 tokens.txt 5fee2c6b238d712287f2ecb08f34a8a8b413bcb7390862ef6fb6fd6f0f8d3a17
 vits-ljs.int8.onnx b3aa88de0202a040d7d75bac9dbf1a59d81d60c7369046f32241afa7dec65cc1
 ENGLISH
+
+mkdir -p backend/.runtime/speaker
+fetch backend/.runtime/speaker/campplus.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25

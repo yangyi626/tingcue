@@ -8,11 +8,17 @@ export interface MobileRef {
 }
 export interface MobileState {
   phase: "idle" | "connecting" | "active" | "ending";
+  recording: string;
+  recordingSamples: number;
   partial: string;
   cue: string;
   delay: number | null;
   refs: MobileRef[];
-  lines: { role: "coach" | "room"; text: string; asr?: "pending" | "fallback" | "cloud" }[];
+  lines: {
+    role: "coach" | "room";
+    text: string;
+    asr?: "pending" | "fallback" | "cloud" | "unscreened";
+  }[];
   notice: string;
   key: boolean;
   ui: Language;

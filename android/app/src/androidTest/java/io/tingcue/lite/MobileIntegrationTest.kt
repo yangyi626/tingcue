@@ -134,22 +134,85 @@ class MobileIntegrationTest {
                     },
                     { archives++ },
                 )
-            transcript.append("room", "项目预赛", byteArrayOf(1)) { result.add(it) }
-            transcript.append("room", "", byteArrayOf(2)) { result.add(it) }
-            transcript.append("room", "第三句", byteArrayOf(3)) { result.add(it) }
-            transcript.append("room", "仅本机", null) { fail("Unexpected upload") }
+            fun append(text: String, data: ByteArray?) =
+                transcript.appendRoom(
+                    text,
+                    data,
+                    null,
+                    { if (it == "旁桌聊天") TurnAction.BACKGROUND else TurnAction.NOTE },
+                    { fail("Unexpected screening failure") },
+                    { accepted, _, action ->
+                        if (action == TurnAction.NOTE || action == TurnAction.REPLY) result.add(accepted)
+                    },
+                )
+            append("项目预赛", byteArrayOf(1))
+            append("", byteArrayOf(2))
+            append("第三句", byteArrayOf(3))
+            append("仅本机", null)
+            append("旁桌聊天", null)
+            append("嗯嗯", null)
             transcript.close()
+            jobs.drop(3).reversed().forEach { it.run() }
             jobs[2].run()
             jobs[1].run()
             assertTrue(db.pending().isEmpty())
             jobs[0].run()
             assertEquals(1, archives)
-            assertEquals(listOf(null, "保留验票功能", "项目预算减半"), result)
+            assertEquals(listOf("项目预算减半", "保留验票功能", "第三句", "仅本机"), result)
             assertEquals("项目预算减半\n保留验票功能\n第三句\n仅本机", db.pending().single().text)
         } finally {
             db.close()
             ctx.deleteDatabase(name)
         }
+    }
+
+    @Test
+    fun failedScreeningResolvesTheDraftAndKeepsItOutOfTheArchive() {
+        val name = "qa-screening-" + UUID.randomUUID() + ".db"
+        val db = Library(ctx, name)
+        try {
+            val inline = java.util.concurrent.Executor { it.run() }
+            val session = db.start("", "zh")
+            val transcript = CloudTranscript(db, session, inline, inline, inline, { "" }, {})
+            var failure: String? = null
+            val resolved = mutableListOf<TurnAction>()
+            fun append(text: String, classify: (String) -> TurnAction) =
+                transcript.appendRoom(text, null, null, classify, { failure = it }) { _, _, action ->
+                    resolved.add(action)
+                }
+            append("第一句") { throw java.io.IOException("keyDenied") }
+            append("嗯") { error("Filler does not require classification") }
+            append("已决定周五提交") { TurnAction.NOTE }
+            transcript.close()
+            assertEquals("keyDenied", failure)
+            assertEquals(listOf(TurnAction.DROP, TurnAction.DROP, TurnAction.NOTE), resolved)
+            assertEquals("已决定周五提交", db.pending().single().text)
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun speakerHintsNeedEvidenceAndResetBetweenMeetings() {
+        val context = VoiceContext()
+        val v = floatArrayOf(1f, 0f)
+        assertEquals("unknown", context.hint(v))
+        context.observe(v, TurnAction.DROP)
+        assertEquals("unknown", context.hint(v))
+        context.observe(v, TurnAction.BACKGROUND)
+        assertEquals("similar_to_recent_background_voice", context.hint(v))
+        context.observe(v, TurnAction.NOTE)
+        assertEquals("unknown", context.hint(v))
+        assertEquals("unknown", VoiceContext().hint(v))
+        val bytes =
+            instrumentation.context.assets.open("budget-question.pcm").use { it.readBytes() }
+        val encoder = VoiceEncoder(ctx.assets)
+        assertNull(encoder.encode(bytes.copyOf(6000)))
+        val sample = requireNotNull(encoder.encode(bytes))
+        val fresh = VoiceContext()
+        fresh.observe(sample, TurnAction.REPLY)
+        assertEquals("similar_to_recent_meeting_voice", fresh.hint(encoder.encode(bytes)))
     }
 
     @Test
@@ -181,6 +244,7 @@ class MobileIntegrationTest {
                         end: Long,
                         continued: Boolean,
                         pcm: ByteArray?,
+                        range: LongRange,
                     ) {
                         assertNull("Offline mode must not retain an upload buffer", pcm)
                         turns.add(text)
@@ -231,7 +295,13 @@ class MobileIntegrationTest {
 
                 override fun resume() {}
 
-                override fun final(text: String, end: Long, continued: Boolean, pcm: ByteArray?) {
+                override fun final(
+                    text: String,
+                    end: Long,
+                    continued: Boolean,
+                    pcm: ByteArray?,
+                    range: LongRange,
+                ) {
                     turns.add(requireNotNull(pcm))
                 }
             }
@@ -315,6 +385,22 @@ class MobileIntegrationTest {
                     )
             assertTrue(answer, answer.contains("离线验票"))
             assertTrue(answer, answer.contains("我的建议是"))
+            val agent = Agent(keys)
+            val checks =
+                listOf(
+                    "今晚外卖要不要点奶茶？" to "DROP|BACKGROUND",
+                    "欢迎来到直播间，点关注领优惠券" to "BACKGROUND",
+                    "先给离线验票留预算" to "NOTE",
+                    "减半。" to "NOTE",
+                    "小王，请你汇报本轮预算。" to "NOTE",
+                    "预算减半，你建议先保留哪个功能？" to "REPLY",
+                )
+            for ((utterance, expected) in checks) {
+                val context =
+                    obj("topic" to "验票项目预算", "previous" to "本次试点预算要削减多少？", "utterance" to utterance)
+                val action = agent.generate("relevance", context, "zh")
+                assertTrue("$utterance -> $action", action in expected.split('|'))
+            }
         } finally {
             keyFile.delete()
             keys.save("")
@@ -322,7 +408,7 @@ class MobileIntegrationTest {
     }
 
     @Test
-    fun compareThirtyMobileCuesWhenRequested() {
+    fun compareMobileCuesWhenRequested() {
         val file = File(ctx.cacheDir, "qa-comparison-key")
         assumeTrue("Optional mobile model comparison", file.isFile)
         val keys = Credentials(ctx, "qa-comparison")
@@ -346,7 +432,7 @@ class MobileIntegrationTest {
                     obj(
                         "question" to f.getString("question"),
                         "scene" to f.getString("scene"),
-                        "previous" to "",
+                        "previous" to f.optString("previous"),
                         "references" to jsonList(refs),
                         "preferences" to
                             jsonList(listOf(f.getString("style")).filter { it.isNotBlank() }),
@@ -364,7 +450,24 @@ class MobileIntegrationTest {
                 )
             }
             File(ctx.cacheDir, "qa-comparison-results.json").writeText(output.toString())
-            assertEquals(30, output.length())
+            assertEquals(fixtures.length(), output.length())
+            for (i in 0 until fixtures.length()) {
+                val f = fixtures.getJSONObject(i)
+                if (!f.has("previous")) continue
+                val reply = output.getJSONObject(i).getString("reply")
+                val spoken = reply.split(Regex("[。！？!?]")).first()
+                val forbidden = f.optJSONArray("forbidden")
+                if (forbidden != null) {
+                    for (term in 0 until forbidden.length()) {
+                        assertFalse(
+                            "Unsupported detail in $reply",
+                            reply.contains(forbidden.getString(term)),
+                        )
+                    }
+                }
+                val expected = f.getString("expected").split('|')
+                assertTrue("Case ${f.getInt("id")}: $reply", expected.any { spoken.contains(it) })
+            }
         } finally {
             file.delete()
             keys.save("")

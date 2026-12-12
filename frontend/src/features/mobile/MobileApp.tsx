@@ -1,3 +1,8 @@
+import {
+  RecordingPanel,
+  clockTime,
+  type RecordingInfo,
+} from "./RecordingPanel";
 import { useCallback, useEffect, useState } from "react";
 import { translator, words, type Message } from "../../shared/i18n";
 import { scenarios, type Preparation } from "../../shared/types";
@@ -49,6 +54,18 @@ const errors: Record<string, [string, string]> = {
     "转写已保存在手机，笔记等待重试。",
     "Transcript saved locally. Note extraction is pending.",
   ],
+  filterUnavailable: [
+    "有一段发言未能完成筛选，已跳过保存。",
+    "A segment could not be screened and was omitted.",
+  ],
+  recordingInterrupted: [
+    "录音保存中断，转写和提示继续。",
+    "Recording interrupted. Transcription and cues continue.",
+  ],
+  recordingFailed: [
+    "录音操作失败，请重试。",
+    "Recording operation failed. Try again.",
+  ],
   imported: ["文件已存入本机知识库。", "File added to the device library."],
 };
 
@@ -62,10 +79,13 @@ export function MobileApp() {
   const [error, fail] = useState("");
   const [page, nav] = useState<MobileTab>("session");
   const [docs, setDocs] = useState<Doc[]>([]);
+  const [keepAudio, keep] = useState(false);
   const [pending, setPending] = useState(0);
   const [preparation, prep] = useState<Preparation>();
   const [preparing, setPreparing] = useState(false);
   const [reader, read] = useState<{
+    id: string;
+    recording?: RecordingInfo;
     title: string;
     text: string;
     offset: number;
@@ -84,6 +104,14 @@ export function MobileApp() {
     return () => window.removeEventListener("tingcue-update", refresh);
   }, [refresh]);
 
+  useEffect(() => {
+    if (s?.phase !== "idle") keep(false);
+  }, [s?.phase]);
+  useEffect(() => {
+    if (s?.phase !== "active" || s.recording !== "writing") return;
+    const timer = window.setInterval(refresh, 1000);
+    return () => window.clearInterval(timer);
+  }, [s?.phase, s?.recording, refresh]);
   const ready = !!s;
   useEffect(() => {
     if (!ready) return;
@@ -135,6 +163,10 @@ export function MobileApp() {
     void cmd("settings", patch);
   };
 
+  const pendingTranscript = s.lines.some((line) => line.asr === "pending");
+  const acceptedLines = s.lines.filter(
+    (line) => line.asr !== "pending" && line.asr !== "unscreened",
+  );
   const code = error || s.notice;
   const message =
     code in errors
@@ -145,10 +177,14 @@ export function MobileApp() {
 
   async function open(id: string, offset = 0, length = 0) {
     try {
-      const d = await native<{ title: string; text: string } | null>("read", {
+      const d = await native<{
+        title: string;
+        text: string;
+        recording?: RecordingInfo;
+      } | null>("read", {
         id,
       });
-      if (d) read({ ...d, offset, length });
+      if (d) read({ ...d, id, offset, length });
     } catch (e) {
       fail((e as Error).message);
     }
@@ -291,7 +327,18 @@ export function MobileApp() {
                   className={s.cue ? "cueText" : "cuePlaceholder"}
                   aria-live="polite"
                 >
-                  {s.cue || t("waiting")}
+                  {s.cue ||
+                    (s.phase === "active" && pendingTranscript
+                      ? l(
+                          "正在判断这句话是否需要回应…",
+                          "Checking whether this needs a reply…",
+                        )
+                      : s.phase === "active" && acceptedLines.length
+                        ? l(
+                            "正在聆听，等待回应机会…",
+                            "Listening for a chance to respond…",
+                          )
+                        : t("waiting"))}
                 </p>
                 {s.refs.length > 0 && (
                   <div className="cueRefs">
@@ -311,13 +358,43 @@ export function MobileApp() {
                 )}
               </div>
 
+              {s.phase === "idle" ? (
+                <label className="keepAudio">
+                  <input
+                    type="checkbox"
+                    checked={keepAudio}
+                    onChange={(e) => keep(e.target.checked)}
+                  />
+                  {l("保留本场录音", "Save this meeting’s audio")}
+                </label>
+              ) : (
+                s.recording !== "off" && (
+                  <small>
+                    {s.recording === "interrupted"
+                      ? l("录音已中断", "Recording interrupted")
+                      : l("保存本场录音", "Saving audio")}{" "}
+                    · {clockTime(s.recordingSamples / 16)}
+                  </small>
+                )
+              )}
+              {s.phase === "idle" && keepAudio && (
+                <small>
+                  {l(
+                    "完整原音会包含环境声，转写和笔记按内容筛选。",
+                    "Full audio includes background sound. Transcripts and notes are filtered.",
+                  )}
+                </small>
+              )}
               <div className="stageControls">
                 <button
                   type="button"
                   className={`stagePrimary ${s.phase === "active" ? "isStop" : ""}`}
                   disabled={s.phase === "ending"}
                   onClick={() =>
-                    void cmd(s.phase === "idle" ? "start" : "stop")
+                    void cmd(
+                      s.phase === "idle" ? "start" : "stop",
+                      s.phase === "idle" ? { keepAudio } : undefined,
+                    )
                   }
                 >
                   {t(
@@ -348,7 +425,7 @@ export function MobileApp() {
             <section className="mobileCard transcriptCard">
               <div className="cardHead">
                 <h2>{t("transcript")}</h2>
-                <span className="countBadge">{s.lines.length}</span>
+                <span className="countBadge">{acceptedLines.length}</span>
               </div>
               <div className="transcriptStream">
                 {s.lines.slice(-20).map((v, i) => (
@@ -358,10 +435,15 @@ export function MobileApp() {
                       {v.asr && (
                         <span className={`asrTag asr-${v.asr}`}>
                           {v.asr === "pending"
-                            ? l("定稿中", "Finalizing")
-                            : v.asr === "cloud"
-                              ? l("云端定稿", "Cloud final")
-                              : l("本机兜底", "Local fallback")}
+                            ? l("正在筛选", "Checking relevance")
+                            : v.asr === "unscreened"
+                              ? l(
+                                  "筛选失败 · 未保存",
+                                  "Screening failed · Not saved",
+                                )
+                              : v.asr === "cloud"
+                                ? l("云端定稿", "Cloud final")
+                                : l("本机兜底", "Local fallback")}
                         </span>
                       )}
                     </div>
@@ -532,11 +614,13 @@ export function MobileApp() {
                     <option value="">
                       {l("按问题自动检索", "Search by question")}
                     </option>
-                    {docs.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.title}
-                      </option>
-                    ))}
+                    {docs
+                      .filter((d) => d.kind !== "recording")
+                      .map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.title}
+                        </option>
+                      ))}
                   </select>
                 </label>
               </fieldset>
@@ -582,7 +666,9 @@ export function MobileApp() {
                     </span>
                     <small className="fieldHint">
                       DeepSeek ·{" "}
-                      {s.key ? l("已配置密钥", "Configured") : l("未配置", "Not set")}
+                      {s.key
+                        ? l("已配置密钥", "Configured")
+                        : l("未配置", "Not set")}
                     </small>
                   </div>
                   <button
@@ -605,8 +691,8 @@ export function MobileApp() {
 
             <p className="privacyNote">
               {l(
-                "录音 PCM 仅在内存中处理，相关文字与偏好发给 DeepSeek 生成回复，笔记保存在本机。",
-                "Microphone audio stays in memory only. Relevant text and preferences go to DeepSeek; notes stay on this device.",
+                "原音默认不保存。候选转写和会议上下文会发给 DeepSeek 筛选，生成提示时还会使用表达偏好。通过筛选的转写和笔记保存在本机。",
+                "Audio saving is off by default. Candidate transcripts and meeting context go to DeepSeek for filtering. Cues also use speaking preferences. Accepted transcripts and notes stay on this device.",
               )}
             </p>
           </div>
@@ -641,20 +727,33 @@ export function MobileApp() {
                 {l("返回", "Back")}
               </button>
             </div>
-            <p className="readerText">
-              {reader.text.slice(0, reader.offset)}
-              {reader.length > 0 && (
-                <mark
-                  ref={(node) => node?.scrollIntoView({ block: "center" })}
-                >
-                  {reader.text.slice(
-                    reader.offset,
-                    reader.offset + reader.length,
-                  )}
-                </mark>
+            <div className="recordingReader">
+              <p className="readerText">
+                {reader.text.slice(0, reader.offset)}
+                {reader.length > 0 && (
+                  <mark
+                    ref={(node) => node?.scrollIntoView({ block: "center" })}
+                  >
+                    {reader.text.slice(
+                      reader.offset,
+                      reader.offset + reader.length,
+                    )}
+                  </mark>
+                )}
+                {reader.text.slice(reader.offset + reader.length)}
+              </p>
+              {reader.recording && (
+                <RecordingPanel
+                  key={reader.id}
+                  id={reader.id}
+                  audio={reader.recording}
+                  en={s.ui === "en"}
+                  idle={s.phase === "idle"}
+                  fail={fail}
+                  deleted={() => void open(reader.id)}
+                />
               )}
-              {reader.text.slice(reader.offset + reader.length)}
-            </p>
+            </div>
           </section>
         </div>
       )}
@@ -948,7 +1047,7 @@ function Library({
                 <button
                   type="button"
                   className={isPinned ? "emeraldBtn" : "softEmeraldBtn"}
-                  disabled={!idle}
+                  disabled={!idle || d.kind === "recording"}
                   onClick={() => select(d.id)}
                 >
                   {isPinned

@@ -820,6 +820,7 @@
 
 /* Floating Bottom Tab Bar */
 .mobileTabBar {
+  height: auto;
   position: fixed;
   bottom: 0;
   left: 0;
@@ -911,4 +912,29 @@
   color: #14171a;
   padding: 1px 4px;
   border-radius: 4px;
+}
+
+.keepAudio {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  margin: 1rem 0;
+}
+.keepAudio input {
+  width: auto;
+}
+.recordingReader {
+  min-height: 0;
+  overflow: auto;
+}
+.recordingPanel {
+  padding: 0 1rem 1rem;
+}
+.recordingPanel input[type="range"] {
+  display: block;
+  width: 100%;
+}
+.recordingPanel button {
+  padding: 0.45rem 0.65rem;
+  margin: 0.25rem;
 }

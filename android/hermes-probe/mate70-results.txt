@@ -1,0 +1,38 @@
+Python · PASS
+3.12.15
+
+Hermes MemoryStore · PASS
+USER.md add / reload / remove
+
+Hermes SessionDB · PASS
+SQLite session reopened
+
+Hermes session search · PASS
+Keyword matched the saved session
+
+Hermes Skills · PASS
+Listed and opened grounded-citations
+
+Hermes read_file · PASS
+read_file returned private fixture
+
+Hermes Agent import · PASS
+AIAgent
+
+Hermes Agent turn (loopback fixture) · PASS
+run_conversation -> skill_view -> content -> final reply
+
+Hermes preference in next turn · PASS
+A new agent included the saved preference in model context
+
+pydantic_core · PASS
+pydantic_core
+
+jiter · PASS
+jiter
+
+psutil · PASS
+psutil
+
+cryptography.hazmat.bindings._rust · PASS
+cryptography.hazmat.bindings._rust

@@ -9,8 +9,8 @@ android {
         applicationId = "io.tingcue.lite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.1.6"
+        versionCode = 12
+        versionName = "0.1.11"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -33,7 +33,9 @@ val bundleContent by tasks.registering(Sync::class) {
     from("../../backend/.runtime/vad") { include("silero_vad.onnx", "LICENSE"); into("vad") }
     from("../../backend/.runtime/melo") { include("model.int8.onnx", "*.txt", "*.fst", "LICENSE"); into("tts") }
     from("../../backend/.runtime/voice-en") { include("vits-ljs.int8.onnx", "lexicon.txt", "tokens.txt", "README.md"); into("tts-en") }
+    from("../../backend/.runtime/speaker") { include("campplus.onnx"); into("speaker") }
     doFirst {
+        require(file("../../backend/.runtime/speaker/campplus.onnx").isFile) { "Install the speaker model with fetch-speech.sh" }
         require(file("../../backend/.runtime/vad/silero_vad.onnx").isFile) { "Install the voice detector with fetch-speech.sh" }
         require(listOf("encoder", "decoder", "joiner").all { file("../../backend/.runtime/asr-en/$it-epoch-99-avg-1.int8.onnx").isFile } && file("../../backend/.runtime/asr-en/tokens.txt").isFile) { "Install English ASR with fetch-speech.sh" }
         require(listOf("vits-ljs.int8.onnx", "lexicon.txt", "tokens.txt").all { file("../../backend/.runtime/voice-en/$it").isFile }) { "Install the English voice with fetch-speech.sh" }
