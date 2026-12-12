@@ -27,12 +27,16 @@ def main():
     parser.add_argument("--without-recording", action="store_true", help="Verify that opting out leaves no microphone audio on disk")
     parser.add_argument("--hands-free-prefix", type=Path, help="16 kHz mono S16LE fixture: a coupon advert then a Friday budget decision, with pauses")
     parser.add_argument("--local-asr", action="store_true", help="Exercise the default on-device transcript path")
+    parser.add_argument("--question-pcm", type=Path, help="Alternate synthetic budget question, 16 kHz mono S16LE (microphone test only)")
+    parser.add_argument("--continuity", action="store_true", help="Repeat a synthetic utterance across a recording segment boundary without calling an AI provider")
     args = parser.parse_args()
+    if args.question_pcm and not args.microphone_only:
+        parser.error("Use --question-pcm only with --microphone-only")
     if not args.serial.startswith("emulator-"):
         parser.error("Select a local emulator running the debug build.")
     sdk = Path(os.environ["ANDROID_HOME"])
-    secret = os.environ["DEEPSEEK_API_KEY"].strip().encode()
-    if not secret:
+    secret = b"" if args.continuity else os.environ["DEEPSEEK_API_KEY"].strip().encode()
+    if not args.continuity and not secret:
         parser.error("Set a test DEEPSEEK_API_KEY in the environment.")
     root = Path(__file__).resolve().parents[2]
     adb = [str(sdk / "platform-tools/adb"), "-s", args.serial]
@@ -43,6 +47,8 @@ def main():
     for name in ["debug/app-debug.apk", "androidTest/debug/app-debug-androidTest.apk"]:
         subprocess.run(adb + ["install", "--no-incremental", "-r", project / "app/build/outputs/apk" / name], check=True)
     proto = (args.emulator_sdk or sdk) / "emulator/lib/emulator_controller.proto"
+    if args.continuity:
+        subprocess.run(adb + ["shell", "pm", "grant", package, "android.permission.RECORD_AUDIO"], check=True)
     with tempfile.TemporaryDirectory() as tmp:
         includes = Path(grpc_tools.__file__).parent / "_proto"
         opts = ["protoc", f"-I{proto.parent}", f"-I{includes}", f"--python_out={tmp}", f"--grpc_python_out={tmp}", str(proto)]
@@ -56,6 +62,8 @@ def main():
         config = dict(line.split("=", 1) for line in Path(discovery).read_text().splitlines() if "=" in line)
         keys = ["qa-model-key", "qa-comparison-key", "qa-audio-key"]
         outputs = ["qa-mic-result.json"] if args.microphone_only else ["qa-comparison-results.json", "qa-mic-result.json"]
+        if args.continuity:
+            keys, outputs = [], []
         files = ["cache/" + name for name in keys + outputs + ["qa-mic-ready"]]
         subprocess.run(private + ["rm", "-f", *files], check=True)
         try:
@@ -63,6 +71,9 @@ def main():
                 subprocess.run(private + ["sh", "-c", f"'umask 077; mkdir -p cache; cat > cache/{key}'"], input=secret, check=True)
             with (args.output / "instrumentation.txt").open("w") as log, grpc.insecure_channel("127.0.0.1:" + config["grpc.port"]) as channel:
                 select = ["-e", "class", "io.tingcue.lite.MicrophoneTest"] if args.microphone_only else []
+                loops = 8
+                if args.continuity:
+                    select = ["-e", "class", "io.tingcue.lite.AudioContinuityTest", "-e", "continuity", str(loops)]
                 if args.local_asr:
                     select += ["-e", "localAsr", "true"]
                 if args.without_recording:
@@ -85,17 +96,23 @@ def main():
                     else:
                         raise TimeoutError("Android microphone did not open")
                     fmt = pb.AudioFormat(samplingRate=16000, channels=pb.AudioFormat.Mono, format=pb.AudioFormat.AUD_FMT_S16, mode=pb.AudioFormat.MODE_UNSPECIFIED)
-                    raw = (root / "android/app/src/androidTest/assets/budget-question.pcm").read_bytes() + bytes(19200)
-                    if args.hands_free_prefix:
-                        raw = args.hands_free_prefix.read_bytes() + raw
-                    if args.filler_suffix:
-                        raw += args.filler_suffix.read_bytes() + bytes(32000)
-                    raw = bytes(16000) + raw + bytes(32000)
+                    question = (args.question_pcm or root / "android/app/src/androidTest/assets/budget-question.pcm").read_bytes()
+                    if args.continuity:
+                        raw = (question + bytes(5 * 32000 - len(question))) * loops
+                    else:
+                        raw = question + bytes(19200)
+                        if args.hands_free_prefix:
+                            raw = args.hands_free_prefix.read_bytes() + raw
+                        if args.filler_suffix:
+                            raw += args.filler_suffix.read_bytes() + bytes(32000)
+                    raw = bytes(32000) + raw + bytes(16000)
+
                     def packets():
-                        start = time.monotonic()
-                        for pos in range(0, len(raw), 640):
-                            time.sleep(max(0, start + pos / 32000 - time.monotonic()))
-                            yield pb.AudioPacket(format=fmt, audio=raw[pos:pos + 640])
+                        # MODE_UNSPECIFIED applies backpressure at the emulator's own
+                        # capture clock. Host sleep can starve the mic during scheduling stalls.
+                        for pos in range(0, len(raw), 1280):
+                            yield pb.AudioPacket(format=fmt, audio=raw[pos:pos + 1280])
+
                     rpc.EmulatorControllerStub(channel).injectAudio(packets(), metadata=[("authorization", "Bearer " + config["grpc.token"])], timeout=18 + len(raw) / 32000)
                     proc.wait(timeout=220)
                 finally:

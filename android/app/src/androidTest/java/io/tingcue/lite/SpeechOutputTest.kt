@@ -65,6 +65,51 @@ class SpeechOutputTest {
     }
 
     @Test
+    fun verdictReuseRequiresUnchangedWording() {
+        assertTrue(sameWording("计划有变化吗", "计划，有变化吗？"))
+        assertFalse(sameWording("保留", "不保留"))
+        assertFalse(sameWording("减少1.5万", "减少15万"))
+        assertFalse(sameWording("now here", "nowhere"))
+        assertFalse(sameWording("下降5%", "下降5"))
+    }
+
+    @Test
+    fun openingPreservesNumbersAndDoesNotSplitIncompleteWords() {
+        assertNull(openingClause("先保留两项"))
+        assertEquals("先保留", openingClause("先保留门店支付功能，二期再扩展。"))
+        assertEquals("优先支付，", openingClause("优先支付，其他延期。"))
+        assertEquals("Set aside 1,500,", openingClause("Set aside 1,500, then review."))
+        assertNull(openingClause("Reserve 1,500"))
+    }
+
+    @Test
+    fun preparedOpeningIsReusedOnlyWhenItMatchesAndPlaybackFinishes() {
+        val speech = BundledSpeech(ctx, attrs)
+        try {
+            val prepared = speech.prepare("先保留门店支付，", "zh")
+            val ready = prepared.audio.get(20, TimeUnit.SECONDS).readyAt
+            fun play(text: String): Long {
+                val done = CountDownLatch(1)
+                var result: String? = "no result"
+                var preparedAt = 0L
+                var starts = 0
+                speech.speak(text, "zh", { starts++ }, prepared, { _, at -> preparedAt = at }) {
+                    result = it
+                    done.countDown()
+                }
+                assertTrue(done.await(25, TimeUnit.SECONDS))
+                assertNull(result)
+                assertEquals(1, starts)
+                return preparedAt
+            }
+            assertEquals(ready, play("先保留门店支付，暂缓扩张。"))
+            assertTrue(play("暂缓扩张。") > ready)
+        } finally {
+            speech.release()
+        }
+    }
+
+    @Test
     fun devicePlaybackAdvancesAndCancellationSuppressesObsoleteSpeech() {
         val speech = BundledSpeech(ctx, attrs)
         try {

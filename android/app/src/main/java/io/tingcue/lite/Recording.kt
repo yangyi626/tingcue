@@ -21,15 +21,36 @@ internal class RecordingWriter(
     private val seal: (AudioPart) -> Unit,
     private val status: (String, Long) -> Unit,
 ) {
-    private val queue = ArrayBlockingQueue<ShortArray>(100)
+    // One producer fills 30 s segments. Encoding/DB latency must never block a mic read.
+    // Three waiting segments cap the backlog at 90 s (2.88 MB of mono PCM).
+    private val queue = ArrayBlockingQueue<ShortArray>(3)
+    private var current = ShortArray(segmentSamples)
+    private var fill = 0
     @Volatile private var closing = false
     @Volatile private var failed = false
     private val worker = thread(name = "TingCue-recording") { writeLoop() }
 
-    fun offer(pcm: ShortArray, count: Int) {
-        if (!closing && !failed && !queue.offer(pcm.copyOf(count))) failed = true
+    fun offer(pcm: ShortArray, count: Int): Boolean {
+        if (closing || failed) return false
+        var pos = 0
+        while (pos < count) {
+            val n = minOf(count - pos, current.size - fill)
+            pcm.copyInto(current, fill, pos, pos + n)
+            pos += n
+            fill += n
+            if (fill == current.size) {
+                if (!queue.offer(current)) {
+                    failed = true
+                    return false
+                }
+                current = ShortArray(segmentSamples)
+                fill = 0
+            }
+        }
+        return true
     }
 
+    // Called after capture has joined. Even a full final queue must drain before the tail.
     fun finish() {
         closing = true
         worker.join()
@@ -37,40 +58,26 @@ internal class RecordingWriter(
 
     private fun writeLoop() {
         var saved = 0L
-        var fill = 0
-        val segment = ShortArray(segmentSamples)
-        fun commit() {
-            if (fill == 0) return
-            val file = File(directory, "$saved-$fill.m4a")
+        fun commit(segment: ShortArray, length: Int) {
+            val file = File(directory, "$saved-$length.m4a")
             val partial = File(directory, file.name + ".part")
             try {
-                encode(partial, segment, fill)
+                encode(partial, segment, length)
                 check(partial.renameTo(file))
-                seal(AudioPart(file, saved, fill))
+                seal(AudioPart(file, saved, length))
             } finally {
                 partial.delete()
             }
-            saved += fill
-            fill = 0
+            saved += length
         }
         try {
             check(directory.mkdirs() || directory.isDirectory)
             while (true) {
-                val block = queue.poll(80, TimeUnit.MILLISECONDS)
-                if (block == null) {
-                    if ((closing || failed) && queue.isEmpty()) break
-                    continue
-                }
-                var pos = 0
-                while (pos < block.size) {
-                    val n = minOf(block.size - pos, segment.size - fill)
-                    block.copyInto(segment, fill, pos, pos + n)
-                    pos += n
-                    fill += n
-                    if (fill == segment.size) commit()
-                }
+                val segment = queue.poll(80, TimeUnit.MILLISECONDS)
+                if (segment != null) commit(segment, segment.size)
+                else if ((closing || failed) && queue.isEmpty()) break
             }
-            commit()
+            if (fill > 0) commit(current, fill)
         } catch (_: Exception) {
             failed = true
         } finally {

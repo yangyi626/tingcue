@@ -10,6 +10,49 @@
 
 TingCue Lite 的 Agent 在手机组织证据、偏好和当前问题，通过 HTTPS 调用 DeepSeek。应用只在用户开启的会话中采集环境音。手机使用流式 Paraformer 转写普通话，使用英语 Zipformer 转写英文，随包的量化 MeloTTS 和 VITS LJS 分别在手机合成中文和英文，AudioTrack 使用系统当前媒体输出，可按场选择保留原音。相关转写、笔记或表达偏好会发送给所选云模型。会后抽取失败时本机保留定稿转写，可在知识库点击重试。应用私有存储随卸载或清除数据而移除。此版不含跨设备同步。
 
+## 0.1.13 录音与起播验证版
+
+采集线程按 40 毫秒读取，先交给录音写入器，再交给独立的转写线程。时间戳取自麦克风读取完成时，转写积压时间计入延迟。写入器按 30 秒拼段，最多缓存三个等待编码的完整片段，结束时排空队列并保存最后不足一段的部分。转写缓冲约 10 秒。持续过载、磁盘满和进程被强制终止仍可能中断录音。
+
+如果系统报告录音对象失效，应用会尝试重新打开。针对部分驱动发生 I/O 错误后持续返回全零的情况，只有强信号骤停且连续两秒每个采样点均为零时才尝试重开，30 秒内最多一次。检测到系统麦克风静音或 Android 报告客户端被静音时跳过。未收到的原音无法恢复，普通低音量不触发此逻辑。
+
+中文语音继续使用本地 MeloTTS。对于以完整动作短语开头、后接较长对象的句子，可以先播动作，再接对象。起播计时可能只对应“先保留”，完整播报结束另记为 `ttsFinishedMs`。可选云端校正会和 AI 筛选并行。仅补部分中文标点时复用判断，改字后重新判断，可能多一次模型调用。始终等到 AI 允许回应才播放。
+
+在专用的 ARM64 模拟器运行以下测试，不需要 API Key。它连续注入八条相同的合成问题，第一次转写定稿后故意阻塞转写线程五秒，检查原始人声、每句结尾、保存的采样数以及跨段解码后的有效声音。运行前按下方说明构建 debug 和 androidTest APK 并安装 gRPC 依赖。
+
+```sh
+python3 android/scripts/test-emulator.py emulator-5582 --continuity --output /tmp/tingcue-continuity
+```
+
+0.1.13 Hermes 验证包在 ARM64 Android 15 模拟器上的结果如下。录音与播放等 13 个回归测试通过。连续录音测试中，采集、保存均为 688640 个采样，两个分段分别为 480000 和 208640 个采样。8 句均保留句尾，解码两段 AAC 后有 29.06 秒包含人声的音频帧。另有单独的故障模拟验证输入恢复的触发条件，未验证 Mate 70 驱动实际恢复能力。
+
+| 合成预算问题测试 | 本地转写起播 | 可选云端校正起播 |
+| --- | ---: | ---: |
+| 筛选期间有新声音，追加短插话 | 1.598 秒 | 未测 |
+| 文字显示时出现新声音 | 1.454 秒 | 未测 |
+| 筛选期间有新声音 | 1.661 秒 | 未测 |
+| 广告和会议决定后提问 | 未测 | 2.804 秒 |
+| 换问法并加快语速 | 1.914 秒 | 未测 |
+| 换说话声音，预算只有一半了 | 录音完整，误识别后未给建议 | 首次未观测到含“预算”的本地草稿，已出建议但未计时。去掉模拟插话后重测 2.682 秒 |
+
+以上为一次小样本回归，均由 Android 播放头计时，无法代替蓝牙耳机实测。云端重测识别出完整问题，本地误识别尚未解决。
+
+## 0.1.12 实时提示验证版
+
+默认仍用本地转写。聆听开始时预热语音模型，短暂停顿时尝试生成回复。流式文本出现可分段的开头时，先在内存中合成，得到完整回复并通过会中筛选后才播。后续内容与播放并行合成。转写改动会触发重新作答，同一轮只有语言和起始片段完全一致才复用音频。声纹特征与云端校正并行，筛选等待特征最多 400 毫秒，超时按未知说话人处理。
+
+模拟器结果的 `timings` 以最后一帧被判为人声的时间为零点。`approvedMs` 是允许回复的时刻，`synthesisQueuedMs` 和 `audioReadyMs` 分别表示首段排队和合成完成，`shownMs` 是提示文字提交给界面的时刻。界面播放延迟 `ttsStartMs` 取 AudioTrack 播放头越过首个超过振幅阈值的采样点时的读数，不能测到蓝牙链路或耳机的实际出声时间。
+
+ARM64 Android 15 模拟器上用同一条合成预算问题、真实 DeepSeek 请求和 0.1.12 Hermes 验证包测试。以下均为单次读数，起播可能只到“先保留”，不代表听完整个答案。还需在 Mate 70 卓易通和蓝牙耳机上验证首音、分段停顿与播报完整性。
+
+| 测试条件 | 文字提交 | 播放器首音 |
+| --- | ---: | ---: |
+| 本地转写，筛选中有新声音，追加“嗯” | 1.09 秒 | 1.95 秒 |
+| 本地转写，文字出现时触发新声音 | 1.41 秒 | 2.39 秒 |
+| 本地转写，筛选中有新声音 | 未生成 | 录音仅收到前半句，约 1.6 秒人声 |
+| 云端校正，先有广告和会议决定 | 2.48 秒 | 4.04 秒 |
+| 本地转写，筛选中有新声音，重试 | 0.92 秒 | 1.76 秒 |
+
 ## 0.1.11 转写与提示
 
 本机草稿在语段结束后显示“正在筛选”，接纳后原位定稿。筛选失败时文字标为未保存，会话结束后清除。每个问题独立等待筛选结果；新的声音起点和孤立填充音会保留已结束的问题，新接纳的相关发言可取代仍在生成的老建议。
@@ -62,9 +105,12 @@ TingCue Lite 的 Agent 在手机组织证据、偏好和当前问题，通过 HT
 
 ## Build
 
-Use JDK 17, Android SDK platform 35 and build-tools 35.0.0, Node 24 and pnpm. From the repository root:
+Use Python 3.12, JDK 17, Android SDK platform 35 and build-tools 35.0.0, Node 24 and pnpm. From the repository root:
 
 ```sh
+python3 -m venv backend/.runtime/onnx-tools
+backend/.runtime/onnx-tools/bin/python -m pip install 'onnx==1.18.0'
+export TINGCUE_ONNX_PYTHON="$PWD/backend/.runtime/onnx-tools/bin/python"
 ./android/scripts/fetch-speech.sh
 (cd frontend && pnpm install --frozen-lockfile && pnpm build)
 (cd android && ./gradlew :app:assembleRelease)
@@ -72,6 +118,8 @@ Use JDK 17, Android SDK platform 35 and build-tools 35.0.0, Node 24 and pnpm. Fr
 ```
 
 Set `ANDROID_HOME` and `JAVA_HOME` for the signing script. It creates a local release identity under `~/.local/share/tingcue/signing/` on first use. Retain the keystore and password for future in-place updates. The output and SHA-256 are in `releases/`. No server, Docker, Termux, development-machine model credentials or runtime model download is needed on the phone. Build requires network access to fetch pinned build dependencies.
+
+The speech setup verifies the upstream model and builds a mobile ONNX graph. It keeps the 8-bit weights and runs the 93 decoder convolutions on floating-point activations. The build bundles one Mandarin model. The ONNX package is needed only on the build machine.
 
 ## Android tests
 

@@ -11,11 +11,28 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
+// ASR commonly restores Chinese pauses and terminal punctuation. Keep word
+// boundaries, signs, decimal points, letter case and all other corrections.
+internal fun sameWording(first: String, second: String): Boolean {
+    fun key(text: String) = text.trim().trimEnd('。', '？', '！').replace("，", "")
+    return key(first) == key(second)
+}
+
 class Meeting(private val app: TingCue) {
     private val voiceEncoder = VoiceEncoder(app.assets)
+    private val voiceFeatures =
+        ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(3))
     private val captureThread = Executors.newSingleThreadExecutor()
     private val persistence = Executors.newSingleThreadExecutor()
     private val liveRequests = Executors.newFixedThreadPool(2)
+    private val earlyScreening =
+        ThreadPoolExecutor(
+            2,
+            2,
+            0L,
+            TimeUnit.SECONDS,
+            java.util.concurrent.SynchronousQueue<Runnable>(),
+        )
     private val corrections =
         ThreadPoolExecutor(2, 2, 0L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(2))
     private lateinit var transcript: CloudTranscript
@@ -29,11 +46,14 @@ class Meeting(private val app: TingCue) {
     private val speech = BundledSpeech(app, attributes)
     private var previewId = 0
     private var previewFocus: AudioFocusRequest? = null
+
     private class CueRequest(val question: String) {
         val token = Generation()
         var endedAt = 0L
         var confirmedAt = 0L
-        var approved = false
+        var approvedAt = 0L
+        var prepared: PreparedSpeech? = null
+        var inherited: PreparedSpeech? = null
         var sentence = ""
         var refs = emptyList<Source>()
         var foundAt = 0L
@@ -179,6 +199,7 @@ class Meeting(private val app: TingCue) {
             return
         }
         speech.warm(lang)
+        runCatching { voiceFeatures.execute { runCatching { voiceEncoder.warm() } } }
         fun ui(action: () -> Unit) =
             app.main.post { if (id == session && phase != "idle") action() }
         var writer: RecordingWriter? = null
@@ -264,32 +285,92 @@ class Meeting(private val app: TingCue) {
                                         .takeLast(4)
                                         .joinToString("\n") { it.optString("text") }
                                         .takeLast(1800)
+                                // Start voice analysis alongside the optional ASR upload.
+                                val embedding =
+                                    pcm?.let { samples ->
+                                        try {
+                                            voiceFeatures.submit<FloatArray?> {
+                                                voiceEncoder.encode(samples)
+                                            }
+                                        } catch (
+                                            _: java.util.concurrent.RejectedExecutionException) {
+                                            null
+                                        }
+                                    }
+                                fun screen(
+                                    candidate: String,
+                                    token: Generation,
+                                ): Pair<FloatArray?, TurnAction> {
+                                    val vector =
+                                        try {
+                                            embedding?.get(400, TimeUnit.MILLISECONDS)
+                                        } catch (_: Exception) {
+                                            embedding?.cancel(false)
+                                            null
+                                        }
+                                    val context =
+                                        obj(
+                                            "utterance" to candidate,
+                                            "topic" to topic,
+                                            "previous" to recent,
+                                            "voiceHint" to voices.hint(vector),
+                                        )
+                                    val action =
+                                        TurnAction.valueOf(
+                                            app.agent
+                                                .generate("relevance", context, lang, token)
+                                                .trim()
+                                        )
+                                    return vector to action
+                                }
+                                // Overlap screening and cloud ASR. Never queue speculative work.
+                                val screenToken = Generation()
+                                val pending =
+                                    if (cloud && pcm != null && canPrompt && !isFiller(text)) {
+                                        try {
+                                            earlyScreening.submit<Pair<FloatArray?, TurnAction>> {
+                                                screen(text, screenToken)
+                                            }
+                                        } catch (
+                                            _: java.util.concurrent.RejectedExecutionException) {
+                                            null
+                                        }
+                                    } else null
+                                fun cancelScreen() {
+                                    if (pending != null && !pending.isDone) {
+                                        screenToken.cancel()
+                                        pending.cancel(false)
+                                    }
+                                }
                                 transcript.appendRoom(
                                     text,
                                     if (cloud) pcm else null,
                                     if (keepAudio) range else null,
                                     { candidate ->
-                                        val vector =
-                                            pcm?.let {
-                                                try {
-                                                    voiceEncoder.encode(it)
-                                                } catch (_: Exception) {
-                                                    null
+                                        // If cloud ASR changed the question, restart generation in
+                                        // parallel with screening. Playback still requires REPLY.
+                                        if (canPrompt && cloud && !sameWording(text, candidate)) {
+                                            ui {
+                                                if (phase == "active") {
+                                                    requestFor(finishedTurn, candidate).endedAt =
+                                                        end
                                                 }
                                             }
-                                        val context =
-                                            obj(
-                                                "utterance" to candidate,
-                                                "topic" to topic,
-                                                "previous" to recent,
-                                                "voiceHint" to voices.hint(vector),
-                                            )
-                                        val action =
-                                            TurnAction.valueOf(
-                                                app.agent
-                                                    .generate("relevance", context, lang)
-                                                    .trim()
-                                            )
+                                        }
+                                        // Only a verdict for the final wording can update voice
+                                        // history.
+                                        val (vector, action) =
+                                            if (pending != null && sameWording(text, candidate)) {
+                                                try {
+                                                    pending.get()
+                                                } catch (
+                                                    e: java.util.concurrent.ExecutionException) {
+                                                    throw e.cause ?: e
+                                                }
+                                            } else {
+                                                cancelScreen()
+                                                screen(candidate, Generation())
+                                            }
                                         voices.observe(vector, action)
                                         action
                                     },
@@ -300,6 +381,7 @@ class Meeting(private val app: TingCue) {
                                         }
                                     },
                                 ) { accepted, cloudFinal, action ->
+                                    cancelScreen()
                                     if (session != id) return@appendRoom
                                     if (action == TurnAction.REPLY || action == TurnAction.NOTE) {
                                         line.put("text", accepted)
@@ -308,19 +390,29 @@ class Meeting(private val app: TingCue) {
                                             line.put("asr", if (cloudFinal) "cloud" else "fallback")
                                         if (text.isBlank()) showLine(line)
                                         // Decisions arrive in transcript order. A newer relevant
-                                        // statement supersedes older prepared replies; noise cannot.
-                                        requests.keys.filter { it < finishedTurn }.forEach(::cancelRequest)
-                                        if (action == TurnAction.REPLY && canPrompt && phase == "active") {
+                                        // statement supersedes older prepared replies; noise
+                                        // cannot.
+                                        requests.keys
+                                            .filter { it < finishedTurn }
+                                            .forEach(::cancelRequest)
+                                        if (
+                                            action == TurnAction.REPLY &&
+                                                canPrompt &&
+                                                phase == "active"
+                                        ) {
                                             val request = requestFor(finishedTurn, accepted)
                                             request.endedAt = end
                                             request.confirmedAt = confirmedAt
-                                            request.approved = true
+                                            request.approvedAt = SystemClock.elapsedRealtime()
                                             deliver(finishedTurn, request)
                                         } else cancelRequest(finishedTurn)
                                         history.add(line)
                                         if (history.size > 10) history.removeAt(0)
                                     } else {
-                                        if (phase != "active" || line.optString("asr") != "unscreened")
+                                        if (
+                                            phase != "active" ||
+                                                line.optString("asr") != "unscreened"
+                                        )
                                             lines.remove(line)
                                         cancelRequest(finishedTurn)
                                     }
@@ -337,8 +429,7 @@ class Meeting(private val app: TingCue) {
                 retain =
                     if (keepAudio)
                         { block, count ->
-                            writer?.offer(block, count)
-                            if (recording == "writing") recordingSamples += count
+                            if (writer?.offer(block, count) == true) recordingSamples += count
                         }
                     else null,
             )
@@ -404,20 +495,34 @@ class Meeting(private val app: TingCue) {
         app.update()
     }
 
-    private fun normalized(text: String) = text.filter { it.isLetterOrDigit() }.lowercase()
-
     private fun showLine(line: JSONObject) {
         lines.add(line)
         if (lines.size > 120) lines.removeAt(0)
     }
 
     private fun cancelRequest(turnId: Int) {
-        requests.remove(turnId)?.token?.cancel()
+        val request = requests.remove(turnId) ?: return
+        request.token.cancel()
+        request.prepared?.audio?.cancel(false)
+        request.inherited?.audio?.cancel(false)
+    }
+
+    // A corrected transcript needs a new answer. Reuse only an identical spoken opening
+    // regenerated by the replacement request for this same turn.
+    private fun prepareOpening(request: CueRequest, text: String, lang: String) {
+        val prior = request.inherited
+        request.inherited = null
+        request.prepared =
+            if (prior != null && prior.text == text && prior.lang == lang) prior
+            else {
+                prior?.audio?.cancel(false)
+                speech.prepare(text, lang)
+            }
     }
 
     private fun requestFor(turnId: Int, text: String): CueRequest {
         val existing = requests[turnId]
-        return if (existing != null && normalized(existing.question) == normalized(text)) existing
+        return if (existing != null && sameWording(existing.question, text)) existing
         else begin(turnId, text)
     }
 
@@ -438,8 +543,10 @@ class Meeting(private val app: TingCue) {
     }
 
     private fun begin(turnId: Int, text: String): CueRequest {
-        cancelRequest(turnId)
+        val prior = requests.remove(turnId)
+        prior?.token?.cancel()
         val request = CueRequest(text)
+        request.inherited = prior?.prepared ?: prior?.inherited
         requests[turnId] = request
         val token = request.token
         val priorTurns = history
@@ -468,10 +575,24 @@ class Meeting(private val app: TingCue) {
                         "preferences" to jsonList(app.library.preferences()),
                         "references" to jsonList(refs.map { it.json() }),
                     )
+                var submitted = false
+                fun prepareFirst(text: String) {
+                    if (submitted) return
+                    val first = openingClause(text) ?: return
+                    submitted = true
+                    app.main.post {
+                        if (requests[turnId] === request && phase == "active") {
+                            prepareOpening(request, first, lang)
+                        }
+                    }
+                }
                 fun offer(sentence: String) {
                     val readyAt = SystemClock.elapsedRealtime()
                     app.main.post {
                         if (requests[turnId] === request && phase == "active") {
+                            if (request.prepared == null) {
+                                prepareOpening(request, sentence, lang)
+                            }
                             request.foundAt = foundAt
                             request.readyAt = readyAt
                             request.sentence = sentence
@@ -484,6 +605,7 @@ class Meeting(private val app: TingCue) {
                 val answer =
                     app.agent.generate("cue", input, lang, token) { draft ->
                         if (!started && !draft.startsWith("[")) {
+                            prepareFirst(draft)
                             val end = Regex("[。！？!?]|(?<![0-9])\\.(?:\\s|$)|\\.\\s").find(draft)
                             if (end != null) {
                                 started = true
@@ -492,6 +614,13 @@ class Meeting(private val app: TingCue) {
                         }
                     }
                 if (!started && answer != "[WAIT]" && answer.isNotBlank()) offer(answer)
+                else if (!started)
+                    app.main.post {
+                        if (requests[turnId] === request) {
+                            request.inherited?.audio?.cancel(false)
+                            request.inherited = null
+                        }
+                    }
             } catch (e: Exception) {
                 app.main.post {
                     if (requests[turnId] === request) {
@@ -505,13 +634,14 @@ class Meeting(private val app: TingCue) {
     }
 
     private fun deliver(turnId: Int, request: CueRequest) {
-        if (!request.approved || request.sentence.isBlank() || phase != "active") return
+        if (request.approvedAt == 0L || request.sentence.isBlank() || phase != "active") return
         requests.remove(turnId)
         val endTime = request.endedAt
         timings.keys().asSequence().toList().forEach { timings.remove(it) }
         timings.put("confirmedMs", request.confirmedAt - endTime)
         timings.put("retrievedMs", request.foundAt - endTime)
         timings.put("sentenceReadyMs", request.readyAt - endTime)
+        timings.put("approvedMs", request.approvedAt - endTime)
         timings.put("shownMs", SystemClock.elapsedRealtime() - endTime)
         cue = request.sentence
         latestRefs = request.refs
@@ -537,9 +667,23 @@ class Meeting(private val app: TingCue) {
                     }
                 }
             },
+            prepared = request.prepared,
+            onAudioReady = { submitted, ready ->
+                app.main.post {
+                    if (playbackId == token && phase == "active") {
+                        timings.put("synthesisQueuedMs", submitted - cueEnd)
+                        timings.put("audioReadyMs", ready - cueEnd)
+                    }
+                }
+            },
         ) { error ->
-            if (error != null)
-                app.main.post { if (playbackId == token && phase == "active") app.message(error) }
+            val completed = SystemClock.elapsedRealtime()
+            app.main.post {
+                if (playbackId == token && phase == "active") {
+                    if (error != null) app.message(error)
+                    else timings.put("ttsFinishedMs", completed - cueEnd)
+                }
+            }
         }
         app.update()
     }

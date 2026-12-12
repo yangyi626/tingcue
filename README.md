@@ -6,6 +6,8 @@ TingCue 聆听现场对话，在耳机里给出一句可以直接说出口的建
 
 TingCue Lite 现提供独立安卓内测版。中英文转写与播报、偏好、知识库与会话控制在手机运行，生成提示和笔记时联网调用 DeepSeek。The standalone Android build runs local speech recognition, bilingual speech synthesis and retrieval, and calls DeepSeek for generation.
 
+[1.0 产品开发计划 · Product roadmap](docs/tingcue-v1-plan.md) · [离线任务看板 · Offline checklist](docs/tingcue-v1-plan.html) · [真机验收表 · Device trials](docs/tingcue-device-trials.csv)
+
 [APK 安装与构建 · Android setup](android/README.md) · [分模块实现计划 · Implementation plan](docs/tingcue-lite-android-plan.md) · [设备验证记录 · Verification](docs/tingcue-lite-android-verification.md)
 
 ## Services · 三个服务

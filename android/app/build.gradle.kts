@@ -9,8 +9,8 @@ android {
         applicationId = "io.tingcue.lite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.1.11"
+        versionCode = 14
+        versionName = "0.1.13"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -31,7 +31,7 @@ val bundleContent by tasks.registering(Sync::class) {
     from("../../backend/.runtime/paraformer") { include("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt", "README.md"); into("asr") }
     from("../../backend/.runtime/asr-en") { include("*-epoch-99-avg-1.int8.onnx", "tokens.txt", "README.md"); into("asr-en") }
     from("../../backend/.runtime/vad") { include("silero_vad.onnx", "LICENSE"); into("vad") }
-    from("../../backend/.runtime/melo") { include("model.int8.onnx", "*.txt", "*.fst", "LICENSE"); into("tts") }
+    from("../../backend/.runtime/melo") { include("model.mobile.onnx", "*.txt", "*.fst", "LICENSE"); into("tts") }
     from("../../backend/.runtime/voice-en") { include("vits-ljs.int8.onnx", "lexicon.txt", "tokens.txt", "README.md"); into("tts-en") }
     from("../../backend/.runtime/speaker") { include("campplus.onnx"); into("speaker") }
     doFirst {
@@ -39,7 +39,7 @@ val bundleContent by tasks.registering(Sync::class) {
         require(file("../../backend/.runtime/vad/silero_vad.onnx").isFile) { "Install the voice detector with fetch-speech.sh" }
         require(listOf("encoder", "decoder", "joiner").all { file("../../backend/.runtime/asr-en/$it-epoch-99-avg-1.int8.onnx").isFile } && file("../../backend/.runtime/asr-en/tokens.txt").isFile) { "Install English ASR with fetch-speech.sh" }
         require(listOf("vits-ljs.int8.onnx", "lexicon.txt", "tokens.txt").all { file("../../backend/.runtime/voice-en/$it").isFile }) { "Install the English voice with fetch-speech.sh" }
-        require(listOf("model.int8.onnx", "tokens.txt", "lexicon.txt", "phone.fst", "number.fst", "date.fst", "new_heteronym.fst", "LICENSE").all { file("../../backend/.runtime/melo/$it").isFile }) { "Install the bilingual speech assets with fetch-speech.sh" }
+        require(listOf("model.mobile.onnx", "tokens.txt", "lexicon.txt", "phone.fst", "number.fst", "date.fst", "new_heteronym.fst", "LICENSE").all { file("../../backend/.runtime/melo/$it").isFile }) { "Run fetch-speech.sh and optimize-melo.py before building" }
         require(file("../../frontend/dist/index.html").isFile) { "Build frontend first" }
         require(listOf("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt").all { file("../../backend/.runtime/paraformer/$it").isFile }) { "Install the Paraformer models with fetch-speech.sh" }
     }

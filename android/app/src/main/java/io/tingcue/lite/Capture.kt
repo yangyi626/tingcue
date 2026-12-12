@@ -3,14 +3,20 @@ package io.tingcue.lite
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.SystemClock
 import com.k2fsa.sherpa.onnx.*
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.ArrayDeque
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
 interface CaptureEvents {
@@ -25,6 +31,34 @@ interface CaptureEvents {
     fun resume()
 
     fun final(text: String, end: Long, continued: Boolean, pcm: ByteArray?, range: LongRange)
+}
+
+/**
+ * Some HALs keep returning successful reads of digital zeros after losing the input. Require a hard
+ * cut from a strong signal and a sustained run of exact zero samples. A quiet room, gradual fade,
+ * mic privacy switch or ordinary brief pause must not loop.
+ */
+internal class InputWatchdog {
+    private var strong = false
+    private var silentSamples = 0
+    private var retryAt = 0L
+
+    fun shouldRestart(frame: ShortArray, count: Int, now: Long, muted: () -> Boolean): Boolean {
+        var peak = 0
+        for (i in 0 until count) peak = maxOf(peak, kotlin.math.abs(frame[i].toInt()))
+        if (peak != 0) {
+            strong = peak >= 512
+            silentSamples = 0
+            return false
+        }
+        if (!strong) return false
+        silentSamples += count
+        if (silentSamples < 2 * recordingRate) return false
+        strong = false
+        if (now < retryAt || muted()) return false
+        retryAt = now + 30000
+        return true
+    }
 }
 
 class Capture(
@@ -85,47 +119,123 @@ class Capture(
         }
     }
 
+    private class Frame(val data: ShortArray, val size: Int, val at: Long)
+
     @SuppressLint("MissingPermission")
+    private fun openMic(): AudioRecord {
+        val size =
+            AudioRecord.getMinBufferSize(
+                16000,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+        check(size > 0) { "micDenied" }
+        val recorder =
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                16000,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(size * 3, 16000 * 2 * 4),
+            )
+        mic = recorder
+        check(recorder.state == AudioRecord.STATE_INITIALIZED) { "micDenied" }
+        if (!stopped) {
+            recorder.startRecording()
+            check(stopped || recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                "micDenied"
+            }
+        }
+        return recorder
+    }
+
+    private fun closeMic() {
+        val r = mic
+        mic = null
+        runCatching { r?.stop() }
+        r?.release()
+    }
+
     fun run() {
         val model = recognizer(context, speechLang)
+        // Keep reading and archiving while the decoder flushes a turn or loads its VAD.
+        // Stamp at capture time so decoder backlog is included in reported latency.
+        val frames = ArrayBlockingQueue<Frame>(250)
+        val reader = FutureTask {
+            try {
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                } catch (_: SecurityException) {
+                    // Compatibility containers may disallow changing the thread priority.
+                }
+                val watchdog = InputWatchdog()
+                val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                var r = openMic()
+                if (!stopped) events.ready()
+                var reopened = false
+                while (!stopped) {
+                    val data = ShortArray(640)
+                    val n = r.read(data, 0, data.size, AudioRecord.READ_BLOCKING)
+                    if (n <= 0 && stopped) break
+                    if (n == AudioRecord.ERROR_DEAD_OBJECT && !reopened) {
+                        closeMic()
+                        reopened = true
+                        if (!stopped) r = openMic()
+                        continue
+                    }
+                    check(n > 0) { "micDenied" }
+                    reopened = false
+                    val frame = Frame(data, n, SystemClock.elapsedRealtime())
+                    retain?.invoke(data, n)
+                    check(frames.offer(frame)) { "recordingFailed" }
+                    if (
+                        !stopped &&
+                            watchdog.shouldRestart(data, n, frame.at) {
+                                manager.isMicrophoneMute ||
+                                    (Build.VERSION.SDK_INT >= 29 &&
+                                        r.activeRecordingConfiguration?.isClientSilenced == true)
+                            }
+                    ) {
+                        closeMic()
+                        if (!stopped) r = openMic()
+                    }
+                }
+            } finally {
+                closeMic()
+            }
+        }
         try {
             if (stopped) return
-            val size =
-                AudioRecord.getMinBufferSize(
-                    16000,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                )
-            check(size > 0) { "micDenied" }
-            val r =
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    16000,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    // Leave room for model startup and decoder spikes. Reads still consume 40 ms.
-                    maxOf(size * 3, 16000 * 2 * 4),
-                )
-            mic = r
-            check(r.state == AudioRecord.STATE_INITIALIZED) { "micDenied" }
-            if (stopped) return
-            r.startRecording()
-            check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "micDenied" }
-            events.ready()
-            process(model) { block ->
-                val n = r.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
-                if (stopped) 0 else n.also { check(it > 0) { "micDenied" } }
+            thread(name = "TingCue-mic") { reader.run() }
+            try {
+                decodeFrames(model) {
+                    var frame = frames.poll(40, TimeUnit.MILLISECONDS)
+                    while (frame == null && !reader.isDone) frame =
+                        frames.poll(40, TimeUnit.MILLISECONDS)
+                    frame ?: frames.poll()
+                }
+            } finally {
+                stop()
+                try {
+                    reader.get()
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    throw e.cause ?: e
+                }
             }
         } finally {
-            val r = mic
-            mic = null
-            runCatching { r?.stop() }
-            r?.release()
             model.release()
         }
     }
 
     internal fun process(model: OnlineRecognizer, read: (ShortArray) -> Int) {
+        val block = ShortArray(640)
+        decodeFrames(model) {
+            val count = read(block)
+            if (count == 0) null else Frame(block, count, SystemClock.elapsedRealtime())
+        }
+    }
+
+    private fun decodeFrames(model: OnlineRecognizer, next: () -> Frame?) {
         val vad =
             if (cloudAsr)
                 Vad(
@@ -160,6 +270,7 @@ class Capture(
         var age = 0
         var silence = 0
         var tentative = false
+        var tentativeText = ""
         var attempts = 0
         var last = ""
         fun finish(continued: Boolean) {
@@ -185,12 +296,10 @@ class Capture(
         try {
             var noiseFloor = 0.0006
             var envelope = 0.004
-            val block = ShortArray(640) // 40 ms per read; recognition keeps its own decoder state.
-            while (!stopped) {
-                val count = read(block)
-                if (stopped || count == 0) break
-                check(count > 0) { "micDenied" }
-                retain?.invoke(block, count)
+            while (true) {
+                val frame = next() ?: break
+                val block = frame.data
+                val count = frame.size
                 samplesRead += count
                 val samples = FloatArray(count) { block[it] / 32768f }
                 val rms = sqrt(samples.sumOf { (it * it).toDouble() } / count)
@@ -246,7 +355,7 @@ class Capture(
                         events.resume()
                     }
                     silence = 0
-                    voicedEnd = SystemClock.elapsedRealtime()
+                    voicedEnd = frame.at
                 } else silence += count
                 age += count
                 val text = decode(samples)
@@ -262,7 +371,14 @@ class Capture(
                         last.isNotBlank()
                 ) {
                     tentative = true
+                    tentativeText = last
                     attempts++
+                    events.candidate(last)
+                }
+                // Refine the speculative request if the decoder catches up during the pause.
+                if (tentative && last != tentativeText && last.isNotBlank() && attempts < 2) {
+                    attempts++
+                    tentativeText = last
                     events.candidate(last)
                 }
                 if (silence >= 6400 || age >= 320000) finish(age >= 320000)

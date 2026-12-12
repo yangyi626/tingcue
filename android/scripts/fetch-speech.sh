@@ -67,3 +67,14 @@ ENGLISH
 
 mkdir -p backend/.runtime/speaker
 fetch backend/.runtime/speaker/campplus.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25
+
+# Build the mobile graph from the verified source once. Only the optimized graph ships.
+mobile=backend/.runtime/melo/model.mobile.onnx
+if [ ! -f "$mobile" ] || [ "$(shasum -a 256 "$mobile" | cut -d' ' -f1)" != "371c3a3654c262aff8b1caf14823ff373a9208a5079875c050277998582171ad" ]; then
+    python=${TINGCUE_ONNX_PYTHON:-python3}
+    if ! "$python" -c 'import onnx' >/dev/null 2>&1; then
+        echo "Set TINGCUE_ONNX_PYTHON to a Python with onnx==1.18.0. See android/README.md." >&2
+        exit 1
+    fi
+    "$python" android/scripts/optimize-melo.py
+fi

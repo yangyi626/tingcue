@@ -148,6 +148,11 @@ class MicrophoneTest {
                 "Meeting cue did not start playing on the default media output",
                 await(15000) { app.meeting.delay != null },
             )
+            assertTrue(
+                "Playback did not reach the end of the reply",
+                await(20000) { app.meeting.timings.has("ttsFinishedMs") },
+            )
+            assertTrue(app.meeting.timings.getLong("ttsFinishedMs") > app.meeting.timings.getLong("ttsStartMs"))
             fun acceptedRoom(line: org.json.JSONObject) =
                 line.optString("role") == "room" &&
                     (if (useCloud) line.optString("asr") == "cloud" else !line.has("asr"))

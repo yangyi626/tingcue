@@ -14,6 +14,43 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RecordingTest {
     @Test
+    fun delayedSealDoesNotLoseTheNextFiveSeconds() {
+        val dir =
+            File(
+                InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
+                "slow-${UUID.randomUUID()}",
+            )
+        val sealing = java.util.concurrent.CountDownLatch(1)
+        val resume = java.util.concurrent.CountDownLatch(1)
+        val sizes = mutableListOf<Int>()
+        var result = ""
+        val writer =
+            RecordingWriter(
+                dir,
+                {
+                    sizes.add(it.count)
+                    sealing.countDown()
+                    resume.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                },
+                { status, _ -> result = status },
+            )
+        try {
+            try {
+                writer.offer(ShortArray(segmentSamples), segmentSamples)
+                assertTrue(sealing.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                repeat(125) { writer.offer(ShortArray(640) { 4096 }, 640) }
+            } finally {
+                resume.countDown()
+                writer.finish()
+            }
+            assertEquals(listOf(segmentSamples, 5 * recordingRate), sizes)
+            assertEquals("ready", result)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun retainReplayRecoverAndDelete() {
         val ins = InstrumentationRegistry.getInstrumentation()
         val ctx = ins.targetContext

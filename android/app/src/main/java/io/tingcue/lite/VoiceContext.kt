@@ -16,6 +16,10 @@ internal class VoiceEncoder(private val assets: AssetManager) {
         )
     }
 
+    fun warm() {
+        extractor
+    }
+
     @Synchronized
     fun encode(pcm: ByteArray): FloatArray? {
         // Very short responses contain little speaker evidence. Keep using their words.
