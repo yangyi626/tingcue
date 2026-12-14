@@ -1,4 +1,9 @@
-TingCue Lite 0.1.18
+TingCue
+Copyright (C) 2026 yangyi626
+SPDX-License-Identifier: AGPL-3.0-only
+https://github.com/yangyi626/tingcue
+
+Third-party components
 Silero VAD (MIT), license in assets/vad/LICENSE. https://github.com/snakers4/silero-vad
 The mobile controller implements TingCue's task-specific coaching, recall and speaking-profile behavior. No Hermes or WeKnora server is packaged.
 Chinese overlapping Han-pair tokenization follows Tencent WeKnora v0.9.1 (MIT; see accompanying license).
@@ -8,6 +13,6 @@ AndroidX bundled SQLite (Apache-2.0; SQLite public domain) https://developer.and
 PDFBox Android (Apache-2.0) https://github.com/TomRoush/PdfBox-Android
 OkHttp (Apache-2.0) https://square.github.io/okhttp/
 React / React DOM (MIT) https://github.com/facebook/react
-Hermes Agent (MIT) serves as the desktop behavioral baseline. Mobile profile data is stored locally by TingCue.
+Hermes Agent (MIT), Copyright (c) 2025 Nous Research. The separate Hermes Probe also bundles the Hermes runtime. See Hermes-LICENSE.txt.
 
 CAM++ speaker verification model, Apache-2.0, Alibaba 3D-Speaker. https://www.modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common

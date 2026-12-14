@@ -1,0 +1,19 @@
+TingCue
+Copyright (C) 2026 yangyi626
+SPDX-License-Identifier: AGPL-3.0-only
+
+TingCue is free software. You may redistribute it and modify it under
+the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, version 3 only.
+
+TingCue is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY, without even the implied warranty of MERCHANTABILITY
+or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full terms.
+
+This notice applies to original TingCue code and documentation unless
+a file states otherwise. Contributors retain their respective copyrights.
+Third-party works retain their own terms. See THIRD_PARTY_NOTICES.md.
+
+Source repository and maintainer contact
+https://github.com/yangyi626/tingcue
+https://github.com/yangyi626/tingcue/issues

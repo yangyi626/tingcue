@@ -1,3 +1,4 @@
+import { LicenseInfo } from "../../shared/LicenseInfo";
 import { useLocale } from "../../shared/locale";
 import {
   scenarios,
@@ -30,7 +31,7 @@ export function SessionPage({
   settings,
   change,
 }: Props) {
-  const { t } = useLocale();
+  const { t, language } = useLocale();
   const { record, phase } = state;
   const lines = record?.lines.filter((x) => x.text) ?? [];
   const reference = entries.find((r) => r.id === settings.reference);
@@ -173,6 +174,7 @@ export function SessionPage({
           </p>
           <div className="rule" />
           <p>{t("privacy")}</p>
+          <LicenseInfo language={language} />
         </aside>
         <article className="panel transcript">
           <h2>{t("transcript")}</h2>

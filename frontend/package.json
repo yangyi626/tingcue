@@ -1,6 +1,7 @@
 {
   "name": "tingcue-web",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "packageManager": "pnpm@11.25.0",
   "scripts": {

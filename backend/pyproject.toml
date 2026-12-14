@@ -1,5 +1,6 @@
 [project]
 name = "tingcue-backend"
+license = "AGPL-3.0-only"
 version = "1.0.0"
 requires-python = ">=3.12"
 dependencies = [

@@ -21,4 +21,16 @@ __pycache__/
 /android/**/build/
 /android/local.properties
 /android/app/libs/*.aar
-/releases/*.apk
+
+# Local planning, QA reports, exports and private working files
+/.internal/
+*.env
+*.apk
+*.aab
+*.apks
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.pem

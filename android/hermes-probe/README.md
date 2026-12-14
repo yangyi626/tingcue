@@ -33,9 +33,3 @@ APK 位于构建目录的 `android/app/build/outputs/apk/debug/app-debug.apk`。
 ## 验证范围
 
 上游版本固定为 `f97608f178d1ffeca59860195ab7da295f7c8e5f`（v2026.9.24）。验证包携带运行模块、插件、内置 Skill 源文件、Python 依赖和已构建的 arm64 扩展。各项工具仍取决于 Android 沙箱、系统命令和第三方服务。自测只在独立应用配置内运行。TingCue 会中处理逻辑沿用现有实现。
-
-## Mate 70 卓易通实测
-
-2026-12-11，独立验证包 13 项自测通过。设备界面返回的逐项结果保存在同目录的 `mate70-results.txt`。通过项包括用户偏好持久化、会话 SQLite 重开读取、消息检索、Skill 列表和正文、私有文件读取、Agent 调用 Skill 后完成回复，以及新 Agent 自动带入已存偏好。此轮使用手机回环模型端点。尚待验证真实 DeepSeek 会中链路与耳机首音延迟，以及桌面工具、网关和后台任务的适配范围。
-
-本次 APK 为 536,387,879 字节，SHA-256 为 `caffd65985e7ec44cf011843c8894e69883f873eb184e25c88115f99d7718fce`。APK 内各语音模型资产的压缩大小合计约 386 MiB，其中流式 Paraformer 占 226.2 MiB。Hermes 源码和依赖归档占 35.5 MiB，Python 运行时另计。

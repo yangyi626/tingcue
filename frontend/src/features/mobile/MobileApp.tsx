@@ -1,3 +1,4 @@
+import { LicenseInfo } from "../../shared/LicenseInfo";
 import { Diagnostics, listeningLabel } from "./Diagnostics";
 import {
   RecordingPanel,
@@ -694,6 +695,7 @@ export function MobileApp() {
             </section>
 
             {s.phase === "idle" && <Diagnostics l={l} fail={fail} />}
+            <LicenseInfo language={s.ui} embedded />
             <p className="privacyNote">
               {l(
                 "原音默认不保存。候选转写和会议上下文会发给 DeepSeek 筛选，生成提示时还会使用表达偏好。通过筛选的转写和笔记保存在本机。",

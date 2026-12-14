@@ -1,0 +1,23 @@
+.licenseInfo {
+  min-width: 0;
+  margin: 8px 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.licenseInfo summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.licenseInfo code {
+  user-select: all;
+}
+.licenseInfo pre {
+  max-height: 45vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+}
