@@ -5,6 +5,7 @@ import { native } from "./bridge";
 interface Report {
   version: string;
   cloudCorrection: boolean;
+  deepSeekVoice?: boolean;
   deadObjectRestarts: number;
   readErrorRestarts?: number;
   silenceRestarts: number;
@@ -41,6 +42,8 @@ const labels: Record<string, [string, string]> = {
   BEHIND: ["转写落后超过 2 秒", "Transcription over 2s behind"],
   SPEECH: ["检测到人声", "Speech detected"],
   LISTENING: ["等待人声", "Listening for speech"],
+  TRANSCRIBING: ["DeepSeek 转写中", "Transcribing with DeepSeek"],
+  ASR_FAILED: ["云端转写失败", "Cloud transcription failed"],
   SCREENING: ["正在判断", "Checking"],
   GENERATING: ["正在生成建议", "Generating cue"],
   SYNTHESIZING: ["正在合成语音", "Synthesizing"],
@@ -138,6 +141,7 @@ export function Diagnostics({
       {report && (
         <>
           <p role="status">
+            {report.deepSeekVoice && "DeepSeek · "}
             {label(report.session)} · {report.turns.length}{" "}
             {l("个语段", "segments")} · {l("麦克风重启", "Mic restarts")}{" "}
             {report.deadObjectRestarts +

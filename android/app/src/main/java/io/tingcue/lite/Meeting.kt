@@ -25,14 +25,6 @@ class Meeting(private val app: TingCue) {
     private val captureThread = Executors.newSingleThreadExecutor()
     private val persistence = Executors.newSingleThreadExecutor()
     private val liveRequests = Executors.newFixedThreadPool(2)
-    private val earlyScreening =
-        ThreadPoolExecutor(
-            2,
-            2,
-            0L,
-            TimeUnit.SECONDS,
-            java.util.concurrent.SynchronousQueue<Runnable>(),
-        )
     private val corrections =
         ThreadPoolExecutor(2, 2, 0L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(2))
     private lateinit var transcript: CloudTranscript
@@ -43,21 +35,17 @@ class Meeting(private val app: TingCue) {
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
-    private val speech = BundledSpeech(app, attributes)
+    private val speech = DeepSeekSpeech(attributes, app.agent)
     private var previewId = 0
     private var previewFocus: AudioFocusRequest? = null
 
     private class CueRequest(val question: String) {
         val token = Generation()
-        val screeningToken = Generation()
-        var screening: java.util.concurrent.Future<TurnAction>? = null
         var waiting = false
         var retry = false
         var endedAt = 0L
         var confirmedAt = 0L
         var approvedAt = 0L
-        var prepared: PreparedSpeech? = null
-        var inherited: PreparedSpeech? = null
         var sentence = ""
         var refs = emptyList<Source>()
         var foundAt = 0L
@@ -72,8 +60,6 @@ class Meeting(private val app: TingCue) {
     private var playbackId = 0L
     private var turn = 0
     private var history = mutableListOf<JSONObject>()
-    private var references = listOf<Source>()
-    private var retrievedQuestion = ""
     private var sessionRefs = listOf<Source>()
     var timings = JSONObject()
         private set
@@ -92,13 +78,8 @@ class Meeting(private val app: TingCue) {
         diagnostics = null
     }
 
-    private var searchedAt = 0L
-    private var queryVersion = 0
     private var focus: AudioFocusRequest? = null
     var phase = "idle"
-        private set
-
-    var partial = ""
         private set
 
     var cue = ""
@@ -124,6 +105,10 @@ class Meeting(private val app: TingCue) {
     fun preview() {
         if (phase != "idle") return
         stopPreview()
+        if (!app.keys.configured()) {
+            app.message("noKey")
+            return
+        }
         val token = previewId
         val request =
             AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -142,7 +127,6 @@ class Meeting(private val app: TingCue) {
         val text = if (app.lang == "en") "Audio playback is ready." else "语音播报已就绪。"
         speech.speak(
             text,
-            app.lang,
             { app.main.post { if (previewId == token) app.message("voicePlaying") } },
         ) { error ->
             app.main.post {
@@ -180,8 +164,8 @@ class Meeting(private val app: TingCue) {
         recordingSamples = 0
         val initialized = persistence.submit { app.library.start(topic, lang, session) }
         val voices = VoiceContext()
-        val cloud = app.cloudAsr
-        val log = TurnDiagnostics(cloud, keepAudio)
+        val log = TurnDiagnostics(true, keepAudio)
+        log.deepSeekVoice = true
         diagnostics = log
         endReason = ""
         timings = JSONObject()
@@ -208,7 +192,6 @@ class Meeting(private val app: TingCue) {
         lines.clear()
         latestRefs = emptyList()
         cue = ""
-        partial = ""
         delay = null
         focus =
             AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -222,7 +205,6 @@ class Meeting(private val app: TingCue) {
             stop("focusLost")
             return
         }
-        speech.warm(lang)
         runCatching { voiceFeatures.execute { runCatching { voiceEncoder.warm() } } }
         fun ui(action: () -> Unit) =
             app.main.post { if (id == session && phase != "idle") action() }
@@ -271,93 +253,13 @@ class Meeting(private val app: TingCue) {
                         ui { onSpeechOnset() }
                     }
 
-                    override fun partial(text: String) {
-                        ui {
-                            if (phase == "active") {
-                                if (!isFiller(text)) partial = text
-                                app.update()
-                                if (SystemClock.elapsedRealtime() - searchedAt >= 300) {
-                                    searchedAt = SystemClock.elapsedRealtime()
-                                    val v = ++queryVersion
-                                    val t = turn
-                                    val previousTurn =
-                                        history.lastOrNull()?.optString("text").orEmpty()
-                                    val initial = sessionRefs
-                                    retrieval.execute {
-                                        val refs =
-                                            recall(
-                                                text,
-                                                previousTurn,
-                                                app.topic,
-                                                app.pinned,
-                                                initial,
-                                            )
-                                        ui {
-                                            if (t == turn && queryVersion == v) {
-                                                references = refs
-                                                retrievedQuestion = text
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    override fun candidate(text: String) {
-                        ui {
-                            if (phase != "active" || isFiller(text)) return@ui
-                            val candidate = BudgetCheck.checked(text, null)
-                            val request = requestFor(turn, candidate)
-                            // Only the first local turn has no earlier context to wait for.
-                            // Never publish a speculative decision or start playback here.
-                            if (
-                                turn == 1 &&
-                                    !cloud &&
-                                    history.isEmpty() &&
-                                    request.screening == null
-                            ) {
-                                val context =
-                                    obj(
-                                        "utterance" to candidate,
-                                        "topic" to topic,
-                                        "previous" to "",
-                                        "voiceHint" to "unknown",
-                                    )
-                                request.screening =
-                                    try {
-                                        earlyScreening.submit<TurnAction> {
-                                            TurnAction.valueOf(
-                                                app.agent
-                                                    .generate(
-                                                        "relevance",
-                                                        context,
-                                                        lang,
-                                                        request.screeningToken,
-                                                    )
-                                                    .trim()
-                                            )
-                                        }
-                                    } catch (_: java.util.concurrent.RejectedExecutionException) {
-                                        null
-                                    }
-                            }
-                        }
-                    }
-
-                    override fun resume() {
-                        ui { cancelRequest(turn) }
-                    }
-
                     override fun final(
-                        text: String,
                         end: Long,
                         continued: Boolean,
-                        pcm: ByteArray?,
+                        pcm: ByteArray,
                         range: LongRange,
                     ) {
                         ui {
-                            partial = ""
                             val finishedTurn = turn
                             val canPrompt = !continued && phase == "active"
                             val confirmedAt = SystemClock.elapsedRealtime()
@@ -365,227 +267,137 @@ class Meeting(private val app: TingCue) {
                                 log.capture(
                                     finishedTurn,
                                     (range.last - range.first + 1).coerceAtLeast(0),
-                                    text.length,
+                                    0,
                                     continued,
                                     confirmedAt - end,
                                     range.first,
                                 )
-                            if (canPrompt && !isFiller(text)) {
-                                val request =
-                                    requestFor(finishedTurn, BudgetCheck.checked(text, null))
-                                request.endedAt = end
-                            } else cancelRequest(finishedTurn)
-                            if (!isFiller(text) || (text.isBlank() && cloud && pcm != null)) {
-                                val line = obj("role" to "room", "text" to text, "asr" to "pending")
-                                if (text.isNotBlank()) showLine(line)
-                                val recent =
-                                    history
-                                        .takeLast(4)
-                                        .joinToString("\n") { it.optString("text") }
-                                        .takeLast(1800)
-                                val priorScreen =
-                                    requests[finishedTurn]
-                                        ?.takeIf {
-                                            canPrompt &&
-                                                !cloud &&
-                                                recent.isBlank() &&
-                                                it.question == BudgetCheck.checked(text, null)
-                                        }
-                                        ?.screening
-                                // Start voice analysis alongside the optional ASR upload.
-                                val embedding =
-                                    pcm?.let { samples ->
-                                        try {
-                                            voiceFeatures.submit<FloatArray?> {
-                                                voiceEncoder.encode(samples)
-                                            }
-                                        } catch (
-                                            _: java.util.concurrent.RejectedExecutionException) {
-                                            null
-                                        }
-                                    }
-                                fun screen(
-                                    candidate: String,
-                                    token: Generation,
-                                ): Pair<FloatArray?, TurnAction> {
-                                    // No voice can match an empty bank. Let the first
-                                    // embedding run concurrently with the network request.
-                                    val compare = voices.hasReference()
-                                    val vector =
-                                        if (compare)
-                                            runCatching {
-                                                    embedding?.get(400, TimeUnit.MILLISECONDS)
-                                                }
-                                                .getOrNull()
-                                        else null
-                                    val context =
-                                        obj(
-                                            "utterance" to candidate,
-                                            "topic" to topic,
-                                            "previous" to recent,
-                                            "voiceHint" to voices.hint(vector),
-                                        )
-                                    val reused =
-                                        if (!compare && priorScreen != null)
-                                            runCatching { priorScreen.get() }.getOrNull()
-                                        else null
-                                    val action =
-                                        reused
-                                            ?: TurnAction.valueOf(
-                                                app.agent
-                                                    .generate("relevance", context, lang, token)
-                                                    .trim()
-                                            )
-                                    val observed =
-                                        vector
-                                            ?: runCatching {
-                                                    embedding?.get(0, TimeUnit.MILLISECONDS)
-                                                }
-                                                .getOrNull()
-                                    return observed to action
+                            trace.transcribing()
+                            val recent =
+                                history
+                                    .takeLast(4)
+                                    .joinToString("\n") { it.optString("text") }
+                                    .takeLast(1800)
+                            // Compute speaker features while DeepSeek transcribes the clip.
+                            val embedding =
+                                try {
+                                    voiceFeatures.submit<FloatArray?> { voiceEncoder.encode(pcm) }
+                                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                                    null
                                 }
-                                // Overlap screening and cloud ASR. Never queue speculative work.
-                                val screenToken = Generation()
-                                val pending =
-                                    if (cloud && pcm != null && canPrompt && !isFiller(text)) {
-                                        try {
-                                            earlyScreening.submit<Pair<FloatArray?, TurnAction>> {
-                                                screen(text, screenToken)
-                                            }
-                                        } catch (
-                                            _: java.util.concurrent.RejectedExecutionException) {
-                                            null
-                                        }
-                                    } else null
-                                fun cancelScreen() {
-                                    if (pending != null && !pending.isDone) {
-                                        screenToken.cancel()
-                                        pending.cancel(false)
-                                    }
-                                }
-                                transcript.appendRoom(
-                                    text,
-                                    if (cloud) pcm else null,
-                                    if (keepAudio) range else null,
-                                    { candidate ->
-                                        // If cloud ASR changed the question, restart generation in
-                                        // parallel with screening. Playback still requires REPLY.
-                                        if (
-                                            canPrompt &&
-                                                cloud &&
-                                                !sameWording(
-                                                    BudgetCheck.checked(text, null),
-                                                    candidate,
-                                                )
-                                        ) {
-                                            ui {
-                                                if (phase == "active") {
-                                                    requestFor(finishedTurn, candidate).endedAt =
-                                                        end
-                                                }
-                                            }
-                                        }
-                                        // Only a verdict for the final wording can update voice
-                                        // history.
-                                        val (vector, action) =
-                                            if (pending != null && sameWording(text, candidate)) {
-                                                try {
-                                                    pending.get()
-                                                } catch (
-                                                    e: java.util.concurrent.ExecutionException) {
-                                                    throw e.cause ?: e
-                                                }
-                                            } else {
-                                                cancelScreen()
-                                                screen(candidate, Generation())
-                                            }
-                                        val decision =
-                                            if (!canPrompt) action
-                                            else
-                                                ReplyReview.decide(candidate, action) {
-                                                    ui { trace.review() }
-                                                    TurnAction.valueOf(
-                                                        app.agent
-                                                            .generate(
-                                                                "review",
-                                                                obj(
-                                                                    "utterance" to candidate,
-                                                                    "previous" to recent,
-                                                                    "topic" to topic,
-                                                                    "voiceHint" to
-                                                                        voices.hint(vector),
-                                                                ),
-                                                                lang,
-                                                            )
-                                                            .trim()
-                                                    )
-                                                }
-                                        voices.observe(vector, decision)
-                                        decision
-                                    },
-                                    { error ->
-                                        if (session == id) {
-                                            trace.screenFailed(error == "filterTimeout")
-                                            line.put("asr", "unscreened")
-                                            app.message(error ?: "filterUnavailable")
-                                        }
-                                    },
-                                ) { accepted, cloudFinal, action ->
-                                    cancelScreen()
-                                    if (session != id) return@appendRoom
-                                    trace.screened(
-                                        action,
-                                        accepted.length,
-                                        cloudFinal,
-                                        cloud && pcm != null,
-                                        SystemClock.elapsedRealtime() - end,
+                            fun screen(
+                                candidate: String,
+                                token: Generation,
+                            ): Pair<FloatArray?, TurnAction> {
+                                // No voice can match an empty bank. Let the first
+                                // embedding run concurrently with the network request.
+                                val compare = voices.hasReference()
+                                val vector =
+                                    if (compare)
+                                        runCatching { embedding?.get(400, TimeUnit.MILLISECONDS) }
+                                            .getOrNull()
+                                    else null
+                                val context =
+                                    obj(
+                                        "utterance" to candidate,
+                                        "topic" to topic,
+                                        "previous" to recent,
+                                        "voiceHint" to voices.hint(vector),
                                     )
-                                    if (action == TurnAction.REPLY || action == TurnAction.NOTE) {
-                                        line.put("text", accepted)
-                                        line.remove("asr")
-                                        if (cloud && pcm != null)
-                                            line.put("asr", if (cloudFinal) "cloud" else "fallback")
-                                        if (text.isBlank()) showLine(line)
-                                        // Decisions arrive in transcript order. A newer relevant
-                                        // statement supersedes older prepared replies; noise
-                                        // cannot.
-                                        requests.keys
-                                            .filter { it < finishedTurn }
-                                            .forEach { old ->
-                                                log[old]?.interrupt("REPLACED")
-                                                cancelRequest(old)
-                                            }
-                                        if (
-                                            action == TurnAction.REPLY &&
-                                                canPrompt &&
-                                                phase == "active"
-                                        ) {
-                                            val request = requestFor(finishedTurn, accepted)
-                                            request.endedAt = end
-                                            request.confirmedAt = confirmedAt
-                                            request.approvedAt = SystemClock.elapsedRealtime()
-                                            deliver(finishedTurn, request)
-                                        } else cancelRequest(finishedTurn)
-                                        history.add(line)
-                                        if (history.size > 10) history.removeAt(0)
-                                    } else {
-                                        if (
-                                            phase != "active" ||
-                                                line.optString("asr") != "unscreened"
-                                        )
-                                            lines.remove(line)
-                                        cancelRequest(finishedTurn)
+                                val action =
+                                    TurnAction.valueOf(
+                                        app.agent.generate("relevance", context, lang, token).trim()
+                                    )
+                                val observed =
+                                    vector
+                                        ?: runCatching { embedding?.get(0, TimeUnit.MILLISECONDS) }
+                                            .getOrNull()
+                                return observed to action
+                            }
+                            transcript.appendRoom(
+                                "",
+                                pcm,
+                                if (keepAudio) range else null,
+                                { candidate ->
+                                    ui {
+                                        trace.transcribed()
+                                        if (canPrompt && phase == "active")
+                                            requestFor(finishedTurn, candidate).endedAt = end
+                                        app.update()
                                     }
-                                    app.update()
+                                    val (vector, action) = screen(candidate, Generation())
+                                    val decision =
+                                        if (!canPrompt) action
+                                        else
+                                            ReplyReview.decide(candidate, action) {
+                                                ui { trace.review() }
+                                                TurnAction.valueOf(
+                                                    app.agent
+                                                        .generate(
+                                                            "review",
+                                                            obj(
+                                                                "utterance" to candidate,
+                                                                "previous" to recent,
+                                                                "topic" to topic,
+                                                                "voiceHint" to voices.hint(vector),
+                                                            ),
+                                                            lang,
+                                                        )
+                                                        .trim()
+                                                )
+                                            }
+                                    voices.observe(vector, decision)
+                                    decision
+                                },
+                                { error ->
+                                    if (session == id) {
+                                        if (error == "cloudAsrFailed") trace.transcriptionFailed()
+                                        else trace.screenFailed(error == "filterTimeout")
+                                        app.message(error ?: "filterUnavailable")
+                                    }
+                                },
+                            ) { accepted, cloudFinal, action ->
+                                if (session != id) return@appendRoom
+                                trace.screened(
+                                    action,
+                                    accepted.length,
+                                    cloudFinal,
+                                    true,
+                                    SystemClock.elapsedRealtime() - end,
+                                )
+                                if (action == TurnAction.REPLY || action == TurnAction.NOTE) {
+                                    val line =
+                                        obj("text" to accepted, "role" to "room", "asr" to "cloud")
+                                    showLine(line)
+                                    // Decisions arrive in transcript order. A newer relevant
+                                    // statement supersedes older prepared replies; noise
+                                    // cannot.
+                                    requests.keys
+                                        .filter { it < finishedTurn }
+                                        .forEach { old ->
+                                            log[old]?.interrupt("REPLACED")
+                                            cancelRequest(old)
+                                        }
+                                    if (
+                                        action == TurnAction.REPLY && canPrompt && phase == "active"
+                                    ) {
+                                        val request = requestFor(finishedTurn, accepted)
+                                        request.endedAt = end
+                                        request.confirmedAt = confirmedAt
+                                        request.approvedAt = SystemClock.elapsedRealtime()
+                                        deliver(finishedTurn, request)
+                                    } else cancelRequest(finishedTurn)
+                                    history.add(line)
+                                    if (history.size > 10) history.removeAt(0)
+                                } else {
+                                    cancelRequest(finishedTurn)
                                 }
-                            } else trace.skipped()
+                                app.update()
+                            }
                             app.update()
                         }
                     }
                 },
-                speechLang = app.speechLang,
-                cloudAsr = cloud,
-                useVoiceContext = true,
                 retain =
                     if (keepAudio)
                         { block, count ->
@@ -652,10 +464,6 @@ class Meeting(private val app: TingCue) {
         if (phase != "active") return
         if (requests[turn]?.endedAt == 0L) cancelRequest(turn)
         turn++
-        references = emptyList()
-        retrievedQuestion = ""
-        partial = ""
-        searchedAt = 0
         app.update()
     }
 
@@ -667,22 +475,6 @@ class Meeting(private val app: TingCue) {
     private fun cancelRequest(turnId: Int) {
         val request = requests.remove(turnId) ?: return
         request.token.cancel()
-        request.screeningToken.cancel()
-        request.prepared?.audio?.cancel(false)
-        request.inherited?.audio?.cancel(false)
-    }
-
-    // A corrected transcript needs a new answer. Reuse only an identical spoken opening
-    // regenerated by the replacement request for this same turn.
-    private fun prepareOpening(request: CueRequest, text: String, lang: String) {
-        val prior = request.inherited
-        request.inherited = null
-        request.prepared =
-            if (prior != null && prior.text == text && prior.lang == lang) prior
-            else {
-                prior?.audio?.cancel(false)
-                speech.prepare(text, lang)
-            }
     }
 
     private fun requestFor(turnId: Int, text: String): CueRequest {
@@ -710,15 +502,12 @@ class Meeting(private val app: TingCue) {
     private fun begin(turnId: Int, text: String, retry: Boolean = false): CueRequest {
         val prior = requests.remove(turnId)
         prior?.token?.cancel()
-        prior?.screeningToken?.cancel()
         val request = CueRequest(text).also { it.retry = retry }
-        request.inherited = prior?.prepared ?: prior?.inherited
         requests[turnId] = request
         val token = request.token
         val priorTurns = history
         val previous =
             priorTurns.takeLast(8).joinToString("\n") { it.optString("text") }.takeLast(4500)
-        val cached = if (retrievedQuestion == text) references else null
         val topic = app.topic
         val pin = app.pinned
         val previousTurn = priorTurns.lastOrNull()?.optString("text").orEmpty()
@@ -729,7 +518,7 @@ class Meeting(private val app: TingCue) {
         liveRequests.execute {
             if (token.cancelled) return@execute
             try {
-                val refs = cached ?: recall(text, previousTurn, topic, pin, initial)
+                val refs = recall(text, previousTurn, topic, pin, initial)
                 val foundAt = SystemClock.elapsedRealtime()
                 val input =
                     obj(
@@ -742,24 +531,10 @@ class Meeting(private val app: TingCue) {
                         "references" to jsonList(refs.map { it.json() }),
                     )
                 if (retry) input.put("confirmedOpportunity", true)
-                var submitted = false
-                fun prepareFirst(text: String) {
-                    if (submitted) return
-                    val first = openingClause(text) ?: return
-                    submitted = true
-                    app.main.post {
-                        if (requests[turnId] === request && phase == "active") {
-                            prepareOpening(request, first, lang)
-                        }
-                    }
-                }
                 fun offer(sentence: String) {
                     val readyAt = SystemClock.elapsedRealtime()
                     app.main.post {
                         if (requests[turnId] === request && phase == "active") {
-                            if (request.prepared == null) {
-                                prepareOpening(request, sentence, lang)
-                            }
                             request.foundAt = foundAt
                             request.readyAt = readyAt
                             request.sentence = sentence
@@ -772,7 +547,7 @@ class Meeting(private val app: TingCue) {
                 val answer =
                     app.agent.generate("cue", input, lang, token) { draft ->
                         if (!started && !draft.startsWith("[")) {
-                            prepareFirst(draft)
+
                             val end = Regex("[。！？!?]|(?<![0-9])\\.(?:\\s|$)|\\.\\s").find(draft)
                             if (end != null) {
                                 started = true
@@ -784,8 +559,6 @@ class Meeting(private val app: TingCue) {
                 else if (!started)
                     app.main.post {
                         if (requests[turnId] === request) {
-                            request.inherited?.audio?.cancel(false)
-                            request.inherited = null
                             request.waiting = true
                             deliver(turnId, request)
                         }
@@ -845,7 +618,6 @@ class Meeting(private val app: TingCue) {
         timings.put("ttsSubmitMs", SystemClock.elapsedRealtime() - endTime)
         speech.speak(
             cue,
-            app.lang,
             { output ->
                 val at = SystemClock.elapsedRealtime()
                 app.main.post {
@@ -858,7 +630,6 @@ class Meeting(private val app: TingCue) {
                     }
                 }
             },
-            prepared = request.prepared,
             onAudioReady = { submitted, ready ->
                 app.main.post {
                     if (playbackId == token && phase == "active") {
@@ -896,12 +667,11 @@ class Meeting(private val app: TingCue) {
         phase = "idle"
         playbackId++
         capture = null
-        partial = ""
         lines.removeAll { it.optString("asr") == "unscreened" }
         requests.keys.toList().forEach(::cancelRequest)
         focus?.let { audio.abandonAudioFocusRequest(it) }
         focus = null
-        speech.release()
+        speech.stop()
         transcript.close()
         closing?.invoke()
         closing = null

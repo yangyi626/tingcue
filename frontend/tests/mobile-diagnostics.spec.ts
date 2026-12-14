@@ -49,7 +49,6 @@ test("diagnostics show skipped and played turns and export only on request", asy
                 phase: "idle",
                 ui: "zh",
                 lang: "zh",
-                speechLang: "zh",
                 topic: "",
                 scene: "discussion",
                 pinned: "",
@@ -59,11 +58,9 @@ test("diagnostics show skipped and played turns and export only on request", asy
                 working: 0,
                 notice: "",
                 key: true,
-                cloudAsr: false,
                 recording: "off",
                 recordingSamples: 0,
                 cue: "",
-                partial: "",
                 delay: null,
               }
             : method === "list" || method === "prefs"

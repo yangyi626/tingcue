@@ -1,6 +1,6 @@
 # TingCue + Hermes 端侧验证
 
-独立调试包 `io.tingcue.lite.hermesprobe.debug` 使用当前 TingCue 的原生界面、Web 前端和语音模型。启动页从同一 APK 加载 Chaquopy 17.2.0 和 CPython 3.12.15，在应用私有目录执行 Hermes 子模块的原版 Python 代码。可点击“打开 TingCue”进入应用。
+独立调试包 `io.tingcue.lite.hermesprobe.debug` 使用当前 TingCue 的原生界面、Web 前端、端侧人声检测与说话人特征模型。转写、回复与播报均使用 DeepSeek。启动页从同一 APK 加载 Chaquopy 17.2.0 和 CPython 3.12.15，在应用私有目录执行 Hermes 子模块的原版 Python 代码。可点击“打开 TingCue”进入应用。
 
 自测使用临时生成的发言偏好、会话和文件。Agent 测试在手机回环地址启动一个固定响应的模型端点。端点要求调用 `skill_view`，收到实际 Skill 正文才返回成功。测试另行核对新建 Agent 的模型请求是否含有之前写入偏好的随机标记。这个端点可以验证工具调用和上下文传递；真实 DeepSeek 的网络耗时、回复质量以及听觉体验需单独实测。
 

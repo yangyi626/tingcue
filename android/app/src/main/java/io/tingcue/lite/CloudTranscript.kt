@@ -48,6 +48,7 @@ internal class CloudTranscript(
                         try {
                             transcribe(it).trim().takeIf(String::isNotEmpty)
                         } catch (_: Exception) {
+                            if (draft.isBlank()) main.execute { unavailable("cloudAsrFailed") }
                             null
                         }
                     }

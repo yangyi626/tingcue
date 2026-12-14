@@ -18,7 +18,6 @@ class AudioTailTest {
     }
 
     private val uploads = mutableListOf<ByteArray>()
-    private val texts = mutableListOf<String>()
     private val gaps = mutableListOf<Long>()
     private val events =
         object : CaptureEvents {
@@ -26,25 +25,12 @@ class AudioTailTest {
 
             override fun onset() {}
 
-            override fun partial(text: String) {}
-
-            override fun candidate(text: String) {}
-
-            override fun resume() {}
-
             override fun decoderGap(start: Long, count: Long) {
                 gaps.add(count)
             }
 
-            override fun final(
-                text: String,
-                end: Long,
-                continued: Boolean,
-                pcm: ByteArray?,
-                range: LongRange,
-            ) {
-                texts.add(text)
-                if (pcm != null) uploads.add(pcm)
+            override fun final(end: Long, continued: Boolean, pcm: ByteArray, range: LongRange) {
+                uploads.add(pcm)
             }
         }
 
@@ -57,56 +43,43 @@ class AudioTailTest {
 
     @Test
     fun lastWordSurvivesImmediateStopAndQuietInput() {
-        val model = Capture.recognizer(ctx)
-        try {
-            val original = question()
-            val trimmed =
-                original.copyOf(original.indexOfLast { kotlin.math.abs(it.toInt()) > 100 } + 1)
-            for (shift in listOf(0, 160, 320, 480, 640, 3200, 8192, 16000)) {
-                val input =
-                    ShortArray(shift) +
-                        ShortArray(trimmed.size) {
-                            (trimmed[it] / (if (shift % 320 == 0) 20 else 1)).toShort()
-                        }
-                val frames = InputFrames(null)
-                push(frames, input)
-                texts.clear()
-                Capture(ctx, events).decodeFrames(model) { frames.next { true } }
-                val result = texts.joinToString("")
-                android.util.Log.i("TailTest", "shift=$shift result=$result")
-                assertTrue("offset $shift: $result", "一半" in result && result.endsWith("功能"))
-            }
-        } finally {
-            model.release()
+        val original = question()
+        val trimmed =
+            original.copyOf(original.indexOfLast { kotlin.math.abs(it.toInt()) > 100 } + 1)
+        for (shift in listOf(0, 160, 320, 480, 640, 3200, 8192, 16000)) {
+            val input =
+                ShortArray(shift) +
+                    ShortArray(trimmed.size) {
+                        (trimmed[it] / (if (shift % 320 == 0) 20 else 1)).toShort()
+                    }
+            val frames = InputFrames(null)
+            push(frames, input)
+            uploads.clear()
+            Capture(ctx, events).decodeFrames { frames.next { true } }
+            val raw =
+                ByteBuffer.wrap(uploads.single()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            val sent = ShortArray(raw.remaining()) { raw.get() }
+            assertTrue("offset $shift", sent.size >= trimmed.size)
+            assertArrayEquals(input.copyOfRange(input.size - sent.size, input.size), sent)
         }
     }
 
     @Test
-    fun alternateVoicePreservesBothClausesForOptionalCorrection() {
+    fun alternateVoicePreservesBothClausesForCloudTranscription() {
         val source = question("budget-half.pcm")
         val first = source.indexOfFirst { kotlin.math.abs(it.toInt()) > 100 }
         val last = source.indexOfLast { kotlin.math.abs(it.toInt()) > 100 }
         val input = ShortArray(16000) + source + ShortArray(16000)
-        val model = Capture.recognizer(ctx)
-        try {
-            for (cloud in listOf(false, true)) {
-                val frames = InputFrames(null)
-                push(frames, input)
-                texts.clear()
-                Capture(ctx, events, cloudAsr = cloud).decodeFrames(model) { frames.next { true } }
-                android.util.Log.i("TailTest", "alternate cloud=$cloud local=$texts")
-                if (!cloud) assertTrue(uploads.isEmpty())
-            }
-            val buffer =
-                ByteBuffer.wrap(uploads.single()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-            val raw = ShortArray(buffer.remaining()) { buffer.get() }
-            val begin = raw.indexOfFirst { kotlin.math.abs(it.toInt()) > 100 }
-            val stop = raw.indexOfLast { kotlin.math.abs(it.toInt()) > 100 }
-            assertEquals("The first or last syllable was cut", last - first, stop - begin)
-            assertArrayEquals(source.copyOfRange(first, last + 1), raw.copyOfRange(begin, stop + 1))
-        } finally {
-            model.release()
-        }
+        val frames = InputFrames(null)
+        push(frames, input)
+        Capture(ctx, events).decodeFrames { frames.next { true } }
+        val buffer =
+            ByteBuffer.wrap(uploads.single()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val raw = ShortArray(buffer.remaining()) { buffer.get() }
+        val begin = raw.indexOfFirst { kotlin.math.abs(it.toInt()) > 100 }
+        val stop = raw.indexOfLast { kotlin.math.abs(it.toInt()) > 100 }
+        assertEquals("The first or last syllable was cut", last - first, stop - begin)
+        assertArrayEquals(source.copyOfRange(first, last + 1), raw.copyOfRange(begin, stop + 1))
     }
 
     @Test
@@ -149,16 +122,6 @@ class AudioTailTest {
     }
 
     @Test
-    fun replayMustPreserveUncertainFacts() {
-        val base = "请问应该预留"
-        for (extra in listOf("一万", "三", "四天", "不", "两", "10", "-1", "万元")) {
-            assertEquals(base, MandarinTail.extended(base, base + extra))
-        }
-        assertEquals(base, MandarinTail.extended(base, "你应该保留项目"))
-        assertEquals("建议先保留什么功能", MandarinTail.extended("建议先保留什么功", "保留什么功能"))
-    }
-
-    @Test
     fun slowDecoderNeverStopsAudioOrShiftsNextUtterance() {
         val total = mutableListOf<Int>()
         val pcm = question()
@@ -166,14 +129,9 @@ class AudioTailTest {
         val frames = InputFrames({ _, n -> total.add(n) })
         push(frames, input)
         assertEquals(input.size, total.sum())
-        val model = Capture.recognizer(ctx)
-        try {
-            Capture(ctx, events).decodeFrames(model) { frames.next { true } }
-            assertEquals(((input.size + 639) / 640 - 750) * 640L, gaps.single())
-            assertTrue(texts.toString(), texts.single().endsWith("功能"))
-        } finally {
-            model.release()
-        }
+        Capture(ctx, events).decodeFrames { frames.next { true } }
+        assertEquals(((input.size + 639) / 640 - 750) * 640L, gaps.single())
+        assertTrue(uploads.single().size >= 2 * recordingRate * 3)
     }
 
     @Test
@@ -206,19 +164,13 @@ class AudioTailTest {
             val pcm =
                 ByteBuffer.wrap(bytes.toByteArray()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             // AAC adds codec delay and padding. Decode exactly what is playable.
-            val model = Capture.recognizer(ctx)
-            try {
-                Capture(ctx, events).process(model) { block ->
-                    val n = minOf(block.size, pcm.remaining())
-                    pcm.get(block, 0, n)
-                    n
-                }
-            } finally {
-                model.release()
+            Capture(ctx, events).process { block ->
+                val n = minOf(block.size, pcm.remaining())
+                pcm.get(block, 0, n)
+                n
             }
-            android.util.Log.i("TailTest", "aac samples=$saved, decoded=$texts")
-            assertEquals(texts.toString(), 2, texts.size)
-            for (text in texts) assertTrue(text, "一半" in text && text.endsWith("功能"))
+            assertEquals(2, uploads.size)
+            for (clip in uploads) assertTrue(clip.size >= cropped.size * 2 - recordingRate / 2)
         } finally {
             dir.deleteRecursively()
         }

@@ -1,13 +1,12 @@
 import { expect, test } from "@playwright/test";
 import type { MobileState } from "../src/features/mobile/bridge";
 
-test("screening keeps a finished question visible beside the next draft", async ({
+test("cloud transcription keeps accepted turns visible during the next upload", async ({
   page,
 }) => {
   await page.addInitScript(() => {
     const state: MobileState = {
       phase: "active",
-      partial: "如果预算减半",
       cue: "",
       delay: null,
       refs: [],
@@ -18,8 +17,6 @@ test("screening keeps a finished question visible beside the next draft", async 
       key: true,
       ui: "zh",
       lang: "zh",
-      speechLang: "zh",
-      cloudAsr: false,
       topic: "",
       scene: "discussion",
       pinned: "",
@@ -41,7 +38,7 @@ test("screening keeps a finished question visible beside the next draft", async 
   });
   await page.goto("/");
   const stream = page.locator(".transcriptStream");
-  await expect(stream.getByText("如果预算减半")).toBeVisible();
+
   const question = "如果预算减半，先保留哪项功能？";
   const patch = (detail: Partial<MobileState>) =>
     page.evaluate(
@@ -49,22 +46,15 @@ test("screening keeps a finished question visible beside the next draft", async 
         window.dispatchEvent(new CustomEvent("fixture-state", { detail })),
       detail,
     );
+  await patch({ turnStatus: "SCREENING" });
+  await expect(page.locator(".cuePlaceholder")).toContainText("正在判断");
   await patch({
-    partial: "",
-    lines: [{ role: "room", text: question, asr: "pending" }],
-  });
-  await expect(stream.getByText(question)).toBeVisible();
-  await expect(stream.getByText("正在筛选")).toBeVisible();
-  await patch({ partial: "有人在旁边说话" });
-  await expect(stream.getByText(question)).toBeVisible();
-  await patch({
-    partial: "",
-    lines: [{ role: "room", text: question }],
+    lines: [{ role: "room", text: question, asr: "cloud" }],
     cue: "先保留离线验票。",
+    turnStatus: "TRANSCRIBING",
   });
   await expect(stream.getByText(question)).toHaveCount(1);
+  await expect(stream.getByText("云端定稿")).toBeVisible();
   await expect(page.locator(".cueText")).toHaveText("先保留离线验票。");
-  await patch({ lines: [{ role: "room", text: question, asr: "unscreened" }] });
-  await expect(stream.getByText("筛选失败 · 未保存")).toBeVisible();
-  await expect(page.locator(".transcriptCard .countBadge")).toHaveText("0");
+  await expect(page.locator(".transcriptCard .countBadge")).toHaveText("1");
 });

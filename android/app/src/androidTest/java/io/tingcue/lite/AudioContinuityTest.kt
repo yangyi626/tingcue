@@ -110,7 +110,7 @@ class AudioContinuityTest {
         var injectedAt: Long? = null
         val dir = File(ctx.cacheDir, "qa-${UUID.randomUUID()}")
         val parts = mutableListOf<AudioPart>()
-        val texts = mutableListOf<String>()
+        val clipSamples = mutableListOf<Int>()
         var saved = 0L
         var state = ""
         val writer =
@@ -133,22 +133,15 @@ class AudioContinuityTest {
 
                 override fun onset() {}
 
-                override fun partial(text: String) {}
-
-                override fun resume() {}
-
-                override fun candidate(text: String) {}
-
                 override fun final(
-                    text: String,
                     end: Long,
                     continued: Boolean,
-                    pcm: ByteArray?,
+                    pcm: ByteArray,
                     range: LongRange,
                 ) {
                     // During the next utterance, hold the decoder longer than the mic ring buffer.
-                    if (texts.isEmpty()) Thread.sleep(5000)
-                    texts.add(text)
+                    if (clipSamples.isEmpty()) Thread.sleep(5000)
+                    clipSamples.add(pcm.size / 2)
                 }
             }
         lateinit var capture: Capture
@@ -185,7 +178,7 @@ class AudioContinuityTest {
             }
             val decodedMs = parts.sumOf { decodedVoicedMs(it.file) }
             val info =
-                "decodedMs=$decodedMs, voicedMs=${voiced.map { it/16 }}, texts=$texts, saved=$saved, read=$samples, segments=${parts.map { it.count }}"
+                "decodedMs=$decodedMs, voicedMs=${voiced.map { it/16 }}, clipSamples=$clipSamples, saved=$saved, read=$samples, segments=${parts.map { it.count }}"
             android.util.Log.i("CueContinuity", info)
             assertNotNull("Host did not acknowledge the audio stream", injectedAt)
             assertEquals(info, "ready", state)
@@ -193,7 +186,7 @@ class AudioContinuityTest {
             assertTrue(info, decodedMs >= loops * 3200)
             assertEquals(info, loops, voiced.size)
             assertTrue(info, voiced.all { it > 3200 * 16 })
-            assertEquals(info, loops, texts.count { "预算" in it && "功能" in it })
+            assertEquals(info, loops, clipSamples.count { it >= recordingRate * 3 })
         } finally {
             injected.delete()
             ready.delete()

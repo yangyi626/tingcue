@@ -28,13 +28,7 @@ interface CaptureEvents {
 
     fun onset()
 
-    fun partial(text: String)
-
-    fun candidate(text: String)
-
-    fun resume()
-
-    fun final(text: String, end: Long, continued: Boolean, pcm: ByteArray?, range: LongRange)
+    fun final(end: Long, continued: Boolean, pcm: ByteArray, range: LongRange)
 }
 
 /**
@@ -91,9 +85,6 @@ internal class InputWatchdog {
 class Capture(
     private val context: Context,
     private val events: CaptureEvents,
-    private val speechLang: String = "zh",
-    private val cloudAsr: Boolean = false,
-    private val useVoiceContext: Boolean = false,
     private val retain: ((ShortArray, Int) -> Unit)? = null,
 ) {
     internal val health = ListeningHealth()
@@ -109,46 +100,6 @@ class Capture(
         android.os
             .Handler(android.os.Looper.getMainLooper())
             .postDelayed({ if (mic === active) runCatching { active.stop() } }, 160)
-    }
-
-    companion object {
-        fun recognizer(context: Context, speechLang: String = "zh"): OnlineRecognizer {
-            val english = speechLang == "en"
-            val config =
-                if (english) {
-                    val suffix = "-epoch-99-avg-1.int8.onnx"
-                    OnlineModelConfig(
-                        transducer =
-                            OnlineTransducerModelConfig(
-                                encoder = "asr-en/encoder$suffix",
-                                decoder = "asr-en/decoder$suffix",
-                                joiner = "asr-en/joiner$suffix",
-                            ),
-                        tokens = "asr-en/tokens.txt",
-                        modelType = "zipformer",
-                        numThreads = 2,
-                    )
-                } else {
-                    OnlineModelConfig(
-                        paraformer =
-                            OnlineParaformerModelConfig(
-                                encoder = "asr/encoder.int8.onnx",
-                                decoder = "asr/decoder.int8.onnx",
-                            ),
-                        tokens = "asr/tokens.txt",
-                        modelType = "paraformer",
-                        numThreads = 2,
-                    )
-                }
-            return OnlineRecognizer(
-                context.assets,
-                OnlineRecognizerConfig(
-                    modelConfig = config,
-                    decodingMethod = if (english) "modified_beam_search" else "greedy_search",
-                    enableEndpoint = false,
-                ),
-            )
-        }
     }
 
     @SuppressLint("MissingPermission")
@@ -187,7 +138,6 @@ class Capture(
     }
 
     fun run() {
-        val model = recognizer(context, speechLang)
         // Keep reading and archiving while the decoder flushes a turn or loads its VAD.
         // Stamp at capture time so decoder backlog is included in reported latency.
         val frames = InputFrames(retain)
@@ -246,37 +196,31 @@ class Capture(
                 events.inputSummary(watchdog.total, watchdog.zeroSamples)
             }
         }
+        if (stopped) return
+        thread(name = "TingCue-mic") { reader.run() }
         try {
-            if (stopped) return
-            thread(name = "TingCue-mic") { reader.run() }
-            try {
-                decodeFrames(model) { frames.next { reader.isDone } }
-            } finally {
-                stop()
-                try {
-                    reader.get()
-                } catch (e: java.util.concurrent.ExecutionException) {
-                    throw e.cause ?: e
-                }
-            }
+            decodeFrames { frames.next { reader.isDone } }
         } finally {
-            model.release()
+            stop()
+            try {
+                reader.get()
+            } catch (e: java.util.concurrent.ExecutionException) {
+                throw e.cause ?: e
+            }
         }
     }
 
-    internal fun process(model: OnlineRecognizer, read: (ShortArray) -> Int) {
+    internal fun process(read: (ShortArray) -> Int) {
         val block = ShortArray(640)
         var offset = 0L
-        decodeFrames(model) {
+        decodeFrames {
             val count = read(block)
             if (count == 0) null
             else Frame(block, count, SystemClock.elapsedRealtime(), offset).also { offset += count }
         }
     }
 
-    internal fun decodeFrames(model: OnlineRecognizer, next: () -> Frame?) {
-        // Steady noise can exceed a level gate indefinitely. Local recognition
-        // needs the same speech endpoints, even when no audio leaves the device.
+    internal fun decodeFrames(next: () -> Frame?) {
         val vad =
             Vad(
                 context.assets,
@@ -291,55 +235,24 @@ class Capture(
                         )
                 ),
             )
-        val audio = if (cloudAsr || useVoiceContext) ByteArrayOutputStream() else null
+        val audio = ByteArrayOutputStream()
         val rawPreroll = ArrayDeque<ByteArray>()
-        var stream: OnlineStream? = null
-        fun decode(samples: FloatArray): String {
-            val s = stream ?: return ""
-            s.acceptWaveform(samples, 16000)
-            while (model.isReady(s)) model.decode(s)
-            return model.getResult(s).text.trim()
-        }
-        val leftContext = FloatArray(1600)
-        val tail = FloatArray(12800)
-        val review = if (speechLang != "en" && !cloudAsr) MandarinTail() else null
-        val preroll = ArrayDeque<FloatArray>()
+        var inSegment = false
         var samplesRead = 0L
         var startSample = 0L
         var voicedEnd = 0L
         var age = 0
         var silence = 0
-        var tentative = false
-        var tentativeText = ""
-        var previewText = ""
-        var attempts = 0
-        var last = ""
         fun finish(continued: Boolean) {
-            val s = stream ?: return
-            s.acceptWaveform(tail, 16000)
-            if (speechLang != "en") s.setOption("is_final", "1")
-            s.inputFinished()
-            while (model.isReady(s)) model.decode(s)
-            val first = model.getResult(s).text.trim().ifBlank { last }
-            s.release()
-            stream = null
-            val text =
-                when {
-                    continued || review == null -> first
-                    tentative && first == tentativeText && previewText != first -> previewText
-                    else -> review.verify(model, first, silence)
-                }
-            review?.reset()
+            if (!inSegment) return
+            inSegment = false
             events.final(
-                text,
                 voicedEnd,
                 continued,
-                audio?.toByteArray(),
+                audio.toByteArray(),
                 startSample until (samplesRead - (silence - 3200).coerceAtLeast(0)),
             )
-            audio?.reset()
-            last = ""
-            preroll.clear()
+            audio.reset()
         }
         try {
             var envelope = 0.004
@@ -348,7 +261,6 @@ class Capture(
                 if (frame.offset != samplesRead) {
                     finish(true)
                     events.decoderGap(samplesRead, frame.offset - samplesRead)
-                    preroll.clear()
                     rawPreroll.clear()
                     vad.reset()
                     samplesRead = frame.offset
@@ -368,72 +280,31 @@ class Capture(
                 while (!vad.empty()) vad.pop()
                 val loud = vad.isSpeechDetected()
                 health.frame(samplesRead, count, loud)
-                val raw =
-                    if (audio != null)
-                        ByteArray(count * 2).also {
-                            ByteBuffer.wrap(it)
-                                .order(ByteOrder.LITTLE_ENDIAN)
-                                .asShortBuffer()
-                                .put(block, 0, count)
-                        }
-                    else null
-                if (stream == null) {
+                // The gain above is only for detection. Upload the original PCM.
+                val raw = ByteArray(count * 2)
+                ByteBuffer.wrap(raw)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .asShortBuffer()
+                    .put(block, 0, count)
+                if (!inSegment) {
                     if (!loud) {
-                        if (raw != null) {
-                            rawPreroll.addLast(raw)
-                            if (rawPreroll.size > 8) rawPreroll.removeFirst()
-                        }
-                        preroll.addLast(samples)
-                        if (preroll.size > 8) preroll.removeFirst()
+                        rawPreroll.addLast(raw)
+                        if (rawPreroll.size > 8) rawPreroll.removeFirst()
                         continue
                     }
-                    startSample = samplesRead - count - preroll.sumOf { it.size }
-                    stream = model.createStream()
+                    startSample = samplesRead - count - rawPreroll.sumOf { it.size / 2 }
+                    inSegment = true
                     age = 0
                     silence = 0
-                    attempts = 0
-                    tentative = false
                     events.onset()
-                    if (speechLang != "en") decode(leftContext)
-                    while (rawPreroll.isNotEmpty()) audio?.write(rawPreroll.removeFirst())
-                    while (preroll.isNotEmpty()) decode(preroll.removeFirst())
+                    while (rawPreroll.isNotEmpty()) audio.write(rawPreroll.removeFirst())
                 }
-                if (raw != null) audio?.write(raw)
+                audio.write(raw)
                 if (loud) {
-                    if (tentative) {
-                        tentative = false
-                        events.resume()
-                    }
                     silence = 0
                     voicedEnd = frame.at
                 } else silence += count
                 age += count
-                review?.add(samples)
-                val text = decode(samples)
-                if (text.isNotBlank() && text != last) {
-                    last = text
-                    events.partial(text)
-                }
-                if (
-                    !tentative &&
-                        attempts < 2 &&
-                        age >= 12000 &&
-                        silence >= 2560 &&
-                        last.isNotBlank()
-                ) {
-                    tentative = true
-                    tentativeText = last
-                    attempts++
-                    previewText = review?.preview(model, last, silence) ?: last
-                    events.candidate(previewText)
-                }
-                // Refine the speculative request if the decoder catches up during the pause.
-                if (tentative && last != tentativeText && last.isNotBlank() && attempts < 2) {
-                    attempts++
-                    tentativeText = last
-                    previewText = review?.preview(model, last, silence) ?: last
-                    events.candidate(previewText)
-                }
                 // Prefer a real endpoint at the 20s limit. If a pause is already in
                 // progress, give it the remaining endpoint window before forcing a cut.
                 if (silence >= 6400) finish(false)
@@ -441,7 +312,6 @@ class Capture(
             }
             finish(false)
         } finally {
-            stream?.release()
             vad.release()
         }
     }

@@ -4,7 +4,7 @@ TingCue listens to a conversation and gives you a short spoken suggestion throug
 
 TingCue 聆听现场对话，在耳机里给出一句可以直接说出口的建议。首版为网页，界面和 AI 回复可分别选择中文或英文。
 
-TingCue Lite 现提供独立安卓内测版。中英文转写与播报、偏好、知识库与会话控制在手机运行，生成提示和笔记时联网调用 DeepSeek。The standalone Android build runs local speech recognition, bilingual speech synthesis and retrieval, and calls DeepSeek for generation.
+TingCue 安卓 0.1.18 内测版使用 DeepSeek 在线转写、生成建议和播报，手机负责收音、分段、偏好与知识检索。关闭录音保存时也会上传检测到的人声。Android 0.1.18 uses DeepSeek for transcription, replies and speech. Audio capture, segmentation, preferences and retrieval run on the phone. Detected speech is uploaded even when recording is off.
 
 [1.0 产品开发计划 · Product roadmap](docs/tingcue-v1-plan.md) · [离线任务看板 · Offline checklist](docs/tingcue-v1-plan.html) · [真机验收表 · Device trials](docs/tingcue-device-trials.csv)
 

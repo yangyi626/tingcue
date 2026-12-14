@@ -223,64 +223,6 @@ class MobileIntegrationTest {
     }
 
     @Test
-    fun quietMandarinSurvivesTheMicrophoneGateAndFinalFlush() {
-        val original =
-            instrumentation.context.assets.open("budget-question.pcm").use { it.readBytes() }
-        val input = ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        val quiet = ShortArray(input.remaining()) { (input.get().toInt() / 20).toShort() }
-        val partials = mutableListOf<String>()
-        val turns = mutableListOf<String>()
-        val capture =
-            Capture(
-                ctx,
-                object : CaptureEvents {
-                    override fun ready() {}
-
-                    override fun onset() {}
-
-                    override fun partial(text: String) {
-                        partials.add(text)
-                    }
-
-                    override fun candidate(text: String) {}
-
-                    override fun resume() {}
-
-                    override fun final(
-                        text: String,
-                        end: Long,
-                        continued: Boolean,
-                        pcm: ByteArray?,
-                        range: LongRange,
-                    ) {
-                        assertNull("Offline mode must not retain an upload buffer", pcm)
-                        turns.add(text)
-                    }
-                },
-            )
-        val model = Capture.recognizer(ctx)
-        try {
-            fun replay(audio: ShortArray) {
-                var offset = 0
-                capture.process(model) { block ->
-                    val n = minOf(block.size, audio.size - offset)
-                    audio.copyInto(block, 0, offset, offset + n)
-                    offset += n
-                    n
-                }
-            }
-            replay(ShortArray(32000))
-            assertTrue(turns.isEmpty())
-            replay(quiet)
-            val text = turns.joinToString("")
-            assertTrue("No incremental text before final", partials.isNotEmpty())
-            assertTrue("Lost quiet words: $text", "预算" in text && "保留" in text && "功能" in text)
-        } finally {
-            model.release()
-        }
-    }
-
-    @Test
     fun cloudGateRejectsContinuousHumAndKeepsUnamplifiedSpeech() {
         val data = instrumentation.context.assets.open("budget-question.pcm").use { it.readBytes() }
         val source = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
@@ -296,77 +238,36 @@ class MobileIntegrationTest {
 
                 override fun onset() {}
 
-                override fun partial(text: String) {}
-
-                override fun candidate(text: String) {}
-
-                override fun resume() {}
-
                 override fun final(
-                    text: String,
                     end: Long,
                     continued: Boolean,
-                    pcm: ByteArray?,
+                    pcm: ByteArray,
                     range: LongRange,
                 ) {
-                    turns.add(requireNotNull(pcm))
+                    turns.add(pcm)
                 }
             }
-        val capture = Capture(ctx, events, cloudAsr = true)
-        val model = Capture.recognizer(ctx)
-        try {
-            fun replay(audio: ShortArray) {
-                var offset = 0
-                capture.process(model) { block ->
-                    val n = minOf(block.size, audio.size - offset)
-                    audio.copyInto(block, 0, offset, offset + n)
-                    offset += n
-                    n
-                }
+        val capture = Capture(ctx, events)
+        fun replay(audio: ShortArray) {
+            var offset = 0
+            capture.process { block ->
+                val n = minOf(block.size, audio.size - offset)
+                audio.copyInto(block, 0, offset, offset + n)
+                offset += n
+                n
             }
-            replay(hum)
-            assertTrue("Steady hum triggered cloud upload", turns.isEmpty())
-            replay(speech + ShortArray(16000))
-            assertTrue("Quiet question was missed", turns.isNotEmpty())
-            val peak = speech.maxOf { kotlin.math.abs(it.toInt()) }
-            val uploadedPeak =
-                turns.maxOf { pcm ->
-                    val samples =
-                        ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                    (0 until samples.limit()).maxOf { kotlin.math.abs(samples.get(it).toInt()) }
-                }
-            assertEquals("Upload must preserve original microphone levels", peak, uploadedPeak)
-        } finally {
-            model.release()
         }
-    }
-
-    @Test
-    fun bundledModelDecodesActualMandarinPcm() {
-        val model = Capture.recognizer(ctx)
-        val stream = model.createStream()
-        try {
-            val bytes =
-                instrumentation.context.assets.open("budget-question.pcm").use { it.readBytes() }
-            val shorts = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-            var interim = false
-            while (shorts.hasRemaining()) {
-                val samples = FloatArray(minOf(1280, shorts.remaining())) { shorts.get() / 32768f }
-                stream.acceptWaveform(samples, 16000)
-                while (model.isReady(stream)) model.decode(stream)
-                if (shorts.remaining() > 1600 && model.getResult(stream).text.isNotBlank())
-                    interim = true
+        replay(hum)
+        assertTrue("Steady hum triggered cloud upload", turns.isEmpty())
+        replay(speech + ShortArray(16000))
+        assertTrue("Quiet question was missed", turns.isNotEmpty())
+        val peak = speech.maxOf { kotlin.math.abs(it.toInt()) }
+        val uploadedPeak =
+            turns.maxOf { pcm ->
+                val samples = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                (0 until samples.limit()).maxOf { kotlin.math.abs(samples.get(it).toInt()) }
             }
-            stream.acceptWaveform(FloatArray(6400), 16000)
-            stream.inputFinished()
-            while (model.isReady(stream)) model.decode(stream)
-            val text = model.getResult(stream).text
-            assertTrue("No partial transcript", interim)
-            assertTrue("Unexpected transcript: $text", text.contains("预算") || text.contains("功能"))
-        } finally {
-            stream.release()
-            model.release()
-        }
+        assertEquals("Upload must preserve original microphone levels", peak, uploadedPeak)
     }
 
     @Test

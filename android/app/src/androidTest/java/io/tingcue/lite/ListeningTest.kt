@@ -18,8 +18,8 @@ class ListeningTest {
 
     private var onsets = 0
 
-    private fun replay(input: ShortArray): List<String> {
-        val ended = mutableListOf<String>()
+    private fun replay(input: ShortArray): List<Int> {
+        val ended = mutableListOf<Int>()
         var at = 0
         val events =
             object : CaptureEvents {
@@ -29,38 +29,21 @@ class ListeningTest {
                     onsets++
                 }
 
-                override fun partial(text: String) {}
-
-                override fun candidate(text: String) {}
-
-                override fun resume() {}
-
                 override fun final(
-                    text: String,
                     end: Long,
                     continued: Boolean,
-                    pcm: ByteArray?,
+                    pcm: ByteArray,
                     range: LongRange,
                 ) {
-                    assertNull(pcm)
-                    android.util.Log.i(
-                        "ListeningTest",
-                        "end at ${at/16} ms continued=$continued text=$text",
-                    )
                     // End-of-input flush cannot deliver a live suggestion.
-                    if (!continued && at < input.size) ended.add(text)
+                    if (!continued && at < input.size) ended.add(pcm.size / 2)
                 }
             }
-        val model = Capture.recognizer(ctx)
-        try {
-            Capture(ctx, events).process(model) { block ->
-                val n = minOf(block.size, input.size - at)
-                input.copyInto(block, 0, at, at + n)
-                at += n
-                n
-            }
-        } finally {
-            model.release()
+        Capture(ctx, events).process { block ->
+            val n = minOf(block.size, input.size - at)
+            input.copyInto(block, 0, at, at + n)
+            at += n
+            n
         }
         return ended
     }
@@ -77,7 +60,7 @@ class ListeningTest {
         }
         val turns = replay(input)
         assertEquals(turns.toString(), 2, turns.size)
-        assertTrue(turns.toString(), turns.all { "保留" in it && "功能" in it })
+        assertTrue(turns.toString(), turns.all { it >= recordingRate * 3 })
     }
 
     @Test
@@ -86,7 +69,7 @@ class ListeningTest {
         for (s in listOf(2, 30, 79, 225)) question.copyInto(input, s * recordingRate)
         val turns = replay(input)
         assertEquals(turns.toString(), 4, turns.size)
-        assertTrue(turns.toString(), turns.all { "预算" in it && "功能" in it })
+        assertTrue(turns.toString(), turns.all { it >= recordingRate * 3 })
     }
 
     @Test

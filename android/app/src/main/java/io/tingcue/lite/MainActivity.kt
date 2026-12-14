@@ -121,7 +121,6 @@ class MainActivity : Activity() {
             "turnStatus" to m.turnStatus(),
             "recording" to m.recording,
             "recordingSamples" to m.recordingSamples,
-            "partial" to m.partial,
             "cue" to m.cue,
             "delay" to m.delay,
             "refs" to jsonList(m.latestRefs.map { it.json() }),
@@ -130,8 +129,6 @@ class MainActivity : Activity() {
             "key" to tc.keys.configured(),
             "ui" to tc.settings.getString("ui", "zh"),
             "lang" to tc.lang,
-            "speechLang" to tc.speechLang,
-            "cloudAsr" to tc.cloudAsr,
             "topic" to tc.topic,
             "scene" to tc.scene,
             "pinned" to tc.pinned,
@@ -212,10 +209,6 @@ class MainActivity : Activity() {
                                     if (args.getString("ui") == "en") "en" else "zh",
                                 )
                             if (tc.meeting.phase == "idle") {
-                                if (args.has("cloudAsr"))
-                                    edit.putBoolean("cloudAsr", args.getBoolean("cloudAsr"))
-                                if (args.optString("speechLang") in setOf("zh", "en"))
-                                    edit.putString("speechLang", args.getString("speechLang"))
                                 for (k in listOf("topic", "pinned", "lang", "scene")) if (
                                     args.has(k)
                                 )

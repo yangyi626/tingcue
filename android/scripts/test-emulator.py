@@ -28,7 +28,7 @@ def main():
     parser.add_argument("--filler-suffix", type=Path, help="16 kHz mono S16LE short interjection following the question")
     parser.add_argument("--without-recording", action="store_true", help="Verify that opting out leaves no microphone audio on disk")
     parser.add_argument("--hands-free-prefix", type=Path, help="16 kHz mono S16LE fixture: a coupon advert then a Friday budget decision, with pauses")
-    parser.add_argument("--local-asr", action="store_true", help="Exercise the default on-device transcript path")
+    parser.add_argument("--deepseek-voice", action="store_true", help=argparse.SUPPRESS)  # Legacy CLI. Always enabled.
     parser.add_argument("--steady-hum", action="store_true", help="Mix a steady 180 Hz tone through speech and pauses")
     parser.add_argument("--question-pcm", type=Path, help="Alternate synthetic budget question, 16 kHz mono S16LE (microphone test only)")
     parser.add_argument("--expect-half", action="store_true", help="Assert that the budget condition and the last word both survived transcription")
@@ -82,8 +82,6 @@ def main():
                     select = ["-e", "class", "io.tingcue.lite.AudioContinuityTest", "-e", "continuity", str(loops)]
                 if args.expect_half:
                     select += ["-e", "expectHalf", "true"]
-                if args.local_asr:
-                    select += ["-e", "localAsr", "true"]
                 if args.without_recording:
                     select += ["-e", "keepAudio", "false"]
                 if args.hands_free_prefix:

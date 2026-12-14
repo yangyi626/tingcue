@@ -13,21 +13,18 @@ export interface MobileState {
   listening?:
     "STARTING" | "NO_FRAMES" | "ZERO" | "BEHIND" | "SPEECH" | "LISTENING";
   turnStatus?: string;
-  partial: string;
   cue: string;
   delay: number | null;
   refs: MobileRef[];
   lines: {
     role: "coach" | "room";
     text: string;
-    asr?: "pending" | "fallback" | "cloud" | "unscreened";
+    asr?: "cloud";
   }[];
   notice: string;
   key: boolean;
   ui: Language;
   lang: Language;
-  speechLang: Language;
-  cloudAsr: boolean;
   topic: string;
   scene: Scenario;
   pinned: string;

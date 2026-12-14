@@ -2,13 +2,23 @@
 
 ## 手机安装和使用
 
-从 [GitHub Releases](https://github.com/yangyi626/tingcue/releases) 选择已发布的 arm64 APK，在 Android 8.0 或更高版本的 64 位 ARM 手机上安装。已安装同签名旧版的设备可以覆盖安装。
+0.1.18 为本地构建的 [Hermes Probe 验证包](hermes-probe/README.md)，适用于 Android 8.0 及以上的 64 位 ARM 设备。可覆盖安装同包名、同签名的 0.1.17。GitHub Releases 里的历史版本可能使用不同的语音方案。
 
-1. 在「会话设置 → AI 回复语言」选择中文或 English，回到上方点击「试听播报」。试听使用内置语音，无需填写 Key、打开麦克风或下载语音包。
-2. 实时会话需要自己的 DeepSeek API Key。填好后点击「开始聆听」并允许麦克风权限。Android 13+ 可允许通知以便从通知栏结束会话。
+1. 在「设置 → 语音与模型服务」配置自己的 DeepSeek API Key。已配置的设备可沿用原密钥。选择中文或 English 作为 AI 回复语言，返回聆听页点击「试听播报」。试听需要联网，无需麦克风权限。
+2. 确认已获得在场人员同意后，点击「开始聆听」并允许麦克风权限。Android 13+ 可允许通知以便从通知栏结束会话。
 3. 设置发言偏好或从知识库导入 UTF-8 TXT / 含文本层的 PDF。试听和会中提示均走当前媒体输出。手机选择扬声器时会外放，选择蓝牙耳机时从耳机播放。
 
-TingCue Lite 的 Agent 在手机组织证据、偏好和当前问题，通过 HTTPS 调用 DeepSeek。应用只在用户开启的会话中采集环境音。手机使用流式 Paraformer 转写普通话，使用英语 Zipformer 转写英文，随包的量化 MeloTTS 和 VITS LJS 分别在手机合成中文和英文，AudioTrack 使用系统当前媒体输出，可按场选择保留原音。相关转写、笔记或表达偏好会发送给所选云模型。会后抽取失败时本机保留定稿转写，可在知识库点击重试。应用私有存储随卸载或清除数据而移除。此版不含跨设备同步。
+## 0.1.18 全程 DeepSeek
+
+转写、内容筛选、提示生成和语音合成共用手机上的 DeepSeek Key。首次安装和升级均使用此路径。APK 不再包含中英文 STT 和 TTS 模型。手机端继续使用 Silero VAD 分段、CAM++ 比较声音特征，并在本机检索知识与偏好。开发机密钥不会打包。
+
+**每段检测到的人声会在内容筛选之前上传至 [DeepSeek ASR](https://api-docs.deepseek.com/zh-cn/guides/asr/)**，可能包含旁人的声音。关闭本机录音保存也会上传。手机从内存发送 16 kHz 单声道 WAV，通常在停顿后提交，连续发言约每 20 秒切段。通过筛选的文字才会显示。会中提示还会使用相关资料、会议上下文和偏好。试听及获准播放的提示通过 [DeepSeek TTS](https://api-docs.deepseek.com/zh-cn/guides/tts/) 获取 24 kHz 单声道 PCM，边接收边播放。需要联网，按量计费。断网时无法转写、生成建议或合成语音。
+
+[包体和模拟器验证记录](../docs/tingcue-0.1.18-verification.md)
+
+## 历史版本
+
+下列记录仅适用于对应版本。0.1.17 曾支持切换本机、混合和全程 DeepSeek 模式，见 [0.1.17 验证记录](../docs/tingcue-0.1.17-verification.md)。
 
 ## 0.1.16 本地验证版
 
@@ -124,9 +134,6 @@ ARM64 Android 15 模拟器上用同一条合成预算问题、真实 DeepSeek �
 Use Python 3.12, JDK 17, Android SDK platform 35 and build-tools 35.0.0, Node 24 and pnpm. From the repository root:
 
 ```sh
-python3 -m venv backend/.runtime/onnx-tools
-backend/.runtime/onnx-tools/bin/python -m pip install 'onnx==1.18.0'
-export TINGCUE_ONNX_PYTHON="$PWD/backend/.runtime/onnx-tools/bin/python"
 ./android/scripts/fetch-speech.sh
 (cd frontend && pnpm install --frozen-lockfile && pnpm build)
 (cd android && ./gradlew :app:assembleRelease)
@@ -135,17 +142,17 @@ export TINGCUE_ONNX_PYTHON="$PWD/backend/.runtime/onnx-tools/bin/python"
 
 Set `ANDROID_HOME` and `JAVA_HOME` for the signing script. It creates a local release identity under `~/.local/share/tingcue/signing/` on first use. Retain the keystore and password for future in-place updates. The output and SHA-256 are in `releases/`. No server, Docker, Termux, development-machine model credentials or runtime model download is needed on the phone. Build requires network access to fetch pinned build dependencies.
 
-The speech setup verifies the upstream model and builds a mobile ONNX graph. It keeps the 8-bit weights and runs the 93 decoder convolutions on floating-point activations. The build bundles one Mandarin model. The ONNX package is needed only on the build machine.
+The Android setup verifies the Sherpa AAR, Silero VAD and CAM++ model. It skips ASR and TTS weights. For the separate Hermes Probe package, follow the [Probe build guide](hermes-probe/README.md) after preparing these assets and the frontend.
 
 ## Android tests
 
-`./gradlew :app:connectedDebugAndroidTest` exercises SQLite FTS5, persistence, citation positions, user-profile changes native streaming recognition on Mandarin PCM, bilingual synthesis and audio playback. The optional real-provider test reads a temporary QA key on the test device. No provider key is built into the test or production application. Debug uses a distinct application ID. Bluetooth acoustic latency requires a physical phone and earbud pair.
+Run `./gradlew :app:connectedDebugAndroidTest` from the Android directory to exercise SQLite FTS5, persistence, citations, profile changes, speech boundaries, raw PCM preservation and APK asset checks. Real-provider tests require temporary QA credentials on a dedicated emulator. Bluetooth acoustic latency requires a physical phone and earbuds.
 
 
 ## 在安卓手机上测实时耳机提示
 
 1. 打开「知识库」新增笔记，填入“试点预算减半时，决定先保留蓝鹭离线验票”。在「会话设置」填写 DeepSeek Key，主题填“试点预算”，AI 回复语言选中文。界面语言可以单独切换。
-2. 连接日常使用的蓝牙耳机，把手机放在讲话人旁边，点「开始聆听」。等状态进入聆听，让对方说“预算减少一半，先保留什么功能？”观察中途是否出现草稿，听耳机中的首句是否提到离线验票，再点来源核对。
+2. 连接日常使用的蓝牙耳机，把手机放在讲话人旁边，点「开始聆听」。等状态进入聆听，让对方说“预算减少一半，先保留什么功能？”观察停顿后转写是否包含预算条件和句尾，听耳机中的首句是否提到离线验票，再点来源核对。
 3. 让对方在同一轮话中停半拍后改口，再接着讲话。检查旧提示有没有继续播。结束会话，在知识库查看保存的笔记，再重启应用按同一主题追问。
 4. 验两秒时，用第二台设备的同一条音轨录下对方尾音与靠近其麦克风的耳机首音。至少测 30 个需要回答的轮次，记录机型、耳机、网络、P50、P95 和漏答。屏幕显示的播放器读到首段语音的耗时可用于定位问题，外录用于声学验收。断开蓝牙或切换系统媒体输出后，再试听一次以核对声音去向。
 

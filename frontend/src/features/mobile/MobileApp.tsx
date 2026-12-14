@@ -37,15 +37,19 @@ const errors: Record<string, [string, string]> = {
     "Preferences allow up to 1375 characters in total.",
   ],
   stale: ["偏好已被修改，请重新打开。", "This preference changed. Reopen it."],
+  cloudAsrFailed: [
+    "DeepSeek 转写失败，未收到这段文字。请检查网络、密钥和余额。",
+    "DeepSeek transcription failed for this segment. Check your network, key and balance.",
+  ],
   voiceFailed: [
-    "内置语音合成失败，请重试。",
-    "The built-in voice could not synthesize this cue. Try again.",
+    "语音合成失败或传输中断，请重试。",
+    "Speech synthesis or transfer failed. Try again.",
   ],
   audioFailed: [
     "播放失败，请检查手机的媒体输出后重试。",
     "Playback failed. Check your media output and try again.",
   ],
-  voiceLoading: ["正在准备内置语音…", "Preparing the built-in voice…"],
+  voiceLoading: ["正在准备语音…", "Preparing speech…"],
   voicePlaying: ["正在播放试听。", "Playing the sample."],
   voiceComplete: ["试听播放结束。", "Sample playback finished."],
   focusLost: [
@@ -177,10 +181,7 @@ export function MobileApp() {
     void cmd("settings", patch);
   };
 
-  const pendingTranscript = s.lines.some((line) => line.asr === "pending");
-  const acceptedLines = s.lines.filter(
-    (line) => line.asr !== "pending" && line.asr !== "unscreened",
-  );
+  const pendingTranscript = s.turnStatus === "SCREENING";
   const code = error || s.notice;
   const message =
     code in errors
@@ -217,7 +218,7 @@ export function MobileApp() {
   }
 
   const pinnedDoc = docs.find((d) => d.id === s.pinned);
-  const langRoute = `${s.speechLang === "zh" ? "中" : "EN"} → ${s.lang === "zh" ? "中" : "EN"}`;
+  const langRoute = `DeepSeek → ${s.lang === "zh" ? "中" : "EN"}`;
 
   const tabs: { id: MobileTab; label: string }[] = [
     { id: "session", label: l("聆听", "Live") },
@@ -368,7 +369,7 @@ export function MobileApp() {
                           "正在判断这句话是否需要回应…",
                           "Checking whether this needs a reply…",
                         )
-                      : s.phase === "active" && acceptedLines.length
+                      : s.phase === "active" && s.lines.length
                         ? l(
                             "正在聆听，等待回应机会…",
                             "Listening for a chance to respond…",
@@ -420,6 +421,14 @@ export function MobileApp() {
                   )}
                 </small>
               )}
+              {s.phase === "idle" && (
+                <small>
+                  {l(
+                    "即使不保存录音，检测到的人声也会上传至 DeepSeek 转写。需联网，按量计费。",
+                    "Detected speech goes to DeepSeek even when recording is off. Internet required. Usage fees apply.",
+                  )}
+                </small>
+              )}
               <div className="stageControls">
                 <button
                   type="button"
@@ -460,7 +469,7 @@ export function MobileApp() {
             <section className="mobileCard transcriptCard">
               <div className="cardHead">
                 <h2>{t("transcript")}</h2>
-                <span className="countBadge">{acceptedLines.length}</span>
+                <span className="countBadge">{s.lines.length}</span>
               </div>
               <div className="transcriptStream">
                 {s.lines.slice(-20).map((v, i) => (
@@ -469,31 +478,14 @@ export function MobileApp() {
                       <span>{t(v.role)}</span>
                       {v.asr && (
                         <span className={`asrTag asr-${v.asr}`}>
-                          {v.asr === "pending"
-                            ? l("正在筛选", "Checking relevance")
-                            : v.asr === "unscreened"
-                              ? l(
-                                  "筛选失败 · 未保存",
-                                  "Screening failed · Not saved",
-                                )
-                              : v.asr === "cloud"
-                                ? l("云端定稿", "Cloud final")
-                                : l("本机兜底", "Local fallback")}
+                          {l("云端定稿", "Cloud final")}
                         </span>
                       )}
                     </div>
                     <p className="bubbleText">{v.text}</p>
                   </div>
                 ))}
-                {s.partial && (
-                  <div className="bubbleRow role-room isDraft">
-                    <div className="bubbleMeta">
-                      <span>{t("streamingDraft")}</span>
-                    </div>
-                    <p className="bubbleText">{s.partial}</p>
-                  </div>
-                )}
-                {!s.lines.length && !s.partial && (
+                {!s.lines.length && (
                   <p className="emptyText">{t("emptyFeed")}</p>
                 )}
               </div>
@@ -607,15 +599,7 @@ export function MobileApp() {
                     <span className="fieldLabel">
                       {l("现场发言语言", "Spoken language")}
                     </span>
-                    <select
-                      value={s.speechLang}
-                      onChange={(e) => prefs({ speechLang: e.target.value })}
-                    >
-                      <option value="zh">
-                        {l("普通话（中英混）", "Mandarin (+ EN)")}
-                      </option>
-                      <option value="en">English</option>
-                    </select>
+                    <input readOnly value={l("自动识别", "Auto-detect")} />
                   </label>
 
                   <label className="fieldBlock">
@@ -664,35 +648,20 @@ export function MobileApp() {
             <section className="mobileCard settingsGroup">
               <h2>{l("语音与模型服务", "Speech & Model")}</h2>
               <fieldset disabled={s.phase !== "idle"}>
-                <label className="fieldBlock">
+                <div className="fieldBlock">
                   <span className="fieldLabel">
-                    {l("转写方式", "Transcription")}
+                    {l(
+                      "DeepSeek 转写、回复与播报",
+                      "DeepSeek transcription, replies and speech",
+                    )}
                   </span>
-                  <select
-                    value={s.cloudAsr ? "cloud" : "local"}
-                    onChange={(e) =>
-                      prefs({ cloudAsr: e.target.value === "cloud" })
-                    }
-                  >
-                    <option value="local">
-                      {l("仅本机转写", "On-device only")}
-                    </option>
-                    <option value="cloud">
-                      {l(
-                        "本机实时字幕 + DeepSeek 逐句定稿",
-                        "Live on device + DeepSeek final transcript",
-                      )}
-                    </option>
-                  </select>
-                  {s.cloudAsr && (
-                    <small className="fieldHint">
-                      {l(
-                        "聆听时，每句话的原音会发给 DeepSeek 转写，按音频时长计费。",
-                        "While listening, each spoken segment is sent to DeepSeek and billed by audio duration.",
-                      )}
-                    </small>
-                  )}
-                </label>
+                  <small className="fieldHint">
+                    {l(
+                      "每段人声会在筛选前上传给 DeepSeek。停顿后分段转写，通过筛选后显示。建议和试听文字也会发给 DeepSeek 合成语音。共用一把密钥，按量计费。",
+                      "Speech segments are sent to DeepSeek before filtering. Text appears after a pause and relevance check. Cues and previews are sent for speech synthesis. One key, metered usage.",
+                    )}
+                  </small>
+                </div>
 
                 <div className="keyRow">
                   <div>

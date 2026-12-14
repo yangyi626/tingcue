@@ -19,6 +19,7 @@ internal enum class CueOutput {
 
 /** Main-thread only. No text, audio, device identifiers, wall clock, or provider messages. */
 internal class TurnDiagnostics(private val cloud: Boolean, private val recorded: Boolean) {
+    var deepSeekVoice = false
     private val turns = linkedMapOf<Int, Trace>()
     var health: ListeningHealth? = null
 
@@ -109,6 +110,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
                     else -> "SIGNAL"
                 },
             "cloudCorrection" to cloud,
+            "deepSeekVoice" to deepSeekVoice,
             "saveAudio" to recorded,
             "session" to stopReason,
             "recording" to
@@ -144,7 +146,20 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
         private var route: CueOutput? = null
         private var timing: JSONObject? = null
 
-        fun result() = state
+        private var remoteOnly = false
+        private var transcribing = false
+
+        fun transcribing() {
+            remoteOnly = true
+            asr = "CLOUD"
+            transcribing = true
+        }
+
+        fun transcribed() {
+            transcribing = false
+        }
+
+        fun result() = if (state == "SCREENING" && transcribing) "TRANSCRIBING" else state
 
         private var reviewed = false
         private var retried = false
@@ -159,6 +174,10 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
 
         fun skipped() {
             state = if (chars == 0) "NO_TEXT" else "FILLER"
+        }
+
+        fun transcriptionFailed() {
+            state = "ASR_FAILED"
         }
 
         fun screenFailed(timeout: Boolean = false) {
@@ -176,10 +195,14 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
             finalChars = length
             asr =
                 when {
-                    corrected -> "CLOUD"
+                    remoteOnly || corrected -> "CLOUD"
                     fallback -> "FALLBACK"
                     else -> "LOCAL"
                 }
+            if (state == "ASR_FAILED") {
+                asr = "CLOUD"
+                return
+            }
             if (state == "SCREEN_FAILED" || state == "SCREEN_TIMEOUT") return
             action = decision
             if (state != "SCREENING") return

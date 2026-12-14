@@ -66,6 +66,30 @@ class Agent(private val credentials: Credentials) {
         }
     }
 
+    // Only called after the meeting approves a cue, or for an explicit preview.
+    // Ownership of the streaming body passes to the playback worker.
+    internal fun voice(text: String, token: Generation): okhttp3.Response {
+        val req =
+            Request.Builder()
+                .url("https://api.deepseek.com/v1/tools/tts")
+                .header("Authorization", "Bearer " + credentials.read())
+                .post(
+                    obj("text" to text, "format" to "pcm")
+                        .toString()
+                        .toRequestBody("application/json".toMediaType())
+                )
+                .build()
+        val call = http.newCall(req)
+        call.timeout().timeout(25, TimeUnit.SECONDS)
+        token.bind(call)
+        val response = call.execute()
+        if (!response.isSuccessful || response.body?.contentType()?.subtype != "pcm") {
+            response.close()
+            throw IOException("voiceFailed")
+        }
+        return response
+    }
+
     fun generate(
         task: String,
         input: JSONObject,
