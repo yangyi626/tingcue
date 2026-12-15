@@ -31,9 +31,10 @@ for link, source in [(app / "src/androidTest", root / "android/app/src/androidTe
         link.symlink_to(source, target_is_directory=True)
 src = app / "src/main"
 shutil.copytree(root / "android/app/src/main", src, dirs_exist_ok=True)
-shutil.copy2(here / "ProbeActivity.kt", src / "java/io/tingcue/lite/ProbeActivity.kt")
+for activity in ["ProbeActivity.kt", "HermesApplication.kt"]:
+    shutil.copy2(here / activity, src / "java/io/tingcue/lite" / activity)
 (src / "python").mkdir(exist_ok=True)
-for module in ["probe.py", "probe_turn.py"]:
+for module in ["probe.py", "probe_turn.py", "style.py"]:
     shutil.copy2(here / module, src / "python" / module)
 
 python = root / "backend/.runtime/hermes/venv/bin/python"
@@ -52,12 +53,18 @@ if gradle.count(original_id) != 1:
 gradle = gradle.replace(original_id, 'applicationId = "io.tingcue.lite.hermesprobe"')
 gradle = gradle.replace("plugins {", 'plugins {\n    id("com.chaquo.python") version "17.2.0"', 1)
 gradle += '\nchaquopy { defaultConfig { version = "3.12"; buildPython(' + json.dumps(interpreter) + ') } }\n'
+# Only the instrumentation APK includes the offline provider fixture.
+gradle += '\nandroid.sourceSets.getByName("androidTest") {\n'
+for kind in ("java", "assets"):
+    gradle += f"    {kind}.srcDir(" + json.dumps(str(here / "tests" / kind)) + ")\n"
+gradle += "}\n"
 (app / "build.gradle.kts").write_text(gradle)
 
 ns = "http://schemas.android.com/apk/res/android"
 ET.register_namespace("android", ns)
 manifest = ET.parse(src / "AndroidManifest.xml")
 application = manifest.find("application")
+application.set(f"{{{ns}}}name", ".HermesApplication")
 application.set(f"{{{ns}}}label", "TingCue Hermes Probe")
 original = application.find(f"activity[@{{{ns}}}name='.MainActivity']")
 launcher = original.find("intent-filter")

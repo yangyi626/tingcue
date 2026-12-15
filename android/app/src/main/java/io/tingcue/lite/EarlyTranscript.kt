@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package io.tingcue.lite
+
+import android.os.SystemClock
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
+import java.util.concurrent.FutureTask
+import java.util.concurrent.RejectedExecutionException
+
+/**
+ * One tentative ASR per utterance. Only the decoder owns the pending ticket. Network workers cannot
+ * publish text, update the library or request a cue before finalization.
+ */
+internal class EarlyTranscript(
+    private val network: Executor,
+    private val transcribe: (ByteArray, Generation) -> String,
+) {
+    private var pending: Ticket? = null
+    private var skipTurns = 0
+
+    enum class Discard {
+        SPEECH,
+        SIGNAL_CHANGE,
+        CUT,
+    }
+
+    class Ticket(
+        val samples: Int,
+        val accelerated: Boolean = false,
+        val shortDigital: Boolean = false,
+        val beforeVadRelease: Boolean = false,
+    ) {
+        var sparseSamples = 0
+            private set
+
+        private var pulseFrames = 0
+        private var lastWasPulse = false
+        private var requireZero = false
+
+        // An ordinary upload can be in flight when a converter emits one
+        // burst split across two reads. Only extend the original 8-sample
+        // allowance between verified blocks of digital silence.
+        fun keepSparseTail(block: ShortArray, previousZeros: Int): Boolean {
+            if (
+                token.cancelled ||
+                    shortDigital ||
+                    accelerated ||
+                    block.size != 640 ||
+                    (previousZeros < 640 && !lastWasPulse)
+            )
+                return false
+            var ticks = 0
+            for (v in block) {
+                if (v.toInt() == 0) continue
+                ticks++
+                if (v.toInt() !in -2..2 || ticks > 16) return false
+            }
+            if (ticks == 0) return false
+            val extended = requireZero || lastWasPulse || sparseSamples + ticks > 8
+            if (extended && pulseFrames >= 2) return false
+            pulseFrames++
+            sparseSamples += ticks
+            lastWasPulse = true
+            requireZero = extended
+            return true
+        }
+
+        fun confirmTail(zeroTail: Int) {
+            lastWasPulse = false
+            if (requireZero && zeroTail < 640) discard(Discard.SIGNAL_CHANGE)
+            requireZero = false
+        }
+
+        var reason: Discard? = null
+            private set
+
+        fun discard(cause: Discard) {
+            if (reason != null) return
+            reason = cause
+            cancel()
+        }
+
+        val token = Generation()
+        val queued = SystemClock.elapsedRealtime()
+        @Volatile var started: Long? = null
+        @Volatile var completed: Long? = null
+        lateinit var job: FutureTask<String>
+
+        fun cancel() {
+            token.cancel()
+            job.cancel(false)
+        }
+
+        fun canRetry(error: Exception, now: Long = SystemClock.elapsedRealtime()): Boolean =
+            !token.cancelled &&
+                now - queued in 0L..1200L &&
+                (error is AsrDurationMismatch ||
+                    error is java.net.SocketException ||
+                    error is java.net.SocketTimeoutException ||
+                    error is java.io.EOFException)
+
+        fun result(): String =
+            try {
+                job.get()
+            } catch (e: ExecutionException) {
+                throw (e.cause as? Exception ?: e)
+            }
+    }
+
+    fun frame(
+        silence: Int,
+        age: Int,
+        quiet: Boolean,
+        settled: Boolean = false,
+        zeroTail: Int = 0,
+        previousZeros: Int = 0,
+        raw: ShortArray? = null,
+        snapshot: () -> ByteArray,
+    ) {
+        if (skipTurns > 0) return
+        // The VAD can remain latched after the raw stream goes completely
+        // silent. Only overlap the upload, never change the endpoint. Require
+        // three consecutive exact-zero frames after at least two seconds.
+        val held =
+            pending == null &&
+                silence == 0 &&
+                quiet &&
+                settled &&
+                zeroTail == 1920 &&
+                raw?.size == 640 &&
+                raw.all { it.toInt() == 0 } &&
+                previousZeros == 1280 &&
+                age - zeroTail >= 2 * recordingRate &&
+                age < 320000
+        pending
+            ?.takeIf { it.beforeVadRelease }
+            ?.let { ticket ->
+                // Even a single quiet sample, including a low-level converter
+                // pulse, requires the ordinary full-utterance path.
+                if (!quiet || previousZeros < 1920 || zeroTail <= previousZeros)
+                    ticket.discard(if (silence == 0) Discard.SPEECH else Discard.SIGNAL_CHANGE)
+                return
+            }
+        if (
+            silence > 0 &&
+                !quiet &&
+                raw != null &&
+                pending?.keepSparseTail(raw, previousZeros) == true
+        )
+            return
+        if (silence > 0) pending?.confirmTail(zeroTail)
+        // A faster request must retain the stricter signal check to the very
+        // end. Never downgrade to the ordinary hum tolerance halfway through.
+        if (
+            !quiet ||
+                (silence == 0 && !held) ||
+                (pending?.accelerated == true && !settled) ||
+                (pending?.shortDigital == true && zeroTail < 120 * 16)
+        ) {
+            pending?.discard(if (silence == 0) Discard.SPEECH else Discard.SIGNAL_CHANGE)
+            return
+        }
+        // For a brief question, only speculate after a long enough voiced
+        // span and a truly digital tail. Never launch a late, low-benefit
+        // request or rely on steady hum for these short turns.
+        val span = age - silence
+        val brief = span < 2 * recordingRate
+        if (
+            pending != null ||
+                (brief &&
+                    (span < 960 * 16 || silence !in 200 * 16..240 * 16 || zeroTail < 120 * 16)) ||
+                (!settled && silence < 1920) ||
+                silence >= 6400
+        )
+            return
+        val pcm = asrInput(snapshot())
+        val ticket =
+            Ticket(
+                pcm.size / 2,
+                accelerated = settled && silence < 2560,
+                shortDigital = brief,
+                beforeVadRelease = held,
+            )
+        ticket.job = FutureTask {
+            if (ticket.token.cancelled) return@FutureTask ""
+            ticket.started = SystemClock.elapsedRealtime()
+            transcribe(pcm, ticket.token).also { ticket.completed = SystemClock.elapsedRealtime() }
+        }
+        try {
+            network.execute(ticket.job)
+            pending = ticket
+        } catch (_: RejectedExecutionException) {
+            // No speculative capacity. The final utterance still uses the normal ASR path.
+        }
+    }
+
+    fun take(continued: Boolean): Ticket? {
+        val ticket = pending
+        pending = null
+        if (continued) ticket?.discard(Discard.CUT)
+        else ticket?.confirmTail(0) // Stop without a trailing full zero block.
+        // A noise gate that briefly emits digital zero can trigger two paid
+        // requests per turn. Back off for three full turns, then probe again.
+        if (ticket?.token?.cancelled == true && ticket.started != null) skipTurns = 3
+        else if (skipTurns > 0) skipTurns--
+        return ticket
+    }
+}

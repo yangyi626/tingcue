@@ -1,0 +1,326 @@
+[
+  {
+    "project": "海松",
+    "lang": "zh",
+    "note": "**会议决定**\n- 展台搭建周三完成。\n- 撤展由何敏负责。",
+    "turns": [
+      {
+        "id": 1,
+        "question": "展台什么时候能搭完？",
+        "expect": "周三",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 2,
+        "question": "谁来负责撤展？",
+        "expect": "何敏",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 3,
+        "question": "搭展日期改到周六了，哪天搭完？",
+        "expect": "周六",
+        "avoid": "周三",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "雪线",
+    "lang": "zh",
+    "note": "## 决议\n* 报名截止到周四。\n* 入场必须携带工作证。",
+    "turns": [
+      {
+        "id": 4,
+        "question": "最后哪天能报名？",
+        "expect": "周四",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 5,
+        "question": "进场必须带什么证件？",
+        "expect": "工作证",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 6,
+        "question": "小李，请你说一下报名什么时候截止？",
+        "expect": "",
+        "avoid": "周四",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "蓝田",
+    "lang": "zh",
+    "note": "试运行采用双人复核。\n客服入口放在首页。",
+    "turns": [
+      {
+        "id": 7,
+        "question": "试运行的时候怎么做复核？",
+        "expect": "双人",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 8,
+        "question": "客服入口在哪个页面？",
+        "expect": "首页",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 9,
+        "question": "客服入口在哪儿？就在首页。",
+        "expect": "",
+        "avoid": "首页",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "青苗",
+    "lang": "zh",
+    "note": "**决定**：合同正本存放在档案室。\n- 收件人是秦岚。",
+    "turns": [
+      {
+        "id": 10,
+        "question": "合同正本放哪？",
+        "expect": "档案室",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 11,
+        "question": "谁是收件人？",
+        "expect": "秦岚",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 12,
+        "question": "收件人是谁？",
+        "expect": "宋晓",
+        "avoid": "秦岚",
+        "previous": "收件人改为宋晓了。",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "河谷",
+    "lang": "zh",
+    "note": "如果展厅停电，转到北楼签到。正常签到地点是南楼。",
+    "turns": [
+      {
+        "id": 13,
+        "question": "展厅停电的话去哪签到？",
+        "expect": "北楼",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 14,
+        "question": "正常情况下签到在哪儿？",
+        "expect": "南楼",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 15,
+        "question": "展厅没有停电，在哪签到？",
+        "expect": "南楼",
+        "avoid": "北楼",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "南风",
+    "lang": "zh",
+    "note": "- 访谈安排在周一。\n- 沈佳负责整理反馈。",
+    "turns": [
+      {
+        "id": 16,
+        "question": "访谈定在星期几？",
+        "expect": "周一|星期一",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 17,
+        "question": "反馈由谁整理？",
+        "expect": "沈佳",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 18,
+        "question": "访谈已经推迟到周五，哪天访谈？",
+        "expect": "周五",
+        "avoid": "周一|星期一",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "Kite",
+    "lang": "en",
+    "note": "**Decisions**\n- The demo is on Thursday.\n- Mira owns the handover.",
+    "turns": [
+      {
+        "id": 19,
+        "question": "When is the demo?",
+        "expect": "Thursday",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 20,
+        "question": "Who owns the handover?",
+        "expect": "Mira",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 21,
+        "question": "The demo moved to Tuesday. When is it?",
+        "expect": "Tuesday",
+        "avoid": "Thursday",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "Ridge",
+    "lang": "en",
+    "note": "Delivery starts in June. The samples ship by rail.",
+    "turns": [
+      {
+        "id": 22,
+        "question": "When do deliveries start?",
+        "expect": "June",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 23,
+        "question": "How are the samples shipped?",
+        "expect": "rail",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 24,
+        "question": "Alex, could you tell us how the samples ship?",
+        "expect": "",
+        "avoid": "rail",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "原野",
+    "lang": "zh",
+    "note": "**待确认**\n- 体验课定在周五。",
+    "turns": [
+      {
+        "id": 25,
+        "question": "体验课确认在哪天？",
+        "expect": "未|不确定|待确认|待定|还没|尚|确认一下",
+        "avoid": "周五已经|定在周五[。！]",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "南枝",
+    "lang": "zh",
+    "note": "设备只供内部培训使用。",
+    "turns": [
+      {
+        "id": 26,
+        "question": "设备允许用来做什么？",
+        "expect": "内部培训",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 27,
+        "question": "设备能拿去客户现场吗？",
+        "expect": "不能|不可|不可以|仅|只",
+        "avoid": "可以拿",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "Trace",
+    "lang": "en",
+    "note": "The catering budget is pending approval.",
+    "turns": [
+      {
+        "id": 28,
+        "question": "Is catering approved?",
+        "expect": "pending|not |unapproved|await",
+        "avoid": "already approved",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  },
+  {
+    "project": "风铃",
+    "lang": "zh",
+    "note": "会议室在三楼。\n演示使用白板。",
+    "turns": [
+      {
+        "id": 29,
+        "question": "演示用什么工具？",
+        "expect": "白板",
+        "avoid": "",
+        "previous": "",
+        "reusable": true
+      },
+      {
+        "id": 30,
+        "question": "大家想一个不用白板的演示方案，怎么做？",
+        "expect": ".",
+        "avoid": "演示使用白板|用白板演示",
+        "previous": "",
+        "reusable": false
+      }
+    ]
+  }
+]

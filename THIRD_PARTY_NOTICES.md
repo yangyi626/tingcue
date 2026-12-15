@@ -10,7 +10,9 @@ Third-party works retain their own copyrights and licenses. This inventory cover
 | --- | --- | --- |
 | React, React DOM | Web 与 Android 共用界面，MIT | [React 许可](android/app/src/main/assets/notices/React-LICENSE.txt) · [前端锁文件](frontend/pnpm-lock.yaml) |
 | Sherpa-ONNX 2.0.3 | Android 人声检测与说话人特征，Apache-2.0 | [许可](android/app/src/main/assets/notices/sherpa-onnx-LICENSE.txt) |
+| pyannote segmentation 3.0 | Android 本地重叠发言检测，MIT | [公开 ONNX 转换](https://huggingface.co/onnx-community/pyannote-segmentation-3.0) · [pyannote 许可](android/app/src/main/assets/notices/pyannote-LICENSE.txt) |
 | ONNX Runtime | 移动端推理，MIT | [许可](android/app/src/main/assets/notices/onnxruntime-LICENSE.txt) |
+| GTCRN | 安卓可选语音降噪。上游 MIT，构建时附带 assets/denoise/LICENSE | [模型项目](https://github.com/Xiaobin-Rong/gtcrn) · [Sherpa-ONNX 转换权重](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models) · [下载及校验](android/scripts/fetch-speech.sh) |
 | Silero VAD | 人声检测，MIT。构建时将许可放入 APK 的 assets/vad/LICENSE | [上游许可](https://github.com/snakers4/silero-vad/blob/v5.1.2/LICENSE) · [下载及校验脚本](android/scripts/fetch-speech.sh) |
 | Alibaba 3D-Speaker CAM++ | 说话人特征模型，项目记录为 Apache-2.0。发布时核对实际权重及转换来源 | [模型卡](https://www.modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common) · [组件记录](android/app/src/main/assets/notices/components.txt) |
 | OkHttp 4.12.0, AndroidX SQLite Bundled 2.5.2, PDFBox Android 2.0.27.0 | 网络、数据存储与文档导入，Apache-2.0。SQLite 核心为公有领域 | [构建文件](android/app/build.gradle.kts) · [OkHttp](https://github.com/square/okhttp) · [AndroidX](https://developer.android.com/jetpack/androidx/releases/sqlite) · [PDFBox Android](https://github.com/TomRoush/PdfBox-Android) |
@@ -28,6 +30,12 @@ Third-party works retain their own copyrights and licenses. This inventory cover
 - [后端直接依赖](backend/pyproject.toml) 包含 FastAPI 和 pydantic-settings（MIT），HTTPX、Uvicorn 和 websockets（BSD-3-Clause）。完整版本见 [依赖锁文件](backend/requirements.lock)。
 - 可选桌面语音使用 Sherpa-ONNX、NumPy 及 [安装脚本](backend/setup-local-speech.sh) 指向的 SenseVoice 和 Zipformer。NumPy 及其分发包中的库有多项声明。模型权重需另行核对各自的模型卡与条款，勿仅依据推理框架的许可分发权重。
 - DeepSeek、OpenAI 等外部服务按各自的 API 条款使用。项目不授予第三方模型、账号、密钥或服务额度。
+
+## 可选短句音频 · Optional generated speech
+
+部分本地测试包可包含用 DeepSeek 生成的完整语音片段。仓库保留[公开台词](android/voice/replies.json)和[生成脚本](android/scripts/render-replies.py)。分发前请单独核对服务条款与音频使用条件。构建参数 `-PomitReplyAudio` 可排除这些音频。
+
+Local test builds may include speech clips generated with DeepSeek. Review the applicable service terms and permissions for the clips before distributing a build. Use `-PomitReplyAudio` to exclude them.
 
 ## 分发复核 · Distribution checks
 

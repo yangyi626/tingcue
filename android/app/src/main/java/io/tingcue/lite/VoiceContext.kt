@@ -48,6 +48,10 @@ internal enum class TurnAction {
     NOTE,
     BACKGROUND,
     DROP,
+    PARTIAL;
+
+    fun afterInputGap(crosses: Boolean): TurnAction =
+        if (crosses && (this == REPLY || this == NOTE)) PARTIAL else this
 }
 
 /** Ephemeral similarity hints, never names or a hard speaker blocklist. */
@@ -73,7 +77,7 @@ internal class VoiceContext {
 
     @Synchronized
     fun observe(v: FloatArray?, action: TurnAction) {
-        if (v == null || action == TurnAction.DROP) return
+        if (v == null || action == TurnAction.DROP || action == TurnAction.PARTIAL) return
         val bank = if (action == TurnAction.BACKGROUND) background else meeting
         if (bank.size == 12) bank.removeFirst()
         bank.addLast(v)

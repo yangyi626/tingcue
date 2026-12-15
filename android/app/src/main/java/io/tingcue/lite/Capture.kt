@@ -20,7 +20,9 @@ import kotlin.math.sqrt
 interface CaptureEvents {
     fun inputSummary(total: Long, zeroSamples: Long) {}
 
-    fun inputRecovered(reason: InputRecovery, samplesRead: Long) {}
+    fun inputReopened(reason: InputRecovery, samplesRead: Long, silentSamples: Long = 0) {}
+
+    fun signalAfterReopen(sample: Long, waitMs: Long) {}
 
     fun decoderGap(start: Long, count: Long) {}
 
@@ -28,14 +30,62 @@ interface CaptureEvents {
 
     fun onset()
 
+    fun fragment(end: Long, pcm: ByteArray, range: LongRange) = final(end, true, pcm, range)
+
     fun final(end: Long, continued: Boolean, pcm: ByteArray, range: LongRange)
 }
+
+private const val inputFloor = 16
 
 /**
  * Some HALs return digital zeros from startup or after abrupt signal loss. A quiet room, gradual
  * fade, mic privacy switch or ordinary brief pause must not loop.
  */
-internal class InputWatchdog {
+internal class InputWatchdog(var clock: StartupClock? = null) {
+    private val interruptions = DigitalBreaks()
+
+    // Normal room sound must stop within 400 ms. A converter floor
+    // that never exceeded 16 PCM units gets a slightly wider window.
+    // Neither a quiet room nor starting in digital silence is sufficient.
+    private var faintSamples = 0
+    private var roomSamples = 0
+    private var minRoomPeak = Int.MAX_VALUE
+    private var maxRoomPeak = 0
+    private var startupCandidate = true
+
+    private fun observeStartup(frame: ShortArray, count: Int, peak: Int) {
+        if (!startupCandidate) return
+        val window = if (roomSamples == 0 && peak <= inputFloor) 640L else 400L
+        if (total > window * 16 || zeroSamples > 640 || peak > 1024) {
+            startupCandidate = false
+            return
+        }
+        if (zeroSamples > 0 && (peak > inputFloor || roomSamples > 0)) {
+            startupCandidate = false
+            return
+        }
+        if (peak <= inputFloor && roomSamples == 0) {
+            var pos = false
+            var neg = false
+            for (i in 0 until count) {
+                if (frame[i] >= 3) pos = true
+                if (frame[i] <= -3) neg = true
+            }
+            if (pos && neg) faintSamples += count
+            return
+        }
+        minRoomPeak = minOf(minRoomPeak, peak)
+        maxRoomPeak = maxOf(maxRoomPeak, peak)
+        var positive = false
+        var negative = false
+        for (i in 0 until count) {
+            if (frame[i] > inputFloor) positive = true
+            if (frame[i] < -inputFloor) negative = true
+        }
+        if (!positive || !negative || minRoomPeak * 2 < maxRoomPeak) startupCandidate = false
+        roomSamples += count
+    }
+
     var total = 0L
         private set
 
@@ -43,42 +93,167 @@ internal class InputWatchdog {
         private set
 
     private var startupChecked = false
+    private var probeAfterOpen: Long? = null
     private var strong = false
     var silentSamples = 0L
         private set
 
     private var checkedRun = false
     private var retryAt = 0L
+    private var afterPlayback = 0L
+    private var checkPermissionAt = 0L
+    var nearSilent = false
+        private set
 
-    fun shouldRestart(frame: ShortArray, count: Int, now: Long, muted: () -> Boolean): Boolean {
+    fun shouldRestart(
+        frame: ShortArray,
+        count: Int,
+        now: Long,
+        playing: Boolean = false,
+        buffered: () -> Boolean = { false },
+        muted: () -> Boolean,
+    ): Boolean {
+        interruptions.read(frame, count)
         var peak = 0
         for (i in 0 until count) peak = maxOf(peak, kotlin.math.abs(frame[i].toInt()))
+        // Diagnostic only. Quiet real speech still takes the unmodified audio path.
+        nearSilent = peak <= inputFloor
         total += count
+        clock?.observe(total, nearSilent)
         if (peak == 0) zeroSamples += count
+        if (playing) afterPlayback = now + 1000L
         if (peak != 0) {
+            observeStartup(frame, count, peak)
+            if (probeAfterOpen?.let { total - zeroSamples - it >= recordingRate } == true)
+                probeAfterOpen = null
             strong = peak >= 512
             silentSamples = 0
+            checkPermissionAt = 0L
             checkedRun = false
             return false
         }
         silentSamples += count
         // Some drivers deliver a few noisy frames before getting stuck. Compare
         // the uninterrupted zero run and nonzero duration, not just the first frame.
+        val briefDrop =
+            startupCandidate &&
+                (roomSamples >= 120 * 16 || (roomSamples == 0 && faintSamples >= 120 * 16)) &&
+                // A gated quiet lead-in can stay at zero past 1.3 s. Give the
+                // converter floor an extra 240 ms to avoid cutting an intact
+                // first question. Keep the room-signal recovery deadline.
+                silentSamples >= (if (roomSamples == 0) 1440L else 1200L) * 16 &&
+                now >= afterPlayback
         val startupStall =
             !startupChecked &&
                 total - zeroSamples < recordingRate &&
-                silentSamples >= 3L * recordingRate
-        val abruptLoss = strong && silentSamples >= 2L * recordingRate
+                (briefDrop || silentSamples >= 3L * recordingRate)
+        // A startup reopen can produce a brief burst then fall back to digital
+        // silence. Allow one more probe after a NEW zero run, never loop on
+        // continuous silence. One second of healthy input disarms this exception.
+        val burst = probeAfterOpen?.let { total - zeroSamples - it }
+        val secondStall = burst != null && burst > 0 && silentSamples >= 3L * recordingRate
+        if (burst != null && !secondStall) return false
+        // A noise gate can cut a healthy final syllable straight to exact zero.
+        // After a second of signal, allow ordinary pauses between speakers.
+        // Keep fast recovery for a driver that only emitted a startup burst.
+        val established = total - zeroSamples >= recordingRate
+        val lossThreshold = if (established) 6L else 2L
+        // Two hard gaps followed by a third sustained loss are different
+        // from a single gated pause. Keep permission and retry limits below.
+        val brokenStream = interruptions.flatline && silentSamples >= 600L * 16
+        val abruptLoss = brokenStream || (strong && silentSamples >= lossThreshold * recordingRate)
         // A driver may fade to low levels before flatlining. A prolonged
         // exact-zero run gets at most one check, even across recorder reopen.
-        val fadedLoss = total - zeroSamples >= recordingRate && silentSamples >= 8L * recordingRate
-        if (checkedRun || (!startupStall && !abruptLoss && !fadedLoss)) return false
+        val fadedLoss = established && silentSamples >= 8L * recordingRate
+        if (checkedRun || (!startupStall && !secondStall && !abruptLoss && !fadedLoss)) return false
+        // Some devices gate microphone frames during media output. Keep
+        // reading, then allow the audio driver to settle before reopening it.
+        // A stuck output must not suppress recovery from real signal loss.
+        if (now < afterPlayback && silentSamples < 12L * recordingRate) return false
+        if ((!secondStall && now < retryAt) || now < checkPermissionAt) return false
+        if (
+            try {
+                muted()
+            } catch (_: RuntimeException) {
+                true
+            }
+        ) {
+            // Do not consume the recovery attempt while Android is silencing us.
+            // Query at most once per second if this same zero run persists.
+            checkPermissionAt = now + 1000
+            return false
+        }
+        clock?.check(total)
+        // Closing a recorder discards unread frames. Process its queue first,
+        // including any speech onset. A queued onset resets the zero run.
+        if (buffered()) return false
         checkedRun = true
+        val first = !startupChecked
         startupChecked = true
         strong = false
-        if (now < retryAt || muted()) return false
+        probeAfterOpen = null
+        if (first && !established) probeAfterOpen = total - zeroSamples
         retryAt = now + 30000
         return true
+    }
+}
+
+// Absolute end of the nonzero signal, before trimming or ASR padding. Only
+// consider short turns that contain an uninterrupted digital pause.
+internal fun shortTailEdge(start: Long, pcm: ByteArray): Long? {
+    if (start < 0 || pcm.size % 2 != 0 || pcm.size !in 321 * 32..4000 * 32) return null
+    var end = pcm.size
+    while (end > 0 && pcm[end - 1].toInt() == 0 && pcm[end - 2].toInt() == 0) end -= 2
+    if (end == 0 || pcm.size - end < 320 * 32) return null
+    return start + end / 2
+}
+
+// Inspect original mono 16 kHz S16LE, never ASR padding. A hard cut during
+// a strong syllable can leave a grammatical-looking but incomplete question.
+internal fun abruptAudioTail(pcm: ByteArray): Boolean {
+    val ms = recordingRate / 1000
+    val count = pcm.size / 2
+    if (count < 700 * ms || pcm.size % 2 != 0) return false
+    val samples = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+    var end = count
+    while (end > 0 && samples[end - 1].toInt() == 0) end--
+    // Digital silence already started before the 400 ms endpoint window.
+    if (count - end < 440 * ms || end < 240 * ms) return false
+    fun power(start: Int, length: Int): Long {
+        var sum = 0L
+        for (i in start until start + length) {
+            val v = samples[i].toLong()
+            sum += v * v
+        }
+        return sum / length
+    }
+    // Require strong energy up to the edge, without a natural decay.
+    val edge = power(end - 5 * ms, 5 * ms)
+    val before = power(end - 25 * ms, 20 * ms)
+    if (edge < 700L * 700 || before < 700L * 700 || edge * 16 < before) return false
+    // Require a non-silent ambient floor in the pre-roll. Devices that
+    // normally gate pauses to zero should not lose every whole question.
+    return (0..3).all { power(it * 40 * ms, 40 * ms) in 30L * 30..1200L * 1200 }
+}
+
+// A successful open is not evidence that usable levels returned. Only notify
+// once per reopen and never retain samples or infer that anybody spoke.
+internal class ReopenSignal(private val confirmed: (Long, Long) -> Unit) {
+    private var reopenedAt: Long? = null
+    private var run = 0
+
+    fun opened(at: Long) {
+        reopenedAt = at
+        run = 0
+    }
+
+    fun read(total: Long, count: Int, faint: Boolean, at: Long) {
+        val start = reopenedAt ?: return
+        run = if (faint) 0 else run + count
+        if (run >= 120 * 16) {
+            reopenedAt = null
+            confirmed(total, (at - start).coerceAtLeast(0L))
+        }
     }
 }
 
@@ -88,13 +263,16 @@ class Capture(
     private val retain: ((ShortArray, Int) -> Unit)? = null,
 ) {
     internal val health = ListeningHealth()
+    internal var cleaner: SpeechCleaner? = null
+    internal var earlyTranscript: EarlyTranscript? = null
+    internal var isPlaying: () -> Boolean = { false }
     @Volatile private var stopped = false
     @Volatile private var mic: AudioRecord? = null
 
     fun stop() {
         if (stopped) return
         stopped = true
-        // Let the single in-flight 40 ms read reach the writer. A stuck driver
+        // Let the final nonblocking snapshot reach the writer. A stuck driver
         // still needs a bounded escape. Never stop a later recorder instance.
         val active = mic ?: return
         android.os
@@ -117,7 +295,7 @@ class Capture(
                 16000,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(size * 3, 16000 * 2 * 4),
+                maxOf(size * 3, MicPump.bufferSamples * 2),
             )
         mic = recorder
         check(recorder.state == AudioRecord.STATE_INITIALIZED) { "micDenied" }
@@ -142,6 +320,7 @@ class Capture(
         // Stamp at capture time so decoder backlog is included in reported latency.
         val frames = InputFrames(retain)
         val watchdog = InputWatchdog()
+        val signal = ReopenSignal(events::signalAfterReopen)
         val reader = FutureTask {
             try {
                 try {
@@ -151,46 +330,87 @@ class Capture(
                 }
                 val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 var r = openMic()
-                if (!stopped) events.ready()
-                var reopened = false
-                while (!stopped) {
-                    val data = ShortArray(640)
-                    val n = r.read(data, 0, data.size, AudioRecord.READ_BLOCKING)
-                    if (n <= 0 && stopped) break
-                    if (
-                        (n == AudioRecord.ERROR_DEAD_OBJECT || n == AudioRecord.ERROR) && !reopened
-                    ) {
-                        closeMic()
-                        reopened = true
-                        if (!stopped) {
-                            r = openMic()
-                            events.inputRecovered(
-                                if (n == AudioRecord.ERROR_DEAD_OBJECT) InputRecovery.DEAD_OBJECT
-                                else InputRecovery.READ_ERROR,
-                                watchdog.total,
-                            )
-                        }
-                        continue
-                    }
-                    check(n > 0) { "micDenied" }
-                    reopened = false
-                    val at = SystemClock.elapsedRealtime()
-                    frames.push(data, n, at)
-                    val restart =
-                        watchdog.shouldRestart(data, n, at) {
-                            manager.isMicrophoneMute ||
-                                (Build.VERSION.SDK_INT >= 29 &&
-                                    r.activeRecordingConfiguration?.isClientSilenced != false)
-                        }
-                    health.read(watchdog.total, watchdog.silentSamples, at)
-                    if (restart && !stopped) {
-                        closeMic()
-                        if (!stopped) {
-                            r = openMic()
-                            events.inputRecovered(InputRecovery.DIGITAL_SILENCE, watchdog.total)
-                        }
+                health.opened(SystemClock.elapsedRealtime())
+                val clock = StartupClock.from(r)
+                watchdog.clock = clock
+                health.clock = clock.evidence
+                fun restricted() =
+                    manager.isMicrophoneMute ||
+                        (Build.VERSION.SDK_INT >= 29 &&
+                            r.activeRecordingConfiguration?.isClientSilenced == true)
+                val inspect = {
+                    when {
+                        manager.isMicrophoneMute -> InputPolicy.MUTED
+                        Build.VERSION.SDK_INT < 29 -> InputPolicy.UNKNOWN
+                        else ->
+                            when (r.activeRecordingConfiguration?.isClientSilenced) {
+                                true -> InputPolicy.SILENCED
+                                false -> InputPolicy.ACTIVE
+                                null -> InputPolicy.NO_CONFIG
+                            }
                     }
                 }
+                if (stopped) return@FutureTask
+                val input = QueuedInput { data, offset ->
+                    r.read(data, offset, data.size - offset, AudioRecord.READ_NON_BLOCKING)
+                }
+                MicPump()
+                    .run(
+                        stopped = { stopped },
+                        read = input::read,
+                        restricted = ::restricted,
+                        emit = { data, n, at ->
+                            val restart =
+                                watchdog.shouldRestart(
+                                    data,
+                                    n,
+                                    at,
+                                    isPlaying(),
+                                    buffered = {
+                                        if (stopped) true
+                                        else
+                                            input.checkQueue(
+                                                watchdog.total - watchdog.silentSamples,
+                                                health::buffered,
+                                            )
+                                    },
+                                ) {
+                                    restricted() ||
+                                        (Build.VERSION.SDK_INT >= 29 &&
+                                            r.activeRecordingConfiguration == null)
+                                }
+                            signal.read(watchdog.total, n, watchdog.nearSilent, at)
+                            health.read(
+                                watchdog.total,
+                                watchdog.silentSamples,
+                                at,
+                                watchdog.nearSilent,
+                                inspect,
+                            )
+                            // STATE_RECORDING can precede usable reads. Post readiness before
+                            // publishing the first real block so even its onset is in order.
+                            if (watchdog.total == n.toLong() && !stopped) events.ready()
+                            frames.push(data, n, at)
+                            restart
+                        },
+                        cut = frames::cut,
+                        reopen = { reason ->
+                            clock.stop()
+                            closeMic()
+                            if (!stopped) {
+                                r = openMic()
+                                health.reopened()
+                                signal.opened(SystemClock.elapsedRealtime())
+                                events.inputReopened(
+                                    reason,
+                                    watchdog.total,
+                                    if (reason == InputRecovery.DIGITAL_SILENCE)
+                                        watchdog.silentSamples
+                                    else 0L,
+                                )
+                            }
+                        },
+                    )
             } finally {
                 closeMic()
                 events.inputSummary(watchdog.total, watchdog.zeroSamples)
@@ -235,36 +455,50 @@ class Capture(
                         )
                 ),
             )
+        val background = SteadyBackground()
         val audio = ByteArrayOutputStream()
         val rawPreroll = ArrayDeque<ByteArray>()
         var inSegment = false
+        // VAD sees gain-boosted samples. Converter noise can trigger it while
+        // the entire original stream is still effectively silent. Hold the
+        // candidate locally until raw input rises above the startup floor.
+        // Do not trim the onset, the recording, or any later quiet words.
+        var signalSeen = false
+        var announced = false
         var samplesRead = 0L
         var startSample = 0L
         var voicedEnd = 0L
         var age = 0
+        var zeroTail = 0
         var silence = 0
-        fun finish(continued: Boolean) {
+        fun finish(continued: Boolean, clipped: Boolean = false) {
             if (!inSegment) return
             inSegment = false
-            events.final(
-                voicedEnd,
-                continued,
-                audio.toByteArray(),
-                startSample until (samplesRead - (silence - 3200).coerceAtLeast(0)),
-            )
+            if (!announced) {
+                health.ignoredFaintTurn()
+                audio.reset()
+                return
+            }
+            val span = startSample until (samplesRead - (silence - 3200).coerceAtLeast(0))
+            if (clipped) events.fragment(voicedEnd, audio.toByteArray(), span)
+            else events.final(voicedEnd, continued, audio.toByteArray(), span)
             audio.reset()
         }
         try {
             var envelope = 0.004
             while (true) {
                 val frame = next() ?: break
-                if (frame.offset != samplesRead) {
-                    finish(true)
-                    events.decoderGap(samplesRead, frame.offset - samplesRead)
+                if (frame.size == 0 || frame.offset != samplesRead) {
+                    finish(true, clipped = true)
+                    if (frame.offset != samplesRead)
+                        events.decoderGap(samplesRead, frame.offset - samplesRead)
                     rawPreroll.clear()
+                    signalSeen = false
+                    background.reset()
                     vad.reset()
                     samplesRead = frame.offset
                     envelope = 0.004
+                    if (frame.size == 0) continue
                 }
                 val block = frame.data
                 val count = frame.size
@@ -279,8 +513,12 @@ class Capture(
                 vad.acceptWaveform(samples)
                 while (!vad.empty()) vad.pop()
                 val loud = vad.isSpeechDetected()
-                health.frame(samplesRead, count, loud)
-                // The gain above is only for detection. Upload the original PCM.
+                if (!signalSeen)
+                    signalSeen =
+                        (0 until count).any { block[it].toInt() !in -inputFloor..inputFloor }
+                health.frame(samplesRead, count, loud && signalSeen)
+                val steady = background.frame(block, count, inSegment, loud, rms)
+                // Keep unamplified audio for integrity checks, the speaker and the archive.
                 val raw = ByteArray(count * 2)
                 ByteBuffer.wrap(raw)
                     .order(ByteOrder.LITTLE_ENDIAN)
@@ -295,23 +533,61 @@ class Capture(
                     startSample = samplesRead - count - rawPreroll.sumOf { it.size / 2 }
                     inSegment = true
                     age = 0
+                    zeroTail = 0
                     silence = 0
-                    events.onset()
-                    while (rawPreroll.isNotEmpty()) audio.write(rawPreroll.removeFirst())
+                    announced = false
+                    cleaner?.begin()
+                    while (rawPreroll.isNotEmpty()) {
+                        val frameBytes = rawPreroll.removeFirst()
+                        audio.write(frameBytes)
+                        cleaner?.feed(frameBytes, false)
+                    }
                 }
                 audio.write(raw)
+                cleaner?.feed(raw, loud)
+                if (signalSeen && !announced) {
+                    events.onset()
+                    announced = true
+                }
                 if (loud) {
                     silence = 0
                     voicedEnd = frame.at
                 } else silence += count
                 age += count
+                // Never shorten the 400 ms speech boundary. A resumed word, even a
+                // quiet one below the VAD threshold, invalidates the tentative upload.
+                val previousZeros = zeroTail
+                zeroTail = if (rms == 0.0) zeroTail + count else 0
+                if (announced)
+                    earlyTranscript?.frame(
+                        silence,
+                        age,
+                        rms == 0.0 || steady,
+                        settled = background.cleanTone || zeroTail >= 1920,
+                        zeroTail = zeroTail,
+                        previousZeros = previousZeros,
+                        raw = if (count == 640) block else null,
+                    ) {
+                        val original = audio.toByteArray()
+                        cleaner?.snapshot(original) ?: original
+                    }
                 // Prefer a real endpoint at the 20s limit. If a pause is already in
                 // progress, give it the remaining endpoint window before forcing a cut.
-                if (silence >= 6400) finish(false)
+                // A false VAD onset at the converter floor can remain latched
+                // across a full pause. Do not carry that discarded input into
+                // the first real question. Never reset on an audible segment.
+                if (!announced && zeroTail >= 6400) {
+                    finish(false)
+                    vad.reset()
+                    background.reset()
+                    envelope = 0.004
+                } else if (silence >= 6400) finish(false)
                 else if (age >= 320000 && silence == 0) finish(true)
             }
             finish(false)
         } finally {
+            cleaner?.close()
+            earlyTranscript?.take(true)
             vad.release()
         }
     }

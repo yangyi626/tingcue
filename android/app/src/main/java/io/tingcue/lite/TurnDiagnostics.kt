@@ -5,7 +5,15 @@ import org.json.JSONObject
 enum class InputRecovery {
     DEAD_OBJECT,
     READ_ERROR,
+    NO_FRAMES,
     DIGITAL_SILENCE,
+}
+
+internal enum class ConnectionWarmup {
+    IDLE,
+    READY,
+    FAILED,
+    CANCELLED,
 }
 
 internal enum class CueOutput {
@@ -20,6 +28,22 @@ internal enum class CueOutput {
 /** Main-thread only. No text, audio, device identifiers, wall clock, or provider messages. */
 internal class TurnDiagnostics(private val cloud: Boolean, private val recorded: Boolean) {
     var deepSeekVoice = false
+    var connectionWarmup: ConnectionWarmup? = null
+    var warmupMs = 0L
+    var quoteStatus: ConnectionWarmup? = null
+    var quoteMs = 0L
+    var quoteFirstMs: Long? = null
+    var quoteStarted = 0
+
+    fun quoteProgress(started: Int, ready: Int, elapsed: Long) {
+        if (quoteStatus != ConnectionWarmup.IDLE) return
+        quoteStarted = started
+        quoteReady = ready
+        if (ready > 0 && quoteFirstMs == null) quoteFirstMs = elapsed
+    }
+
+    var quoteRequested = 0
+    var quoteReady = 0
     private val turns = linkedMapOf<Int, Trace>()
     var health: ListeningHealth? = null
 
@@ -28,6 +52,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
     private var removed = 0
     private var deadObjects = 0
     private var readErrors = 0
+    private var stalls = 0
     private var silence = 0
     private var stopReason = "ACTIVE"
     private var playing: Trace? = null
@@ -42,19 +67,77 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
 
     private val gaps = ArrayDeque<JSONObject>()
 
+    private data class InputBoundary(val sample: Long, val startupSilence: Boolean)
+
+    private val inputBoundaries = ArrayDeque<InputBoundary>()
+
+    private fun boundary(sample: Long, startupSilence: Boolean = false) {
+        if (inputBoundaries.size == 120) inputBoundaries.removeFirst()
+        inputBoundaries.addLast(InputBoundary(sample, startupSilence))
+    }
+
+    // The first VAD onset after reopening can trail the cut by more than the
+    // 320 ms pre-roll. Allow four additional 40 ms frames of onset uncertainty.
+    // An interval ending before the cut is never affected.
+    fun crossesInputGap(range: LongRange, raw: ByteArray? = null): Boolean {
+        if (range.isEmpty()) return false
+        val guardSamples = 160L * recordingRate / 1000
+        return inputBoundaries.any { cut ->
+            if (cut.sample > range.last || cut.sample <= range.first - guardSamples)
+                return@any false
+            // Never waive an actual cut. Only the extra uncertainty margin
+            // after a startup flatline can be resolved by a clean pre-roll.
+            // Require 240 ms of exact recorded zeros *inside* this segment
+            // and at least 320 ms from the cut to the first possible word.
+            val distance = range.first - cut.sample
+            val prefix = 240 * 16
+            if (
+                !cut.startupSilence ||
+                    distance <= 0 ||
+                    distance + prefix < 320 * 16 ||
+                    raw == null ||
+                    raw.size <= prefix * 2 ||
+                    raw.size % 2 != 0 ||
+                    range.last - range.first < prefix
+            )
+                return@any true
+            (0 until prefix * 2).any { raw[it] != 0.toByte() }
+        }
+    }
+
     fun decoderGap(start: Long, count: Long) {
+        boundary(start + count)
         if (gaps.size == 120) gaps.removeFirst()
         gaps.addLast(obj("offsetMs" to start / 16, "durationMs" to count / 16))
     }
 
     private val recoveries = ArrayDeque<JSONObject>()
 
-    fun restart(cause: InputRecovery, samplesRead: Long) {
+    fun signalAfterReopen(sample: Long, waitMs: Long) {
+        val point = recoveries.lastOrNull() ?: return
+        if (!point.isNull("signalWaitMs") || sample / 16 < point.getLong("offsetMs")) return
+        point.put("signalWaitMs", waitMs)
+        point.put("signalConfirmedMs", sample / 16)
+    }
+
+    fun restart(cause: InputRecovery, samplesRead: Long, silentSamples: Long = 0L) {
+        boundary(
+            samplesRead,
+            cause == InputRecovery.DIGITAL_SILENCE &&
+                silentSamples >= 1200L * 16 &&
+                samplesRead - silentSamples in 0L..640L * 16 &&
+                samplesRead <= 2080L * 16,
+        )
         if (recoveries.size == 120) recoveries.removeFirst()
-        recoveries.addLast(obj("reason" to cause.name, "offsetMs" to samplesRead / 16))
+        val point =
+            obj("reason" to cause.name, "offsetMs" to samplesRead / 16, "signalWaitMs" to null)
+        if (silentSamples > 0)
+            point.put("zeroStartMs", (samplesRead - silentSamples).coerceAtLeast(0L) / 16)
+        recoveries.addLast(point)
         when (cause) {
             InputRecovery.DEAD_OBJECT -> deadObjects++
             InputRecovery.READ_ERROR -> readErrors++
+            InputRecovery.NO_FRAMES -> stalls++
             InputRecovery.DIGITAL_SILENCE -> silence++
         }
     }
@@ -66,8 +149,9 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
         continued: Boolean,
         confirmMs: Long,
         start: Long = 0,
+        end: Long = android.os.SystemClock.elapsedRealtime() - confirmMs,
     ): Trace {
-        val trace = Trace(number, samples, chars, continued, confirmMs, start)
+        val trace = Trace(number, samples, chars, continued, confirmMs, start, TurnMetrics(end))
         turns[number] = trace
         if (turns.size > 120) {
             turns.remove(turns.keys.first())
@@ -78,9 +162,33 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
 
     operator fun get(number: Int) = turns[number]
 
+    private val repeatRequest =
+        Regex(
+            """再说|再讲|再播|再来|再重复|再读|重复一|一遍|没听清|没听见|\b(?:again|repeat|replay|once more|didn't (?:hear|catch))\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    // Main-thread decision. The original turn owns its player callback and all timing.
+    // A split prompt can produce the same approved sentence while it is still audible.
+    fun keepPlaying(number: Int, current: String, approved: String, question: String): Boolean {
+        if (current.isBlank() || current != approved || repeatRequest.containsMatchIn(question))
+            return false
+        val old = playing ?: return false
+        if (old !== turns[number - 1] || old.result() != "PLAYING") return false
+        return turns[number]?.coalesce() == true
+    }
+
     fun show(number: Int, timings: JSONObject) {
         playing?.interrupt("REPLACED")
         playing = turns[number]?.also { it.show(timings) }
+    }
+
+    fun cancelPendingSpeech(): Boolean {
+        val active = playing ?: return false
+        if (active.result() != "SYNTHESIZING") return false
+        active.interrupt("REPLACED")
+        playing = null
+        return true
     }
 
     fun end(reason: String) {
@@ -89,6 +197,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
                 "" -> "ENDED"
                 "focusLost" -> "FOCUS_LOST"
                 "micDenied" -> "MIC_ERROR"
+                "micStalled" -> "MIC_STALLED"
                 "recordingFailed" -> "CAPTURE_OVERLOAD"
                 else -> "CAPTURE_ERROR"
             }
@@ -96,9 +205,10 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
         playing = null
     }
 
-    fun report(recording: String = "off", recordingSamples: Long = 0) =
-        obj(
-            "schema" to 1,
+    fun report(recording: String = "off", recordingSamples: Long = 0): JSONObject {
+        val rows = turns.values.map { it.json() }
+        return obj(
+            "schema" to 2,
             "listening" to health?.metrics(),
             "inputMs" to samples?.div(16),
             "zeroFrameMs" to zeros?.div(16),
@@ -107,12 +217,21 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
                     samples == null -> "UNKNOWN_INPUT"
                     samples == 0L -> "NO_SAMPLES"
                     samples == zeros -> "ALL_ZERO"
+                    health?.faintOnly(samples) == true -> "FAINT_ONLY"
                     else -> "SIGNAL"
                 },
             "cloudCorrection" to cloud,
             "deepSeekVoice" to deepSeekVoice,
             "saveAudio" to recorded,
             "session" to stopReason,
+            "connectionWarmup" to connectionWarmup?.name,
+            "warmupMs" to warmupMs,
+            "quoteStatus" to quoteStatus?.name,
+            "quoteMs" to quoteMs,
+            "quoteFirstMs" to quoteFirstMs,
+            "quoteStarted" to if (quoteStatus != null) quoteStarted else null,
+            "quoteRequested" to quoteRequested,
+            "quoteReady" to quoteReady,
             "recording" to
                 when (recording) {
                     "ready" -> "SAVED"
@@ -125,10 +244,13 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
             "recoveries" to jsonList(recoveries.toList()),
             "deadObjectRestarts" to deadObjects,
             "readErrorRestarts" to readErrors,
+            "stallRestarts" to stalls,
             "silenceRestarts" to silence,
             "earlierTurnsOmitted" to removed,
-            "turns" to jsonList(turns.values.map { it.json() }),
+            "playerBaseline" to PlayerBaseline.summarize(rows),
+            "turns" to jsonList(rows),
         )
+    }
 
     class Trace(
         private val number: Int,
@@ -137,6 +259,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
         private val continued: Boolean,
         private val confirmMs: Long,
         private val start: Long,
+        val metrics: TurnMetrics,
     ) {
         private var action: TurnAction? = null
         private var screenMs: Long? = null
@@ -161,6 +284,12 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
 
         fun result() = if (state == "SCREENING" && transcribing) "TRANSCRIBING" else state
 
+        private var uncertainAmount = false
+
+        fun amountUncertain() {
+            uncertainAmount = true
+        }
+
         private var reviewed = false
         private var retried = false
 
@@ -177,7 +306,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
         }
 
         fun transcriptionFailed() {
-            state = "ASR_FAILED"
+            if (state == "SCREENING") state = "ASR_FAILED"
         }
 
         fun screenFailed(timeout: Boolean = false) {
@@ -208,6 +337,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
             if (state != "SCREENING") return
             state =
                 when {
+                    decision == TurnAction.BACKGROUND -> decision.name
                     length == 0 -> "NO_TEXT"
                     continued -> "CONTINUED"
                     decision == TurnAction.REPLY -> "GENERATING"
@@ -215,8 +345,26 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
                 }
         }
 
+        fun withholdTail() {
+            // Preserve any playback or failure already observed.
+            if (state == "NOTE" || state == "GENERATING" || state == "WAIT") {
+                action = TurnAction.PARTIAL
+                state = "PARTIAL"
+            }
+        }
+
         fun waitForMore() {
             if (state == "GENERATING") state = "WAIT"
+        }
+
+        fun coalesce(): Boolean {
+            if (state != "GENERATING") return false
+            state = "ALREADY_PLAYING"
+            return true
+        }
+
+        fun unsupported() {
+            if (state == "GENERATING") state = "UNSUPPORTED"
         }
 
         fun generationFailed(timeout: Boolean) {
@@ -225,8 +373,15 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
         }
 
         fun interrupt(reason: String) {
-            if (state in setOf("SCREENING", "GENERATING", "SYNTHESIZING", "PLAYING"))
-                state = if (reason == "REPLACED") "REPLACED" else "STOPPED"
+            if (state in setOf("SCREENING", "GENERATING", "SYNTHESIZING", "PLAYING")) {
+                metrics.mark(TurnStep.CANCELLED)
+                state =
+                    when (reason) {
+                        "REPLACED" -> "REPLACED"
+                        "EXPIRED" -> "EXPIRED"
+                        else -> "STOPPED"
+                    }
+            }
         }
 
         fun show(metrics: JSONObject) {
@@ -241,6 +396,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
         }
 
         fun finished(error: String?) {
+            if (error == "expired") return interrupt("EXPIRED")
             if (state != "PLAYING" && state != "SYNTHESIZING") return
             state =
                 when (error) {
@@ -269,19 +425,22 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
                     (metrics.opt(k) as? Number)?.let { times.put(k, it.toLong()) }
                 }
             }
-            return obj(
-                "turn" to number,
-                "offsetMs" to start / 16,
-                "spanMs" to samples / 16,
-                "draftChars" to chars,
-                "finalChars" to finalChars,
-                "asr" to asr,
-                "decision" to action?.name,
-                "reviewedNote" to reviewed,
-                "retriedWait" to retried,
-                "result" to state,
-                "output" to route?.name,
-                "timings" to times,
+            return metrics.appendTo(
+                obj(
+                    "turn" to number,
+                    "offsetMs" to start / 16,
+                    "spanMs" to samples / 16,
+                    "draftChars" to chars,
+                    "finalChars" to finalChars,
+                    "asr" to asr,
+                    "decision" to action?.name,
+                    "amountUncertain" to uncertainAmount,
+                    "reviewedNote" to reviewed,
+                    "retriedWait" to retried,
+                    "result" to result(),
+                    "output" to route?.name,
+                    "timings" to times,
+                )
             )
         }
     }

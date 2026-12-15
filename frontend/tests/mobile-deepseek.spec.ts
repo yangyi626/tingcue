@@ -38,6 +38,9 @@ test("DeepSeek speech is the only route and explains audio transfer", async ({
   });
   await page.goto("/");
   await expect(page.getByText(/即使不保存录音/)).toBeVisible();
+  await page.getByRole("button", { name: "AI 回复语言" }).click();
+  await expect(page.getByText(/现场语言仍会自动识别/)).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.getByText("设置", { exact: true }).click();
   await expect(page.getByText(/每段人声会在筛选前上传/)).toBeVisible();
   await page.locator(".licenseInfo > summary").click();
@@ -52,7 +55,7 @@ test("DeepSeek speech is the only route and explains audio transfer", async ({
   await expect(page.locator(".licenseInfo details pre")).toContainText(
     "Nous Research",
   );
-  await expect(page.getByLabel("现场发言语言")).toHaveValue("自动识别");
+  await expect(page.getByText("会话设置", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/仅本机转写|本机实时字幕|本机兜底/)).toHaveCount(
     0,
   );

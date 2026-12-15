@@ -19,3 +19,14 @@ fetch backend/.runtime/vad/LICENSE https://raw.githubusercontent.com/snakers4/si
 
 mkdir -p backend/.runtime/speaker
 fetch backend/.runtime/speaker/campplus.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25
+
+mkdir -p backend/.runtime/denoise
+fetch backend/.runtime/denoise/gtcrn_simple.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534
+fetch backend/.runtime/denoise/LICENSE https://raw.githubusercontent.com/Xiaobin-Rong/gtcrn/502ebfab64da7c4a9af78dcb9c6ceef1ebb01c73/LICENSE c467165e5860b4a7494ef4a6e2788e4115d95b5b8989bb5f86287089adddf794
+
+# Local overlap detection. Keep the ONNX Runtime already bundled with Sherpa.
+overlap=backend/.runtime/overlap
+mkdir -p "$overlap/jni/arm64-v8a"
+fetch "$overlap/segment.onnx" https://huggingface.co/onnx-community/pyannote-segmentation-3.0/resolve/733a93b6473d019a773298e08cefa686894b1854/onnx/model.onnx 057ee564753071c0b09b5b611648b50ac188d50846bff5f01e9f7bbf1591ea25
+fetch "$overlap/onnxruntime_c_api.h" https://raw.githubusercontent.com/microsoft/onnxruntime/v1.20.1/include/onnxruntime/core/session/onnxruntime_c_api.h 573a117ae6b83ead7f53da6cedaa0d7b7d9cdb45c0ba4726bac9081e67696a82
+sh android/scripts/build-overlap.sh

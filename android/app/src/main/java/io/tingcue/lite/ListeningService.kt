@@ -54,7 +54,11 @@ class ListeningService : Service() {
         if (Build.VERSION.SDK_INT >= 30)
             startForeground(7, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         else startForeground(7, notification)
-        tc.meeting.start(intent?.getBooleanExtra("keepAudio", false) == true) {
+        tc.meeting.start(
+            intent?.getBooleanExtra("keepAudio", false) == true,
+            intent?.getStringArrayExtra("quoteTickets")?.toList().orEmpty(),
+            denoise = intent?.getBooleanExtra("denoise", false) == true,
+        ) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

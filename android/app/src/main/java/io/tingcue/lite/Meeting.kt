@@ -18,17 +18,47 @@ internal fun sameWording(first: String, second: String): Boolean {
     return key(first) == key(second)
 }
 
+// Live replies cannot wait for an unfinished read or an after-meeting agent.
+internal fun readyProfile(
+    profile: java.util.concurrent.Future<List<String>>?,
+    metrics: TurnMetrics?,
+): List<String> {
+    val available =
+        if (profile?.isDone == true)
+            runCatching { profile.get(0, TimeUnit.MILLISECONDS) }.getOrNull()
+        else null
+    metrics?.profile(available?.size)
+    return available.orEmpty()
+}
+
 class Meeting(private val app: TingCue) {
+    private companion object {
+        const val staleAfterMs = 6000L
+        val endPunctuation = Regex("[。！？!?]")
+    }
+
+    private val overlapDetector = OverlapDetector(app.assets)
     private val voiceEncoder = VoiceEncoder(app.assets)
     private val voiceFeatures =
         ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(3))
     private val captureThread = Executors.newSingleThreadExecutor()
     private val persistence = Executors.newSingleThreadExecutor()
     private val liveRequests = Executors.newFixedThreadPool(2)
+    private val screening =
+        ThreadPoolExecutor(2, 2, 0L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(4))
     private val corrections =
         ThreadPoolExecutor(2, 2, 0L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(2))
     private lateinit var transcript: CloudTranscript
     private val retrieval = Executors.newSingleThreadExecutor()
+    // A slow optional synthesis must not occupy a live ASR, decision or playback worker.
+    private val secondQuote =
+        ThreadPoolExecutor(
+            0,
+            1,
+            20L,
+            TimeUnit.SECONDS,
+            java.util.concurrent.SynchronousQueue<Runnable>(),
+        )
     private val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val attributes =
         AudioAttributes.Builder()
@@ -36,17 +66,29 @@ class Meeting(private val app: TingCue) {
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
     private val speech = DeepSeekSpeech(attributes, app.agent)
+    private val replyAudio = ReplyAudio(app.assets)
+    private var sessionVoice: SessionVoice? = null
+
+    private fun resetVoice() {
+        sessionVoice?.close()
+        sessionVoice = if (phase == "active" || phase == "connecting") SessionVoice() else null
+    }
+
+    private var preflight: Generation? = null
     private var previewId = 0
     private var previewFocus: AudioFocusRequest? = null
 
     private class CueRequest(val question: String) {
         val token = Generation()
+        var unsupported = false
+        var sessionOnly = false
         var waiting = false
         var retry = false
         var endedAt = 0L
         var confirmedAt = 0L
         var approvedAt = 0L
         var sentence = ""
+        var prepared = emptyList<PreparedVoice.Line>()
         var refs = emptyList<Source>()
         var foundAt = 0L
         var readyAt = 0L
@@ -58,9 +100,58 @@ class Meeting(private val app: TingCue) {
     private var closing: (() -> Unit)? = null
     private var id = ""
     private var playbackId = 0L
+    private var playbackWindow = PlaybackWindow()
     private var turn = 0
     private var history = mutableListOf<JSONObject>()
     private var sessionRefs = listOf<Source>()
+    private var profile: java.util.concurrent.Future<List<String>>? = null
+
+    internal fun reloadPreferences() {
+        resetVoice()
+        if (phase == "idle") return
+        val scene = app.scene
+        val lang = app.lang
+        profile = retrieval.submit<List<String>> { app.library.preferencesFor(scene, lang) }
+        if (phase == "active") {
+            // A forgotten preference must not survive via the previous suggestion
+            // or an in-flight fallback. Leave the accepted transcript intact.
+            invalidateRequests()
+            cue = ""
+            latestRefs = emptyList()
+            if (diagnostics?.cancelPendingSpeech() == true) {
+                speech.stop()
+                playbackId++
+            }
+        }
+    }
+
+    private var sourceEpoch = 0
+
+    internal fun invalidateSource(id: String) {
+        resetVoice()
+        app.preparedVoice.clear()
+        diagnostics?.let { if (it.quoteStatus != null) it.quoteStatus = ConnectionWarmup.CANCELLED }
+        sourceEpoch++
+        sessionRefs = sessionRefs.filterNot { it.id == id }
+        if (latestRefs.any { it.id == id }) {
+            latestRefs = emptyList()
+            cue = ""
+            if (phase == "active") {
+                speech.stop()
+                playbackId++
+            }
+        }
+        invalidateRequests()
+    }
+
+    private fun invalidateRequests() {
+        // No in-flight generation may publish a stale quote after an edit.
+        requests.keys.toList().forEach { turnId ->
+            diagnostics?.get(turnId)?.interrupt("REPLACED")
+            cancelRequest(turnId)
+        }
+    }
+
     var timings = JSONObject()
         private set
 
@@ -79,6 +170,7 @@ class Meeting(private val app: TingCue) {
     }
 
     private var focus: AudioFocusRequest? = null
+    @Volatile
     var phase = "idle"
         private set
 
@@ -146,7 +238,75 @@ class Meeting(private val app: TingCue) {
     var recordingSamples = 0L
         private set
 
-    fun start(keepAudio: Boolean = false, onClosed: () -> Unit) {
+    internal val quoteRequested
+        get() = diagnostics?.quoteRequested ?: 0
+
+    internal val quoteReady
+        get() = diagnostics?.quoteReady ?: 0
+
+    internal val quoteStatus
+        get() = diagnostics?.quoteStatus?.name
+
+    private fun warmQuote(
+        log: TurnDiagnostics,
+        pin: String,
+        language: String,
+        consent: List<String>,
+    ) {
+        if (pin.isBlank() || consent.isEmpty()) return
+        val ticket = app.preparedVoice.reserveQuote() ?: return
+        log.quoteStatus = ConnectionWarmup.IDLE
+        log.quoteRequested = consent.size
+        app.io.execute {
+            val start = SystemClock.elapsedRealtime()
+            val count =
+                runCatching {
+                        val quote = app.library.pinnedQuotes(pin, language)
+                        app.preparedVoice.warmQuotes(
+                            ticket,
+                            consent,
+                            quote,
+                            parallel = secondQuote,
+                            progress = { started, ready ->
+                                val since = SystemClock.elapsedRealtime() - start
+                                app.main.post {
+                                    if (
+                                        log === diagnostics &&
+                                            phase == "active" &&
+                                            log.quoteStatus == ConnectionWarmup.IDLE
+                                    ) {
+                                        log.quoteProgress(started, ready, since)
+                                        app.update()
+                                    }
+                                }
+                            },
+                            render = app.agent::renderVoice,
+                        )
+                    }
+                    .getOrDefault(0)
+            val elapsed = SystemClock.elapsedRealtime() - start
+            app.main.post {
+                if (
+                    log === diagnostics &&
+                        phase == "active" &&
+                        log.quoteStatus == ConnectionWarmup.IDLE
+                ) {
+                    log.quoteReady = count
+                    log.quoteStatus =
+                        if (count > 0) ConnectionWarmup.READY else ConnectionWarmup.FAILED
+                    log.quoteMs = elapsed
+                    app.update()
+                }
+            }
+        }
+    }
+
+    fun start(
+        keepAudio: Boolean = false,
+        quoteTickets: List<String> = emptyList(),
+        denoise: Boolean = false,
+        onClosed: () -> Unit,
+    ) {
         if (phase != "idle") return
         if (!app.keys.configured()) {
             app.message("noKey")
@@ -154,7 +314,9 @@ class Meeting(private val app: TingCue) {
             return
         }
         stopPreview()
+        app.preparedVoice.startSession()
         phase = "connecting"
+        reloadPreferences()
         closing = onClosed
         id = UUID.randomUUID().toString()
         val session = id
@@ -162,8 +324,16 @@ class Meeting(private val app: TingCue) {
         val lang = app.lang
         recording = if (keepAudio) "writing" else "off"
         recordingSamples = 0
-        val initialized = persistence.submit { app.library.start(topic, lang, session) }
+        val pinAtStart = app.pinned
+        val sceneAtStart = app.scene
+        val consent = app.styleConsent.takeIf { app.styleOptIn }
+        val initialized =
+            persistence.submit {
+                app.library.start(topic, lang, session, pinAtStart, sceneAtStart, consent)
+            }
         val voices = VoiceContext()
+        var newestRelevant = 0
+        var lastSegment: AdjacentSpeech? = null
         val log = TurnDiagnostics(true, keepAudio)
         log.deepSeekVoice = true
         diagnostics = log
@@ -178,14 +348,18 @@ class Meeting(private val app: TingCue) {
                 Executor { action -> app.main.post(action) },
                 app.agent::transcribe,
                 app::retryArchive,
+                screening,
             )
         turn = 0
+        playbackWindow = PlaybackWindow()
         sessionRefs = emptyList()
-        val pinAtStart = app.pinned
+        val sourceAtStart = sourceEpoch
         if (topic.isNotBlank() || pinAtStart.isNotBlank()) {
             retrieval.execute {
                 val remembered = app.library.search(topic, topic, pinAtStart)
-                app.main.post { if (session == id) sessionRefs = remembered }
+                app.main.post {
+                    if (session == id && sourceEpoch == sourceAtStart) sessionRefs = remembered
+                }
             }
         }
         history.clear()
@@ -205,11 +379,18 @@ class Meeting(private val app: TingCue) {
             stop("focusLost")
             return
         }
-        runCatching { voiceFeatures.execute { runCatching { voiceEncoder.warm() } } }
+        runCatching {
+            voiceFeatures.execute {
+                overlapDetector.warm()
+                runCatching { voiceEncoder.warm() }
+            }
+        }
         fun ui(action: () -> Unit) =
             app.main.post { if (id == session && phase != "idle") action() }
         var writer: RecordingWriter? = null
         var interrupted = false
+        val cleaner = if (denoise) SpeechCleaner(app.assets) else null
+        val early = EarlyTranscript(corrections, app.agent::transcribe)
         val worker =
             Capture(
                 app,
@@ -219,18 +400,31 @@ class Meeting(private val app: TingCue) {
                         ui { log.inputSummary(total, zeroSamples) }
                     }
 
-                    override fun inputRecovered(reason: InputRecovery, samplesRead: Long) {
+                    override fun inputReopened(
+                        reason: InputRecovery,
+                        samplesRead: Long,
+                        silentSamples: Long,
+                    ) {
                         interrupted = true
                         if (keepAudio && writer != null)
                             persistence.execute {
                                 runCatching {
-                                    app.library.recordingGap(session, samplesRead, reason)
+                                    app.library.recordingGap(
+                                        session,
+                                        (samplesRead - silentSamples).coerceAtLeast(0L),
+                                        reason,
+                                    )
                                 }
                             }
                         ui {
-                            log.restart(reason, samplesRead)
+                            log.restart(reason, samplesRead, silentSamples)
+                            transcript.inputReopened(reason, samplesRead, silentSamples)
                             app.message("micRecovered")
                         }
+                    }
+
+                    override fun signalAfterReopen(sample: Long, waitMs: Long) {
+                        ui { log.signalAfterReopen(sample, waitMs) }
                     }
 
                     override fun decoderGap(start: Long, count: Long) {
@@ -244,24 +438,76 @@ class Meeting(private val app: TingCue) {
                         ui {
                             if (phase == "connecting") {
                                 phase = "active"
+                                if (
+                                    sourceAtStart == sourceEpoch &&
+                                        pinAtStart == app.pinned &&
+                                        lang == app.lang
+                                )
+                                    warmQuote(log, pinAtStart, lang, quoteTickets)
+                                val token = Generation()
+                                preflight = token
+                                app.io.execute {
+                                    val start = SystemClock.elapsedRealtime()
+                                    val status = app.agent.warmConnection(token)
+                                    val elapsed = SystemClock.elapsedRealtime() - start
+                                    app.main.post {
+                                        if (preflight === token) {
+                                            preflight = null
+                                            log.connectionWarmup = status
+                                            log.warmupMs = elapsed
+                                        }
+                                    }
+                                }
                                 app.update()
                             }
                         }
                     }
 
                     override fun onset() {
-                        ui { onSpeechOnset() }
+                        ui {
+                            transcript.nextSpeech()
+                            onSpeechOnset()
+                        }
                     }
+
+                    override fun fragment(end: Long, pcm: ByteArray, range: LongRange) =
+                        handleSegment(end, true, pcm, range, true)
 
                     override fun final(
                         end: Long,
                         continued: Boolean,
                         pcm: ByteArray,
                         range: LongRange,
+                    ) = handleSegment(end, continued, pcm, range, false)
+
+                    private fun handleSegment(
+                        end: Long,
+                        continued: Boolean,
+                        pcm: ByteArray,
+                        range: LongRange,
+                        cut: Boolean,
                     ) {
+                        val ticket = early.take(continued)
+                        val cleaned = cleaner?.finish(pcm)
+                        val edge = if (continued) null else shortTailEdge(range.first, pcm)
+                        val abrupt = !continued && abruptAudioTail(pcm)
+                        val interruptedSpeech = DigitalBreaks.damaged(pcm)
                         ui {
                             val finishedTurn = turn
-                            val canPrompt = !continued && phase == "active"
+                            val playbackText = playbackWindow.overlapping(end - pcm.size / 32, end)
+                            // A reopened input can begin mid-word. A screened fragment
+                            // remains visible but cannot authorize a reply, update the
+                            // speaker bank, seed a future prompt or become an archived fact.
+                            val clipped =
+                                cut ||
+                                    abrupt ||
+                                    interruptedSpeech ||
+                                    log.crossesInputGap(range, pcm)
+                            val previousSegment = lastSegment.takeUnless { clipped }
+                            val segment = AdjacentSpeech(end)
+                            lastSegment = segment.takeUnless { clipped }
+                            val beginMs = end - (range.last - range.first + 1) / 16
+                            val canPrompt = !clipped && !continued && phase == "active"
                             val confirmedAt = SystemClock.elapsedRealtime()
                             val trace =
                                 log.capture(
@@ -271,7 +517,11 @@ class Meeting(private val app: TingCue) {
                                     continued,
                                     confirmedAt - end,
                                     range.first,
+                                    end,
                                 )
+                            if (interruptedSpeech)
+                                trace.metrics.mark(TurnStep.DIGITAL_BREAKS, confirmedAt)
+                            if (abrupt) trace.metrics.mark(TurnStep.ABRUPT_TAIL, confirmedAt)
                             trace.transcribing()
                             val recent =
                                 history
@@ -279,35 +529,133 @@ class Meeting(private val app: TingCue) {
                                     .joinToString("\n") { it.optString("text") }
                                     .takeLast(1800)
                             // Compute speaker features while DeepSeek transcribes the clip.
+                            // Keep both jobs off capture, ASR and the main thread. A late
+                            // result must never delay a turn or train the speaker bank.
+                            val checkOverlap = !clipped && pcm.size >= 2 * recordingRate
+                            val overlap =
+                                if (!checkOverlap) null
+                                else
+                                    runCatching {
+                                            voiceFeatures.submit<OverlapEvidence?> {
+                                                runCatching { overlapDetector.inspect(pcm) }
+                                                    .getOrNull()
+                                            }
+                                        }
+                                        .getOrNull()
                             val embedding =
-                                try {
-                                    voiceFeatures.submit<FloatArray?> { voiceEncoder.encode(pcm) }
-                                } catch (_: java.util.concurrent.RejectedExecutionException) {
-                                    null
-                                }
-                            fun screen(
-                                candidate: String,
-                                token: Generation,
-                            ): Pair<FloatArray?, TurnAction> {
+                                if (clipped) null
+                                else
+                                    try {
+                                        voiceFeatures.submit<FloatArray?> {
+                                            if (
+                                                checkOverlap &&
+                                                    overlap
+                                                        ?.get(0, TimeUnit.MILLISECONDS)
+                                                        ?.detected != false
+                                            )
+                                                null
+                                            else voiceEncoder.encode(pcm)
+                                        }
+                                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                                        null
+                                    }
+                            // Snapshot on the main thread. A later correction or profile change
+                            // invalidates the combined answer, never the accepted transcript.
+                            val contextAtEnd = CueContext()
+                            var joint: CueRequest? = null
+                            fun combine(text: String) =
+                                canPrompt &&
+                                    BudgetCheck.unknown !in text &&
+                                    !ReplyReview.hasVeto(text)
+
+                            var mixed = false
+                            var sessionOnly = false
+                            fun screen(candidate: String): Pair<FloatArray?, TurnAction> {
                                 // No voice can match an empty bank. Let the first
                                 // embedding run concurrently with the network request.
-                                val compare = voices.hasReference()
+                                val compare = !mixed && voices.hasReference()
                                 val vector =
                                     if (compare)
-                                        runCatching { embedding?.get(400, TimeUnit.MILLISECONDS) }
+                                        runCatching { embedding?.get(0, TimeUnit.MILLISECONDS) }
                                             .getOrNull()
                                     else null
                                 val context =
                                     obj(
                                         "utterance" to candidate,
+                                        "scene" to app.scene,
                                         "topic" to topic,
                                         "previous" to recent,
                                         "voiceHint" to voices.hint(vector),
                                     )
-                                val action =
-                                    TurnAction.valueOf(
-                                        app.agent.generate("relevance", context, lang, token).trim()
+                                val leadIn = previousSegment?.before(beginMs).orEmpty()
+                                TurnRouting.attach(context, leadIn)
+                                val live =
+                                    if (combine(candidate)) {
+                                        trace.metrics.queueCue()
+                                        val data = contextAtEnd.lookup(candidate, trace.metrics)
+                                        data.input.put("voiceHint", voices.hint(vector))
+                                        TurnRouting.attach(data.input, leadIn)
+                                        val offered =
+                                            app.preparedVoice.candidates(
+                                                data.input,
+                                                data.refs,
+                                                trace.metrics,
+                                            )
+                                        if (!mixed && offered.isEmpty())
+                                            replyAudio.suggest(data.input, lang, trace.metrics)
+                                        val result =
+                                            LiveDecision.attempt(trace.metrics) {
+                                                app.agent.decide(
+                                                    data.input,
+                                                    lang,
+                                                    trace.metrics,
+                                                    offered,
+                                                )
+                                            }
+                                        if (result?.action == TurnAction.REPLY) {
+                                            val checked =
+                                                CueEvidence.review(
+                                                    result.sentence,
+                                                    data.input,
+                                                    lang,
+                                                    trace.metrics,
+                                                    checkOnly = mixed,
+                                                )
+                                            if (checked != null) {
+                                                joint =
+                                                    CueRequest(candidate).apply {
+                                                        sentence = checked
+                                                        prepared = offered
+                                                        foundAt = data.foundAt
+                                                        refs = data.refs
+                                                        readyAt = SystemClock.elapsedRealtime()
+                                                        trace.metrics.mark(
+                                                            TurnStep.SENTENCE,
+                                                            readyAt,
+                                                        )
+                                                    }
+                                            } else trace.metrics.mark(TurnStep.UNSUPPORTED)
+                                        }
+                                        result
+                                    } else null
+                                // Earlier screening may have completed during this call.
+                                if (leadIn.isEmpty())
+                                    TurnRouting.attach(
+                                        context,
+                                        previousSegment?.before(beginMs).orEmpty(),
                                     )
+                                val action =
+                                    TurnRouting.decide(
+                                        app.agent,
+                                        context,
+                                        lang,
+                                        trace.metrics,
+                                        live,
+                                        canPrompt,
+                                        clipped || ReplyReview.lostTail(candidate, pcm),
+                                    ) {
+                                        ui { trace.review() }
+                                    }
                                 val observed =
                                     vector
                                         ?: runCatching { embedding?.get(0, TimeUnit.MILLISECONDS) }
@@ -318,35 +666,26 @@ class Meeting(private val app: TingCue) {
                                 "",
                                 pcm,
                                 if (keepAudio) range else null,
-                                { candidate ->
+                                classify@{ candidate ->
+                                    if (PlaybackWindow.isEcho(candidate, playbackText))
+                                        return@classify TurnAction.DROP
                                     ui {
                                         trace.transcribed()
-                                        if (canPrompt && phase == "active")
+                                        if (
+                                            canPrompt &&
+                                                phase == "active" &&
+                                                finishedTurn >= newestRelevant &&
+                                                SystemClock.elapsedRealtime() - end <
+                                                    staleAfterMs &&
+                                                !combine(candidate) &&
+                                                !ReplyReview.hasVeto(candidate)
+                                        )
                                             requestFor(finishedTurn, candidate).endedAt = end
                                         app.update()
                                     }
-                                    val (vector, action) = screen(candidate, Generation())
-                                    val decision =
-                                        if (!canPrompt) action
-                                        else
-                                            ReplyReview.decide(candidate, action) {
-                                                ui { trace.review() }
-                                                TurnAction.valueOf(
-                                                    app.agent
-                                                        .generate(
-                                                            "review",
-                                                            obj(
-                                                                "utterance" to candidate,
-                                                                "previous" to recent,
-                                                                "topic" to topic,
-                                                                "voiceHint" to voices.hint(vector),
-                                                            ),
-                                                            lang,
-                                                        )
-                                                        .trim()
-                                                )
-                                            }
-                                    voices.observe(vector, decision)
+                                    val (vector, decision) = screen(candidate)
+                                    segment.resolve(candidate, decision)
+                                    if (!mixed) voices.observe(vector, decision)
                                     decision
                                 },
                                 { error ->
@@ -356,8 +695,55 @@ class Meeting(private val app: TingCue) {
                                         app.message(error ?: "filterUnavailable")
                                     }
                                 },
+                                liveTurn = finishedTurn,
+                                tailEdge = edge,
+                                recent = recent,
+                                onTailLoss = {
+                                    if (id == session) {
+                                        segment.resolve("", TurnAction.PARTIAL)
+                                        if (lastSegment === segment) lastSegment = null
+                                        history.removeAll { it.optInt("turn") == finishedTurn }
+                                        lines
+                                            .firstOrNull {
+                                                it.optInt("turn") == finishedTurn &&
+                                                    it.optString("role") == "room"
+                                            }
+                                            ?.put("asr", "partial")
+                                        cancelRequest(finishedTurn)
+                                        trace.withholdTail()
+                                        app.update()
+                                    }
+                                },
+                                cleaned = cleaned,
+                                isolate = { text ->
+                                    val evidence =
+                                        if (overlap?.isDone == true)
+                                            runCatching { overlap.get(0, TimeUnit.MILLISECONDS) }
+                                                .getOrNull()
+                                        else null
+                                    if (checkOverlap) trace.metrics.overlap(evidence)
+                                    val simultaneous = evidence?.detected == true
+                                    MixedSpeech.screen(
+                                            text,
+                                            topic,
+                                            recent,
+                                            app.scene,
+                                            lang,
+                                            app.agent,
+                                            trace.metrics,
+                                            simultaneous,
+                                        )
+                                        .copy(sessionOnly = evidence?.sessionOnly == true)
+                                        .also {
+                                            mixed = it.mixed || simultaneous
+                                            sessionOnly = it.sessionOnly
+                                        }
+                                },
+                                early = ticket,
+                                metrics = trace.metrics,
                             ) { accepted, cloudFinal, action ->
                                 if (session != id) return@appendRoom
+                                if (accepted.contains(BudgetCheck.unknown)) trace.amountUncertain()
                                 trace.screened(
                                     action,
                                     accepted.length,
@@ -365,30 +751,70 @@ class Meeting(private val app: TingCue) {
                                     true,
                                     SystemClock.elapsedRealtime() - end,
                                 )
-                                if (action == TurnAction.REPLY || action == TurnAction.NOTE) {
-                                    val line =
-                                        obj("text" to accepted, "role" to "room", "asr" to "cloud")
-                                    showLine(line)
-                                    // Decisions arrive in transcript order. A newer relevant
-                                    // statement supersedes older prepared replies; noise
-                                    // cannot.
-                                    requests.keys
-                                        .filter { it < finishedTurn }
-                                        .forEach { old ->
-                                            log[old]?.interrupt("REPLACED")
-                                            cancelRequest(old)
+                                if (
+                                    action == TurnAction.REPLY ||
+                                        action == TurnAction.NOTE ||
+                                        action == TurnAction.PARTIAL
+                                ) {
+                                    if (finishedTurn > newestRelevant) {
+                                        newestRelevant = finishedTurn
+                                        requests.keys
+                                            .filter { it < finishedTurn }
+                                            .forEach { old ->
+                                                log[old]?.interrupt("REPLACED")
+                                                cancelRequest(old)
+                                            }
+                                        if (log.cancelPendingSpeech()) {
+                                            playbackId++
+                                            speech.stop()
                                         }
+                                    }
+                                    val line =
+                                        obj(
+                                            "text" to accepted,
+                                            "role" to "room",
+                                            "asr" to
+                                                when {
+                                                    action == TurnAction.PARTIAL -> "partial"
+                                                    sessionOnly -> "overlap"
+                                                    else -> "cloud"
+                                                },
+                                            "turn" to finishedTurn,
+                                        )
+                                    insertByTurn(lines, line, 120)
                                     if (
                                         action == TurnAction.REPLY && canPrompt && phase == "active"
                                     ) {
-                                        val request = requestFor(finishedTurn, accepted)
-                                        request.endedAt = end
-                                        request.confirmedAt = confirmedAt
-                                        request.approvedAt = SystemClock.elapsedRealtime()
-                                        deliver(finishedTurn, request)
+                                        if (finishedTurn < newestRelevant) {
+                                            trace.interrupt("REPLACED")
+                                            cancelRequest(finishedTurn)
+                                        } else if (
+                                            SystemClock.elapsedRealtime() - end >= staleAfterMs
+                                        ) {
+                                            trace.interrupt("EXPIRED")
+                                            cancelRequest(finishedTurn)
+                                        } else {
+                                            val request =
+                                                joint
+                                                    ?.takeIf {
+                                                        contextAtEnd.current() &&
+                                                            it.question == accepted
+                                                    }
+                                                    ?.also { requests[finishedTurn] = it }
+                                                    ?: requestFor(finishedTurn, accepted)
+                                            request.endedAt = end
+                                            request.sessionOnly = sessionOnly
+                                            request.confirmedAt = confirmedAt
+                                            request.approvedAt = SystemClock.elapsedRealtime()
+                                            trace.metrics.mark(
+                                                TurnStep.APPROVED,
+                                                request.approvedAt,
+                                            )
+                                            deliver(finishedTurn, request)
+                                        }
                                     } else cancelRequest(finishedTurn)
-                                    history.add(line)
-                                    if (history.size > 10) history.removeAt(0)
+                                    if (action != TurnAction.PARTIAL)
+                                        insertByTurn(history, line, 10)
                                 } else {
                                     cancelRequest(finishedTurn)
                                 }
@@ -405,6 +831,9 @@ class Meeting(private val app: TingCue) {
                         }
                     else null,
             )
+        worker.cleaner = cleaner
+        worker.earlyTranscript = early
+        worker.isPlaying = speech::isPlaying
         log.health = worker.health
         capture = worker
         captureThread.execute {
@@ -421,7 +850,11 @@ class Meeting(private val app: TingCue) {
                                 { status, saved ->
                                     val stored =
                                         try {
-                                            app.library.recordingStatus(session, status)
+                                            app.library.finishRecording(
+                                                session,
+                                                status,
+                                                worker.health.bookmarks(saved),
+                                            )
                                             status
                                         } catch (_: Exception) {
                                             "interrupted"
@@ -467,9 +900,11 @@ class Meeting(private val app: TingCue) {
         app.update()
     }
 
-    private fun showLine(line: JSONObject) {
-        lines.add(line)
-        if (lines.size > 120) lines.removeAt(0)
+    private fun insertByTurn(target: MutableList<JSONObject>, line: JSONObject, limit: Int) {
+        val turnId = line.getInt("turn")
+        val pos = target.indexOfLast { it.getInt("turn") <= turnId } + 1
+        target.add(pos, line)
+        if (target.size > limit) target.removeAt(0)
     }
 
     private fun cancelRequest(turnId: Int) {
@@ -499,62 +934,114 @@ class Meeting(private val app: TingCue) {
         return initial
     }
 
+    private data class Evidence(val refs: List<Source>, val foundAt: Long, val input: JSONObject)
+
+    private inner class CueContext {
+        private val previous =
+            history.takeLast(8).joinToString("\n") { it.optString("text") }.takeLast(4500)
+        private val priorTurn = history.lastOrNull()
+        private val previousTurn = priorTurn?.optString("text").orEmpty()
+        private val topic = app.topic
+        private val pin = app.pinned
+        private val initial = sessionRefs
+        private val confirmedProfile = profile
+        private val scene = app.scene
+        private val priorCue = cue
+        private val revision = sourceEpoch
+
+        fun current() =
+            revision == sourceEpoch &&
+                confirmedProfile === profile &&
+                history.lastOrNull() === priorTurn
+
+        fun lookup(text: String, metrics: TurnMetrics?): Evidence {
+            metrics?.mark(TurnStep.SEARCH_START)
+            val currentDay = ChangedWeekday.current(text)
+            // No conflicting pinned quote or old audio option for an explicit new date.
+            val refs =
+                if (currentDay == null) recall(text, previousTurn, topic, pin, initial)
+                else emptyList()
+            val foundAt = SystemClock.elapsedRealtime()
+            metrics?.mark(TurnStep.RETRIEVED, foundAt)
+            val input =
+                obj(
+                    "question" to text,
+                    "scene" to scene,
+                    "topic" to topic,
+                    "previous" to previous,
+                    "priorCue" to if (currentDay == null) priorCue else "",
+                    "preferences" to jsonList(readyProfile(confirmedProfile, metrics)),
+                    "references" to jsonList(refs.map { it.json() }),
+                )
+            if (CueEvidence.isolateProject(input)) {
+                metrics?.mark(TurnStep.SCOPE_CONFLICT)
+                return Evidence(emptyList(), foundAt, input)
+            }
+            // Before offering pinned audio, narrow a fully explicit amendment
+            // to its primary source. Do not let an old pin override it.
+            val current = CalendarChange.sources(input, refs)
+            if (current.size < refs.size) metrics?.mark(TurnStep.CALENDAR_SOURCE)
+            return Evidence(current, foundAt, input)
+        }
+    }
+
     private fun begin(turnId: Int, text: String, retry: Boolean = false): CueRequest {
         val prior = requests.remove(turnId)
         prior?.token?.cancel()
         val request = CueRequest(text).also { it.retry = retry }
         requests[turnId] = request
         val token = request.token
-        val priorTurns = history
-        val previous =
-            priorTurns.takeLast(8).joinToString("\n") { it.optString("text") }.takeLast(4500)
-        val topic = app.topic
-        val pin = app.pinned
-        val previousTurn = priorTurns.lastOrNull()?.optString("text").orEmpty()
-        val initial = sessionRefs
-        val scene = app.scene
-        val priorCue = cue
+        val context = CueContext()
         val lang = app.lang
+        val metrics = diagnostics?.get(turnId)?.metrics
+        metrics?.queueCue()
         liveRequests.execute {
             if (token.cancelled) return@execute
             try {
-                val refs = recall(text, previousTurn, topic, pin, initial)
-                val foundAt = SystemClock.elapsedRealtime()
-                val input =
-                    obj(
-                        "question" to text,
-                        "scene" to scene,
-                        "topic" to topic,
-                        "previous" to previous,
-                        "priorCue" to priorCue,
-                        "preferences" to jsonList(app.library.preferences()),
-                        "references" to jsonList(refs.map { it.json() }),
-                    )
+                val (refs, foundAt, input) = context.lookup(text, metrics)
+                val candidates = app.preparedVoice.candidates(input, refs, metrics)
                 if (retry) input.put("confirmedOpportunity", true)
                 fun offer(sentence: String) {
+                    val checked =
+                        CueEvidence.review(sentence, input, lang, metrics, checkOnly = true)
+                    if (checked == null) {
+                        metrics?.mark(TurnStep.UNSUPPORTED)
+                        app.main.post {
+                            if (requests[turnId] === request) {
+                                request.unsupported = true
+                                deliver(turnId, request)
+                            }
+                        }
+                        return
+                    }
                     val readyAt = SystemClock.elapsedRealtime()
+                    metrics?.mark(TurnStep.SENTENCE, readyAt)
                     app.main.post {
                         if (requests[turnId] === request && phase == "active") {
                             request.foundAt = foundAt
                             request.readyAt = readyAt
-                            request.sentence = sentence
+                            request.sentence = checked
+                            request.prepared = candidates
                             request.refs = refs
                             deliver(turnId, request)
                         }
                     }
                 }
                 var started = false
-                val answer =
-                    app.agent.generate("cue", input, lang, token) { draft ->
-                        if (!started && !draft.startsWith("[")) {
+                val rawAnswer =
+                    app.agent.generate("cue", input, lang, token, metrics) { draft ->
+                        if (candidates.isEmpty() && !started && !draft.startsWith("[")) {
 
-                            val end = Regex("[。！？!?]|(?<![0-9])\\.(?:\\s|$)|\\.\\s").find(draft)
+                            // A period may still belong to a name, decimal or unit.
+                            // For English declaratives wait for the completed one-line reply.
+                            val end = endPunctuation.find(draft)
                             if (end != null) {
                                 started = true
                                 offer(draft.substring(0, end.range.last + 1).trim())
                             }
                         }
                     }
+                val answer = PreparedVoice.resolve(rawAnswer, candidates)
                 if (!started && answer != "[WAIT]" && answer.isNotBlank()) offer(answer)
                 else if (!started)
                     app.main.post {
@@ -564,6 +1051,7 @@ class Meeting(private val app: TingCue) {
                         }
                     }
             } catch (e: Exception) {
+                if (!token.cancelled) metrics?.failed(TurnStage.CUE, e)
                 app.main.post {
                     if (requests[turnId] === request) {
                         diagnostics
@@ -580,6 +1068,17 @@ class Meeting(private val app: TingCue) {
 
     private fun deliver(turnId: Int, request: CueRequest) {
         if (request.approvedAt == 0L || phase != "active") return
+        if (SystemClock.elapsedRealtime() - request.endedAt >= staleAfterMs) {
+            diagnostics?.get(turnId)?.interrupt("EXPIRED")
+            cancelRequest(turnId)
+            return
+        }
+        if (request.unsupported) {
+            diagnostics?.get(turnId)?.unsupported()
+            cancelRequest(turnId)
+            app.update()
+            return
+        }
         if (request.waiting) {
             // The speculative generator may have chosen WAIT before the final
             // relevance decision. Retry once, with current context, only for
@@ -587,6 +1086,7 @@ class Meeting(private val app: TingCue) {
             if (ReplyReview.retryAfterWait(request.question, request.retry)) {
                 diagnostics?.get(turnId)?.retry()
                 val next = begin(turnId, request.question, retry = true)
+                next.sessionOnly = request.sessionOnly
                 next.endedAt = request.endedAt
                 next.confirmedAt = request.confirmedAt
                 next.approvedAt = request.approvedAt
@@ -599,6 +1099,12 @@ class Meeting(private val app: TingCue) {
         if (request.sentence.isBlank()) return
         requests.remove(turnId)
         val endTime = request.endedAt
+        val changed = ChangedWeekday.current(request.question)
+        val approved = changed?.answer(app.lang) ?: request.sentence
+        if (diagnostics?.keepPlaying(turnId, cue, approved, request.question) == true) {
+            app.update()
+            return
+        }
         timings = JSONObject()
         diagnostics?.show(turnId, timings)
         timings.put("confirmedMs", request.confirmedAt - endTime)
@@ -606,11 +1112,17 @@ class Meeting(private val app: TingCue) {
         timings.put("sentenceReadyMs", request.readyAt - endTime)
         timings.put("approvedMs", request.approvedAt - endTime)
         timings.put("shownMs", SystemClock.elapsedRealtime() - endTime)
-        cue = request.sentence
-        latestRefs = request.refs
+        // This is the common approval point for joint, streamed, retried and prepared answers.
+        // The change can supply the date only after a fresh decision to speak.
+        cue = approved
+        if (changed != null) diagnostics?.get(turnId)?.metrics?.mark(TurnStep.CORRECTED_DAY)
+        val offers = if (changed == null) request.prepared else emptyList()
+        val clip = app.preparedVoice.match(approved, offers)
+        val metrics = diagnostics?.get(turnId)?.metrics
+        latestRefs = if (clip == null) request.refs else listOf(clip.line.source)
         delay = null
-        showLine(obj("role" to "coach", "text" to cue))
-        transcript.coach(cue)
+        insertByTurn(lines, obj("role" to "coach", "text" to cue, "turn" to turnId), 120)
+        if (!request.sessionOnly) transcript.coach(turnId, cue)
         // Mic onsets invalidate speculative replies. Only replacement playback or a
         // session boundary invalidates the confirmed cue that is already on screen.
         val token = ++playbackId
@@ -622,6 +1134,7 @@ class Meeting(private val app: TingCue) {
                 val at = SystemClock.elapsedRealtime()
                 app.main.post {
                     if (playbackId == token && phase == "active") {
+                        playbackWindow.started(cue, at)
                         diagnostics?.get(turnId)?.started(output)
                         val elapsed = at - cueEnd
                         timings.put("ttsStartMs", elapsed)
@@ -630,6 +1143,23 @@ class Meeting(private val app: TingCue) {
                     }
                 }
             },
+            metrics = metrics,
+            expiresAt = cueEnd + staleAfterMs,
+            pickup =
+                if (clip == null && offers.any { it.answer == approved }) {
+                    { generation, until ->
+                        app.preparedVoice.pickup(
+                            approved,
+                            offers,
+                            generation,
+                            minOf(until, cueEnd + 1900L),
+                            metrics,
+                        )
+                    }
+                } else null,
+            prepared = clip,
+            session = sessionVoice,
+            replyAudio = replyAudio,
             onAudioReady = { submitted, ready ->
                 app.main.post {
                     if (playbackId == token && phase == "active") {
@@ -642,9 +1172,11 @@ class Meeting(private val app: TingCue) {
             val completed = SystemClock.elapsedRealtime()
             app.main.post {
                 if (playbackId == token && phase == "active") {
+                    playbackWindow.finished(completed)
                     diagnostics?.get(turnId)?.finished(error)
-                    if (error != null) app.message(error)
-                    else timings.put("ttsFinishedMs", completed - cueEnd)
+                    if (error != null) {
+                        if (error != "expired") app.message(error)
+                    } else timings.put("ttsFinishedMs", completed - cueEnd)
                 }
             }
         }
@@ -655,6 +1187,12 @@ class Meeting(private val app: TingCue) {
         if (phase == "idle" || phase == "ending") return
         endReason = reason
         phase = "ending"
+        resetVoice()
+        app.preparedVoice.clear()
+        diagnostics?.let {
+            if (it.quoteStatus == ConnectionWarmup.IDLE) it.quoteStatus = ConnectionWarmup.CANCELLED
+        }
+        cancelWarmup()
         speech.stop()
         requests.keys.toList().forEach(::cancelRequest)
         capture?.stop()
@@ -662,9 +1200,19 @@ class Meeting(private val app: TingCue) {
         if (capture == null) cleanup() else app.update()
     }
 
+    private fun cancelWarmup() {
+        preflight?.cancel() ?: return
+        diagnostics?.connectionWarmup = ConnectionWarmup.CANCELLED
+        preflight = null
+    }
+
     private fun cleanup() {
+        cancelWarmup()
         diagnostics?.end(endReason)
         phase = "idle"
+        resetVoice()
+        app.preparedVoice.clear()
+        profile = null
         playbackId++
         capture = null
         lines.removeAll { it.optString("asr") == "unscreened" }

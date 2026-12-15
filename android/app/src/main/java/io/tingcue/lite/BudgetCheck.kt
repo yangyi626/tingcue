@@ -22,6 +22,48 @@ internal object BudgetCheck {
         }
     }
 
+    private val countUnits = Regex("^(?:次|人|件|张|条|份|台|个|票|笔|公里|千米|用户)")
+
+    private fun money(text: String) =
+        amount
+            .findAll(text)
+            .filterNot { countUnits.containsMatchIn(text.substring(it.range.last + 1).trimStart()) }
+            .toList()
+
+    // A bare scale word without a currency unit is particularly ambiguous in
+    // speech. Do not silently replace a disputed number with the second guess.
+    fun needsCheck(text: String) =
+        budget.containsMatchIn(text) &&
+            money(text).any { it.value.endsWith("万") || it.value.endsWith("亿") }
+
+    private fun ambiguous(text: String, hit: MatchResult) =
+        key(hit.value) == "1万" &&
+            hit.value.endsWith("万") &&
+            !text.substring(0, hit.range.first).trimEnd().endsWith("人民币")
+
+    // If the only amounts are ambiguous homophones, asking the same service
+    // again has yielded matching, wrong results. Ask a person directly instead.
+    fun requiresSecondPass(text: String) =
+        needsCheck(text) && money(text).any { !ambiguous(text, it) }
+
+    fun reconcile(first: String, second: String?): String {
+        if (!needsCheck(first)) return first
+        val original = money(first)
+        val other = money(second.orEmpty())
+        // Repeating ASR on the same waveform is not independent corroboration.
+        // Bare 一万 and 一半 were confused even with two agreeing transcripts.
+        // Require a currency unit for this ambiguity, and never guess a fraction.
+        var result = first
+        for ((index, hit) in original.withIndex().reversed()) {
+            val confirmed = other.getOrNull(index)?.value.orEmpty()
+            val ambiguous = ambiguous(first, hit) && confirmed.endsWith("万")
+            if (original.size != other.size || key(hit.value) != key(confirmed) || ambiguous) {
+                result = result.replaceRange(hit.range, unknown)
+            }
+        }
+        return result
+    }
+
     fun checked(draft: String, corrected: String?): String {
         val final = corrected ?: draft
         if (!budget.containsMatchIn(final)) return final

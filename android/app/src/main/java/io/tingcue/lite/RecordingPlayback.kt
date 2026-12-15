@@ -17,7 +17,15 @@ internal class RecordingPlayback(private val error: () -> Unit) {
         obj(
             "id" to id,
             "position" to
-                if (ready) segments[index].start / 16 + (player?.currentPosition ?: 0) else seek,
+                if (ready) {
+                    // Codec delay and the final flush may extend playback past
+                    // a segment's source length. Do not jump backwards at a cut.
+                    val part = segments[index]
+                    (part.start / 16 + (player?.currentPosition ?: 0)).coerceIn(
+                        part.start / 16,
+                        (part.start + part.count) / 16,
+                    )
+                } else seek,
         )
 
     fun stop() {

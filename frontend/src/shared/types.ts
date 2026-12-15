@@ -32,11 +32,13 @@ export interface Reference {
 }
 
 export interface PreparationItem {
+  answer?: string;
   text: string;
   source: number;
   quote: string;
 }
 export interface Preparation {
+  draftId?: string;
   opening: PreparationItem;
   questions: PreparationItem[];
   sources: Reference[];

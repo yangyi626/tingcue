@@ -1,19 +1,119 @@
 package io.tingcue.lite
 
+internal enum class InputPolicy {
+    MUTED,
+    SILENCED,
+    ACTIVE,
+    NO_CONFIG,
+    UNKNOWN,
+}
+
+internal data class QuietSpan(val sample: Long, val end: Long, val zero: Boolean)
+
 /** One microphone writer, one decoder writer. No samples or utterances retained. */
 internal class ListeningHealth {
+    @Volatile var clock: StartupClock.Evidence? = null
+    @Volatile private var bufferedSamples = 0L
+
+    fun buffered(count: Int) {
+        bufferedSamples += count
+    }
+
+    private var policy: InputPolicy? = null
+    @Volatile private var longestPolicy: InputPolicy? = null
+
+    // Called after capture. Limit bookmarks to the longest runs in the actual
+    // saved samples. A long quiet room is not proof of lost recording.
+    fun bookmarks(saved: Long): List<QuietSpan> {
+        val spans = mutableListOf<QuietSpan>()
+        fun add(start: Long, length: Long, zero: Boolean) {
+            val end = minOf(saved, start + length)
+            if (end - start >= 3L * recordingRate) spans.add(QuietSpan(start, end, zero))
+        }
+        add(longestStart, longestZero, true)
+        if (
+            spans.isEmpty() ||
+                faintStart + longestFaint <= longestStart ||
+                faintStart >= longestStart + longestZero
+        )
+            add(faintStart, longestFaint, false)
+        return spans.sortedBy { it.sample }
+    }
+
+    @Volatile private var openedAt = -1L
+    @Volatile private var firstFrameMs = -1L
+    @Volatile private var firstSignalMs = -1L
+    @Volatile private var firstLevelMs = -1L
+    @Volatile private var awaitingInput = true
+
+    fun reopened() {
+        awaitingInput = true
+    }
+
+    fun opened(now: Long) {
+        openedAt = now
+    }
+
     @Volatile private var lastFrameAt = 0L
     @Volatile private var zeroRun = 0L
     @Volatile private var longestZero = 0L
+    @Volatile private var longestStart = 0L
+    @Volatile private var longestReadWait = 0L
+    @Volatile private var longestReadAt = 0L
+    @Volatile private var faintRun = 0L
+    @Volatile private var longestFaint = 0L
+    @Volatile private var faintStart = 0L
     @Volatile private var received = 0L
     @Volatile private var decoded = 0L
     @Volatile private var voiceEnd = -1L
     @Volatile private var speech = 0L
+    @Volatile private var ignoredFaint = 0
 
-    fun read(total: Long, silent: Long, now: Long) {
+    fun ignoredFaintTurn() {
+        ignoredFaint++
+    }
+
+    fun read(
+        total: Long,
+        silent: Long,
+        now: Long,
+        nearSilent: Boolean = false,
+        inspect: (() -> InputPolicy)? = null,
+    ) {
+        faintRun = if (nearSilent || silent > 0L) faintRun + total - received else 0L
+        if (faintRun == 0L) policy = null
+        if (faintRun >= 3L * recordingRate && policy == null && inspect != null) {
+            // Once per run, even if the compatibility layer denies this call.
+            policy =
+                try {
+                    inspect()
+                } catch (_: RuntimeException) {
+                    InputPolicy.UNKNOWN
+                }
+        }
+        if (faintRun > longestFaint) {
+            longestPolicy = policy
+            longestFaint = faintRun
+            faintStart = total - faintRun
+        }
+        if (openedAt >= 0L) {
+            if (silent == 0L && !nearSilent) {
+                if (firstLevelMs < 0L) firstLevelMs = now - openedAt
+                awaitingInput = false
+            }
+            if (firstFrameMs < 0L) firstFrameMs = now - openedAt
+            if (firstSignalMs < 0L && silent == 0L) firstSignalMs = now - openedAt
+        }
+        if (lastFrameAt > 0 && now - lastFrameAt > longestReadWait) {
+            longestReadWait = now - lastFrameAt
+            longestReadAt = received
+        }
         received = total
         zeroRun = silent
-        if (silent > longestZero) longestZero = silent
+        if (silent > longestZero) {
+            longestZero = silent
+            longestStart = (total - silent).coerceAtLeast(0L)
+        }
         lastFrameAt = now
     }
 
@@ -25,21 +125,42 @@ internal class ListeningHealth {
         decoded = end
     }
 
+    // A non-zero frame can be only converter noise. Do not classify
+    // partially observed sessions or a quiet ending as a faint session.
+    fun faintOnly(total: Long?) = received > 0L && received == total && faintRun == received
+
     fun state(now: Long): String =
         when {
+            received == 0L && openedAt >= 0L && now - openedAt > MicPump.stallMs -> "NO_FRAMES"
             received == 0L -> "STARTING"
-            now - lastFrameAt > 2500 -> "NO_FRAMES"
+            now - lastFrameAt > MicPump.stallMs -> "NO_FRAMES"
             zeroRun >= 3L * recordingRate -> "ZERO"
+            openedAt >= 0 && awaitingInput ->
+                if (faintRun < 3L * recordingRate) "STARTING" else "FAINT"
             received - decoded > 2L * recordingRate -> "BEHIND"
             voiceEnd >= 0 && decoded - voiceEnd < recordingRate -> "SPEECH"
+            faintRun >= 3L * recordingRate -> "FAINT"
             else -> "LISTENING"
         }
 
     fun metrics() =
         obj(
+            "startupClock" to clock?.status,
+            "beforeRestartSamples" to bufferedSamples.takeIf { it > 0 },
+            "firstFrameMs" to firstFrameMs.takeIf { it >= 0 },
+            "firstSignalMs" to firstSignalMs.takeIf { it >= 0 },
+            "firstLevelMs" to firstLevelMs.takeIf { it >= 0 },
             "speechMs" to speech / 16,
+            "ignoredFaintTurns" to ignoredFaint,
             "lastSpeechMs" to voiceEnd.takeIf { it >= 0 }?.div(16),
             "decodedThroughMs" to decoded / 16,
             "longestZeroMs" to longestZero / 16,
+            "longestZeroStartMs" to longestStart / 16,
+            "faintPolicy" to longestPolicy?.name,
+            "longestFaintMs" to longestFaint / 16,
+            "longestFaintStartMs" to faintStart / 16,
+            "endingZeroMs" to zeroRun / 16,
+            "longestReadWaitMs" to longestReadWait,
+            "readWaitOffsetMs" to longestReadAt / 16,
         )
 }

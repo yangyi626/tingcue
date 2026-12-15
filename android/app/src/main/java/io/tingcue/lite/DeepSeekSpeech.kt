@@ -6,16 +6,30 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.SystemClock
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 // 24 kHz mono PCM16LE. Network reads can split a sample, even in the first packet.
-internal fun pcmChunks(input: java.io.InputStream): Sequence<FloatArray> = sequence {
+internal fun pcmChunks(
+    input: java.io.InputStream,
+    copy: SessionVoice.Copy? = null,
+    onFirstPacket: () -> Unit = {},
+): Sequence<FloatArray> = sequence {
     val block = ByteArray(3840)
     var carry = 0
+    var first = true
     while (true) {
         val count = input.read(block, carry, block.size - carry)
         if (count < 0) {
             check(carry == 0) { "voiceFailed" }
+            copy?.end()
             break
+        }
+        copy?.append(block, carry, count)
+        if (first && count > 0) {
+            first = false
+            onFirstPacket()
         }
         val total = carry + count
         if (total >= 2)
@@ -29,10 +43,23 @@ internal fun pcmChunks(input: java.io.InputStream): Sequence<FloatArray> = seque
     }
 }
 
-internal class DeepSeekSpeech(private val attributes: AudioAttributes, private val agent: Agent) {
+internal class DeepSeekSpeech(
+    private val attributes: AudioAttributes,
+    private val stream: (String, Generation) -> okhttp3.Response,
+) {
+    constructor(attributes: AudioAttributes, agent: Agent) : this(attributes, agent::voice)
+
+    private companion object {
+        // A blocked network read cannot check the deadline on the playback thread.
+        val deadlines = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+    }
+
     private val playback = Executors.newSingleThreadExecutor()
     @Volatile private var generation = 0L
-    private var playing: AudioTrack? = null
+    @Volatile private var playing: AudioTrack? = null
+
+    internal fun isPlaying() = playing != null
+
     private var remoteToken: Generation? = null
 
     @Synchronized
@@ -75,6 +102,12 @@ internal class DeepSeekSpeech(private val attributes: AudioAttributes, private v
         text: String,
         started: (CueOutput) -> Unit,
         onAudioReady: (Long, Long) -> Unit = { _, _ -> },
+        metrics: TurnMetrics? = null,
+        expiresAt: Long = Long.MAX_VALUE,
+        prepared: PreparedVoice.Clip? = null,
+        session: SessionVoice? = null,
+        replyAudio: ReplyAudio? = null,
+        pickup: ((Generation, Long) -> PreparedVoice.Clip?)? = null,
         finished: (String?) -> Unit,
     ) {
         stop()
@@ -85,11 +118,64 @@ internal class DeepSeekSpeech(private val attributes: AudioAttributes, private v
         playback.execute {
             var track: AudioTrack? = null
             var response: okhttp3.Response? = null
+            var timeout: ScheduledFuture<*>? = null
             try {
                 if (token != generation) return@execute
+                if (SystemClock.elapsedRealtime() >= expiresAt) {
+                    finished("expired")
+                    return@execute
+                }
                 val rate = 24000
-                response = agent.voice(text, request)
-                val chunks = pcmChunks(checkNotNull(response.body).byteStream()).iterator()
+                val prior = if (prepared == null) session?.find(text) else null
+                val bundled =
+                    if (prepared == null && prior == null) replyAudio?.audio(text) else null
+                val ready =
+                    prepared
+                        ?: if (prior == null && bundled == null)
+                            pickup?.invoke(request, minOf(expiresAt, submitted + 100L))
+                        else null
+                if (token != generation) return@execute
+                if (request.cancelled || SystemClock.elapsedRealtime() >= expiresAt) {
+                    finished("expired")
+                    return@execute
+                }
+                val copy =
+                    if (session != null && prior == null && ready == null && bundled == null)
+                        SessionVoice.Copy()
+                    else null
+                val chunks =
+                    if (ready != null && ready.line.answer == text) {
+                        metrics?.mark(TurnStep.PREPARED_VOICE)
+                        pcmChunks(ready.bytes.inputStream()).iterator()
+                    } else if (prior != null) {
+                        metrics?.mark(TurnStep.SESSION_VOICE)
+                        pcmChunks(prior.inputStream()).iterator()
+                    } else if (bundled != null) {
+                        metrics?.mark(TurnStep.BUNDLED_VOICE)
+                        pcmChunks(bundled.inputStream()).iterator()
+                    } else {
+                        if (expiresAt != Long.MAX_VALUE) {
+                            timeout =
+                                deadlines.schedule(
+                                    {
+                                        synchronized(this) {
+                                            // The playback observer takes over once a track
+                                            // owns this request.
+                                            if (remoteToken === request && playing == null)
+                                                request.cancel()
+                                        }
+                                    },
+                                    (expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L),
+                                    TimeUnit.MILLISECONDS,
+                                )
+                        }
+                        metrics?.request(TurnStage.TTS, request.timing)
+                        response = stream(text, request)
+                        pcmChunks(checkNotNull(response.body).byteStream(), copy) {
+                                metrics?.mark(TurnStep.FIRST_PACKET)
+                            }
+                            .iterator()
+                    }
                 var initial: FloatArray
                 var onset: Int
                 do {
@@ -104,15 +190,16 @@ internal class DeepSeekSpeech(private val attributes: AudioAttributes, private v
                 val sink = openTrack(rate)
                 track = sink
                 var frames = 0
-                synchronized(this) {
-                    if (token != generation) return@execute
-                    playing = sink
-                    sink.play()
-                }
                 var announced = false
-                fun checkPlayback() {
-                    if (!announced && sink.playbackHeadPosition > onset - skip) {
+                // A network read can block just after the first write. Check the
+                // non-silent frame independently until it plays or the cue expires.
+                // Called under the same lock as stop, replacement and release.
+                fun observe() {
+                    if (announced || request.cancelled || token != generation || playing !== sink)
+                        return
+                    if (sink.playbackHeadPosition > onset - skip) {
                         announced = true
+                        timeout?.cancel(false)
                         val route = runCatching { sink.routedDevice?.type }.getOrNull()
                         started(
                             when (route) {
@@ -130,7 +217,38 @@ internal class DeepSeekSpeech(private val attributes: AudioAttributes, private v
                                 else -> CueOutput.OTHER
                             }
                         )
+                    } else if (SystemClock.elapsedRealtime() >= expiresAt) {
+                        timeout?.cancel(false)
+                        metrics?.mark(TurnStep.START_EXPIRED)
+                        request.cancel()
+                        runCatching {
+                            sink.pause()
+                            sink.flush()
+                        }
                     }
+                }
+                fun checkPlayback() {
+                    synchronized(this) {
+                        observe()
+                        check(!request.cancelled) { "expired" }
+                    }
+                }
+                synchronized(this) {
+                    if (token != generation) return@execute
+                    if (request.cancelled || SystemClock.elapsedRealtime() >= expiresAt) {
+                        finished("expired")
+                        return@execute
+                    }
+                    timeout?.cancel(false)
+                    playing = sink
+                    sink.play()
+                    timeout =
+                        deadlines.scheduleWithFixedDelay(
+                            { synchronized(this) { observe() } },
+                            8,
+                            8,
+                            TimeUnit.MILLISECONDS,
+                        )
                 }
                 var samples = initial
                 var offset = skip
@@ -152,6 +270,7 @@ internal class DeepSeekSpeech(private val attributes: AudioAttributes, private v
                             check(SystemClock.elapsedRealtime() - progress < 2000) { "audioFailed" }
                             Thread.sleep(5)
                         } else {
+                            if (frames == 0) metrics?.mark(TurnStep.FIRST_WRITE)
                             frames += n
                             offset += n
                             progress = SystemClock.elapsedRealtime()
@@ -159,7 +278,9 @@ internal class DeepSeekSpeech(private val attributes: AudioAttributes, private v
                     }
                     if (token != generation) return@execute
                     checkPlayback()
-                    if (!chunks.hasNext()) break
+                    val more = chunks.hasNext()
+                    checkPlayback()
+                    if (!more) break
                     samples = chunks.next()
                     offset = 0
                 }
@@ -176,12 +297,28 @@ internal class DeepSeekSpeech(private val attributes: AudioAttributes, private v
                 }
                 if (token == generation) {
                     checkPlayback()
+                    if (copy != null && announced) session?.played(text, copy)
                     finished(null)
                 }
             } catch (e: Exception) {
-                if (token == generation)
-                    finished(if (e.message == "audioFailed") "audioFailed" else "voiceFailed")
+                synchronized(this) {
+                    timeout?.cancel(false)
+                    if (playing === track) playing = null
+                }
+                if (token == generation) {
+                    if (request.cancelled) {
+                        finished("expired")
+                        return@execute
+                    }
+                    val device =
+                        e.message == "audioFailed" ||
+                            (e is IllegalStateException && e.message != "voiceFailed") ||
+                            e is IllegalArgumentException
+                    metrics?.failed(if (device) TurnStage.PLAYBACK else TurnStage.TTS, e)
+                    finished(if (device) "audioFailed" else "voiceFailed")
+                }
             } finally {
+                timeout?.cancel(false)
                 response?.close()
                 synchronized(this) {
                     if (remoteToken === request) remoteToken = null

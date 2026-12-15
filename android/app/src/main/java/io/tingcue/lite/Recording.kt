@@ -67,7 +67,9 @@ internal class RecordingWriter(
             try {
                 encode(partial, segment, length)
                 check(partial.renameTo(file))
-                seal(AudioPart(file, saved, length))
+                val part = AudioPart(file, saved, length)
+                seal(part)
+                RecordingWaveform.save(part, segment)
             } finally {
                 partial.delete()
             }
@@ -104,6 +106,12 @@ internal class RecordingWriter(
             val mux = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             try {
                 val info = MediaCodec.BufferInfo()
+                // Some AAC encoders discard a partial input frame and
+                // withhold two frames of real sound at EOS (128 ms at 16 kHz).
+                // Flush with complete codec frames, including the last partial.
+                // The database and capture clock still count only real samples.
+                val frame = 1024
+                val limit = ((length + frame - 1) / frame + 2) * frame
                 var pos = 0
                 var eos = false
                 var track = -1
@@ -114,9 +122,12 @@ internal class RecordingWriter(
                         if (index >= 0) {
                             val buf = requireNotNull(codec.getInputBuffer(index))
                             buf.clear()
-                            val n = minOf(1024, length - pos, buf.remaining() / 2)
-                            buf.order(ByteOrder.nativeOrder()).asShortBuffer().put(data, pos, n)
-                            eos = pos == length
+                            val n = minOf(frame, limit - pos, buf.remaining() / 2)
+                            val real = (length - pos).coerceIn(0, n)
+                            val pcm = buf.order(ByteOrder.nativeOrder()).asShortBuffer()
+                            if (real > 0) pcm.put(data, pos, real)
+                            repeat(n - real) { pcm.put(0.toShort()) }
+                            eos = pos == limit
                             codec.queueInputBuffer(
                                 index,
                                 0,

@@ -1,19 +1,20 @@
+export { clockTime } from "./RecordingWave";
+import { RecordingWave, clockTime } from "./RecordingWave";
+import { Icon } from "./SoundArt";
+import { ConfirmAction } from "./Sheet";
 import { useEffect, useState } from "react";
 import { native } from "./bridge";
 
 export interface RecordingInfo {
   status: string;
   samples: number;
-  gaps?: { sample: number; reason: string }[];
+  gaps?: { sample: number; end?: number; reason: string }[];
   turns: { n: number; text: string; start: number; end: number }[];
-}
-export function clockTime(ms: number) {
-  const s = Math.floor(ms / 1000);
-  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 }
 export function RecordingPanel({
   id,
   audio,
+  autoPlay,
   en,
   idle,
   deleted,
@@ -21,6 +22,7 @@ export function RecordingPanel({
 }: {
   id: string;
   audio: RecordingInfo;
+  autoPlay?: boolean;
   en: boolean;
   idle: boolean;
   deleted: () => void;
@@ -28,15 +30,25 @@ export function RecordingPanel({
 }) {
   const [position, seek] = useState(0);
   const [playing, play] = useState(false);
-  const [confirm, ask] = useState(false);
+  const l = (zh: string, english: string) => (en ? english : zh);
   const duration = audio.samples / 16;
   const available = audio.status !== "deleted";
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    let cancelled = false;
+    if (autoPlay && idle && available && duration > 0) {
+      void native("playRecording", { id, ms: 0 })
+        .then(() => {
+          if (!cancelled) play(true);
+        })
+        .catch((e: Error) => {
+          if (!cancelled) fail(e.message);
+        });
+    }
+    return () => {
+      cancelled = true;
       void native("stopRecordingPlayback").catch(() => {});
-    },
-    [id],
-  );
+    };
+  }, [autoPlay, id, available, duration, fail, idle]);
   useEffect(() => {
     if (!playing) return;
     let active = true;
@@ -44,7 +56,7 @@ export function RecordingPanel({
       void native<{ id: string | null; position: number }>("playbackState")
         .then((s) => {
           if (!active) return;
-          if (s.id !== id) {
+          if (!s || s.id !== id) {
             play(false);
             seek(0);
           } else seek(Math.min(duration, s.position));
@@ -82,7 +94,10 @@ export function RecordingPanel({
     <section className="recordingPanel">
       {available && (
         <>
-          <h3>{en ? "Recording" : "会议录音"}</h3>
+          <h3 className="detailTitle">
+            <Icon name="session" size={17} />
+            {en ? "Recording" : "会议录音"}
+          </h3>
           {audio.status === "interrupted" && (
             <p>
               {en
@@ -93,10 +108,26 @@ export function RecordingPanel({
           )}
           {audio.gaps?.map((gap) => (
             <p key={gap.sample + "-" + gap.reason}>
-              {clockTime(gap.sample / 16)} ·{" "}
-              {en
-                ? "Microphone restarted. Check audio here."
-                : "麦克风曾重启，请核对此处录音。"}
+              {clockTime(gap.sample / 16)}
+              {gap.end != null && gap.end > gap.sample
+                ? "–" + clockTime(gap.end / 16)
+                : ""}{" "}
+              ·{" "}
+              {gap.reason === "NO_FRAMES"
+                ? en
+                  ? "Microphone data stopped. Audio may be missing here."
+                  : "麦克风无数据，此处可能缺少录音。"
+                : gap.reason === "FAINT"
+                  ? en
+                    ? "Very low input. Check nearby audio."
+                    : "录音接近静音，请核对附近声音。"
+                  : gap.reason === "DIGITAL_SILENCE"
+                    ? en
+                      ? "Prolonged digital silence. Check nearby audio."
+                      : "采集出现持续全零，请核对附近录音。"
+                    : en
+                      ? "Microphone restarted. Check audio here."
+                      : "麦克风曾重启，请核对此处录音。"}
               {duration > 0 && (
                 <button
                   type="button"
@@ -113,41 +144,44 @@ export function RecordingPanel({
             </p>
           ))}
           {duration > 0 && (
-            <>
+            <div className="recordControls">
               <button
                 type="button"
+                className="playSound"
+                aria-label={playing ? l("暂停", "Pause") : l("播放", "Play")}
                 disabled={!idle}
                 onClick={() => void (playing ? pause() : start(position))}
               >
-                {playing ? (en ? "Pause" : "暂停") : en ? "Play" : "播放"}
+                <Icon name={playing ? "pause" : "play"} size={19} />
               </button>
-              <span>
-                {" "}
-                {clockTime(position)} / {clockTime(duration)}
-              </span>
-              <input
-                type="range"
-                aria-label={en ? "Playback position" : "播放位置"}
-                min={0}
-                max={Math.floor(duration)}
-                step={1}
-                value={Math.floor(position)}
-                disabled={!idle}
-                onChange={(e) => {
-                  const ms = Number(e.target.value);
-                  if (playing) void start(ms);
-                  else seek(ms);
+              <RecordingWave
+                id={id}
+                audio={audio}
+                position={position}
+                idle={idle}
+                en={en}
+                commit={(ms) => {
+                  const target = Math.min(
+                    ms,
+                    Math.max(0, Math.floor(duration) - 1),
+                  );
+                  if (playing) void start(target);
+                  else seek(target);
                 }}
               />
-            </>
+            </div>
           )}
-          <button
-            type="button"
-            onClick={async () => {
-              if (!confirm) {
-                ask(true);
-                return;
-              }
+          <ConfirmAction
+            className="removeAudio"
+            l={l}
+            label={l("仅删除录音", "Delete audio only")}
+            title={l("仅删除这段录音？", "Delete this recording?")}
+            hint={l(
+              "本地录音将永久删除，转写和笔记会保留。",
+              "The recording will be permanently removed. Your transcript and notes will stay.",
+            )}
+            confirm={l("确认仅删除录音", "Confirm audio deletion")}
+            onConfirm={async () => {
               try {
                 await native("deleteRecording", { id });
                 deleted();
@@ -155,34 +189,34 @@ export function RecordingPanel({
                 fail((e as Error).message);
               }
             }}
-          >
-            {confirm
-              ? en
-                ? "Confirm audio deletion"
-                : "确认仅删除录音"
-              : en
-                ? "Delete audio only"
-                : "仅删除录音"}
-          </button>
-          {confirm && (
-            <button onClick={() => ask(false)}>{en ? "Cancel" : "取消"}</button>
-          )}
+          />
         </>
       )}
-      <h3>{en ? "Transcript" : "逐句转写"}</h3>
-      {audio.turns.map((t) => (
-        <p key={t.n}>
-          {t.start < audio.samples && (
-            <button
-              disabled={!idle}
-              onClick={() => void start(Math.max(0, t.start / 16 - 300))}
+      {!!audio.turns.length && (
+        <details className="timedLines">
+          <summary>
+            {en ? "Transcript" : "逐句转写"} · {audio.turns.length}
+          </summary>
+          {audio.turns.map((t) => (
+            <p
+              key={t.n}
+              data-current={
+                playing && position >= t.start / 16 && position < t.end / 16
+              }
             >
-              {clockTime(t.start / 16)} ▶
-            </button>
-          )}{" "}
-          {t.text}
-        </p>
-      ))}
+              {t.start < audio.samples && (
+                <button
+                  disabled={!idle}
+                  onClick={() => void start(Math.max(0, t.start / 16 - 300))}
+                >
+                  {clockTime(t.start / 16)} ▶
+                </button>
+              )}{" "}
+              {t.text}
+            </p>
+          ))}
+        </details>
+      )}
     </section>
   );
 }

@@ -6,7 +6,63 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.Executors
 
-class TingCue : Application() {
+open class TingCue : Application() {
+    open val hasHermes = false
+
+    open fun suggestStyle(sample: String, lang: String): String =
+        agent.generate("style", obj("sample" to sample.take(1800)), lang)
+
+    val styleOptIn
+        get() = hasHermes && settings.getBoolean("styleOptIn", false)
+
+    // Disabling and immediately re-enabling is a fresh opt-in. Do not
+    // resurrect old results if a slow model or cleanup finishes afterwards.
+    internal val styleConsent
+        get() = settings.getLong("styleConsent", 0L)
+
+    // Room audio can include other speakers. Only propose a draft for review.
+    internal fun proposeStyle(meetingId: String = ""): Boolean =
+        processStyle(
+            library,
+            styleConsent,
+            meetingId,
+            { epoch -> styleOptIn && styleConsent == epoch },
+            { meeting.phase == "idle" },
+            ::suggestStyle,
+        )
+
+    // Called on the main thread after the archive pass, including an empty
+    // pass on restart. A second archive may finish while Hermes is still busy.
+    private var styleBusy = false
+    private var styleRequested = false
+
+    private fun resumeStyles() {
+        if (!styleOptIn || meeting.phase != "idle") return
+        if (styleBusy) {
+            styleRequested = true
+            return
+        }
+        styleBusy = true
+        styleRequested = false
+        io.execute {
+            var handled = false
+            try {
+                handled = keys.configured() && proposeStyle()
+            } catch (_: Exception) {
+                message("styleUnavailable")
+            } finally {
+                main.post {
+                    styleBusy = false
+                    if (handled) {
+                        documentRevision++
+                        update()
+                    }
+                    if (handled || styleRequested) resumeStyles()
+                }
+            }
+        }
+    }
+
     val library by lazy { Library(this) }
     val keys by lazy { Credentials(this) }
     val agent by lazy { Agent(keys) }
@@ -18,7 +74,13 @@ class TingCue : Application() {
     var listener: (() -> Unit)? = null
     var notice = ""
     var working = 0
+    internal val preparedVoice = PreparedVoice()
     var documentRevision = 0
+        set(value) {
+            if (field != value) preparedVoice.clear()
+            field = value
+        }
+
     val settings
         get() = getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -59,9 +121,13 @@ class TingCue : Application() {
                 "fileLarge",
                 "fileType",
                 "styleLong",
+                "tooManyTasks",
+                "duplicateStyle",
+                "styleUnavailable",
                 "stale",
                 "invalid",
                 "micDenied",
+                "micStalled",
                 "voiceFailed",
                 "audioFailed",
                 "recordingFailed",
@@ -107,15 +173,69 @@ class TingCue : Application() {
                     archiving = false
                     if (archiveRequested) retryArchive()
                 }
+                main.post { resumeStyles() }
                 update()
             }
         }
     }
 
-    fun preparation(): org.json.JSONObject {
+    fun preparation(ticket: Long): org.json.JSONObject {
+        // Capture all settings before a slow request. Register rejects a stale draft.
+        val topic = this.topic
+        val pinned = this.pinned
+        val scene = this.scene
+        val lang = this.lang
         val refs =
             if (topic.isBlank() && pinned.isBlank()) library.recent()
             else library.search(topic, topic, pinned)
-        return agent.preparation(topic, scene, lang, refs, library.preferences())
+        val draft = agent.preparation(topic, scene, lang, refs, library.preferencesFor(scene, lang))
+        return preparedVoice.register(ticket, draft, refs)
     }
+}
+
+private val personalStyle =
+    Regex(
+        """我(?:更)?(?:习惯|希望|喜欢|倾向于).{0,28}(?:先说|先讲|先给|结论|开场|发言|回答|语气|表达|措辞)|\bI (?:prefer|like|usually)\b.{0,40}\b(?:speaking|answer|tone|lead with|start with|conclusion|brief|concise)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+// Only a direct first-person statement is eligible. Do not copy adjacent
+// project details or turn an example, a question or a quotation into a draft.
+private val styleBoundary = Regex("""[。！!\n]|(?<=[?？])|[.](?=\s|$)""")
+private val quotedStyle = Regex("""[“”「」『』"?？]|https?://|sk-|@""", RegexOption.IGNORE_CASE)
+
+internal fun styleExample(transcript: String): String? =
+    styleBoundary
+        .splitToSequence(transcript)
+        .map { it.trim() }
+        .lastOrNull {
+            it.length in 1..300 &&
+                personalStyle.matchesAt(it, 0) &&
+                !quotedStyle.containsMatchIn(it)
+        }
+
+// The claim is durable even if the network drops. Never silently bill a second
+// request for the same source. A later edit or opt-out invalidates the result.
+internal fun processStyle(
+    library: Library,
+    consent: Long,
+    meetingId: String = "",
+    permitted: (Long) -> Boolean,
+    idle: () -> Boolean,
+    propose: (String, String) -> String,
+): Boolean {
+    if (!permitted(consent) || !idle()) return false
+    val task = library.nextStyle(consent, meetingId) ?: return false
+    synchronized(library) {
+        if (!permitted(consent) || !idle() || !library.claimStyle(task)) return false
+    }
+    if (task.sample.isBlank() || !library.currentStyleSource(task) || !permitted(consent))
+        return true
+    val suggestion = propose(task.sample, task.lang)
+    if (!StyleEvidence.grounded(task.sample, suggestion, task.lang)) return true
+    synchronized(library) {
+        if (permitted(consent) && library.currentStyleSource(task))
+            library.saveCandidate(task.id, task.version, suggestion, consent)
+    }
+    return true
 }

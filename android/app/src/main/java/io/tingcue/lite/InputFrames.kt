@@ -17,8 +17,16 @@ internal class InputFrames(
     private val available = lock.newCondition()
     private var nextOffset = 0L
 
+    // Zero-size control frames only reset the decoder. No synthetic samples enter the recording.
+    fun cut() = enqueue(ShortArray(0), 0, 0L)
+
     fun push(data: ShortArray, size: Int, at: Long) {
+        require(size in 1..data.size)
         retain?.invoke(data, size)
+        enqueue(data, size, at)
+    }
+
+    private fun enqueue(data: ShortArray, size: Int, at: Long) {
         val frame = Frame(data, size, at, nextOffset)
         nextOffset += size
         lock.withLock {

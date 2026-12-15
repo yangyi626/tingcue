@@ -7,11 +7,23 @@ export interface MobileRef {
   offset: number;
 }
 export interface MobileState {
+  version?: string;
+  quoteRequested?: number;
+  quoteReady?: number;
+  quoteStatus?: "IDLE" | "READY" | "FAILED" | "CANCELLED" | null;
+  voiceDraftId?: string | null;
+  prepId?: string | null;
   phase: "idle" | "connecting" | "active" | "ending";
   recording: string;
   recordingSamples: number;
   listening?:
-    "STARTING" | "NO_FRAMES" | "ZERO" | "BEHIND" | "SPEECH" | "LISTENING";
+    | "STARTING"
+    | "NO_FRAMES"
+    | "ZERO"
+    | "FAINT"
+    | "BEHIND"
+    | "SPEECH"
+    | "LISTENING";
   turnStatus?: string;
   cue: string;
   delay: number | null;
@@ -19,7 +31,7 @@ export interface MobileState {
   lines: {
     role: "coach" | "room";
     text: string;
-    asr?: "cloud";
+    asr?: "cloud" | "partial" | "overlap";
   }[];
   notice: string;
   key: boolean;
@@ -29,13 +41,21 @@ export interface MobileState {
   scene: Scenario;
   pinned: string;
   revision: number;
+  hermes?: boolean;
+  styleOptIn?: boolean;
   working: number;
 }
 export interface Doc {
+  started?: number;
+  audioMs?: number;
   id: string;
   title: string;
   kind: string;
   excerpt: string;
+  voiceQuotes?: { ticket: string; text: string; lang: Language }[];
+  updated?: number;
+  enabled?: boolean;
+  project?: string;
 }
 declare global {
   interface Window {

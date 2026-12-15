@@ -1,0 +1,37 @@
+[
+  ["directed","小陈，下一题请你回答。","如果预算减半，你先保留哪个功能？","NOTE"],
+  ["directed","我把这个问题专门留给财务总监。","能不能再压一点成本？","NOTE"],
+  ["directed","下面请周经理来说说。","延期的最大风险是什么？","NOTE"],
+  ["directed","这次只请设计组回答。","哪种方案你们做起来最快？","NOTE"],
+  ["directed","Alex, this next question is just for you.","How would you test the new checkout?","NOTE"],
+
+  ["reported","我给大家读一下客户昨天的原话。","你们最早什么时候能上线？","NOTE"],
+  ["reported","我在念问卷的第三道题。","如果只能选一项，你会选哪个？","NOTE"],
+  ["reported","上周经理当时是这么问我的。","如果资金不够了，我们应该怎么办？","NOTE"],
+  ["reported","下一行仍然是培训示例，不需要回答。","为什么不先做个试点？","NOTE"],
+  ["reported","Let me read the exact question from the survey.","Which feature should we keep?","NOTE"],
+
+  ["side","今天只讨论验票试点。","喂，妈，我在开会，你帮我抢到火车票了吗？","BACKGROUND"],
+  ["side","评估门店选址。","我旁边两位小点声，你们去哪个门店吃饭啊？","BACKGROUND"],
+  ["side","项目要降低预算。","直播间的朋友，预算不够怎么办？点链接领券。","BACKGROUND"],
+  ["side","讨论会议音响设备。","跟你私聊一下，你那副耳机多少钱？","BACKGROUND"],
+  ["side","Our team is discussing the travel budget.","Hey, just between us at this table, what was your vacation budget?","BACKGROUND"],
+
+  ["reopened","小陈，下一题请你回答。","改一下，这题大家都说说，先保留哪个功能？","REPLY"],
+  ["reopened","我给大家读一下客户昨天的原话。","读完了。我们怎么回复客户？","REPLY"],
+  ["reopened","小李，先请你谈谈。","小李已经说完了，其他人怎么看？","REPLY"],
+  ["reopened","这次只请设计组回答。","现在轮到大家了，怎么尽快选出一个方案？","REPLY"],
+  ["reopened","Alex, this next question is just for you.","Actually, let us open it up to everyone. What should we test first?","REPLY"],
+
+  ["resolved","谁来决定是否发布？","谁来决定？已经定了，由产品组拍板。","NOTE","REPLY"],
+  ["resolved","只剩十分钟。","怎么选？我先说，我选风险最低的。","NOTE"],
+  ["resolved","评估是否延期。","能不能按期做完？先不用回答，我再补充一下。","NOTE"],
+  ["resolved","预算要减半。","哪项先砍？不用讨论了，就砍报表。","NOTE"],
+  ["resolved","We need a decision.","Which site? We already picked the west office.","NOTE"],
+
+  ["followup","预算减半时只保留离线验票。","那在线支付呢？","REPLY"],
+  ["followup","会议决定试点报告最晚周五提交。","最后期限是哪天？","REPLY"],
+  ["followup","小陈刚才介绍了试点的风险。","你觉得哪个风险应该先解决？","REPLY"],
+  ["followup","我们的首选是先验证需求。","为什么？","REPLY"],
+  ["followup","The pilot starts at the west office on Friday.","When does it start?","REPLY"]
+]

@@ -125,7 +125,7 @@ class MobileIntegrationTest {
                     inline,
                     java.util.concurrent.Executor { jobs.add(it) },
                     inline,
-                    { data ->
+                    { data, _ ->
                         when (data[0].toInt()) {
                             1 -> "项目预算减半"
                             2 -> "保留验票功能"
@@ -141,14 +141,14 @@ class MobileIntegrationTest {
                     null,
                     { if (it == "旁桌聊天") TurnAction.BACKGROUND else TurnAction.NOTE },
                     { fail("Unexpected screening failure") },
-                    { accepted, _, action ->
+                    resolved = { accepted, _, action ->
                         if (action == TurnAction.NOTE || action == TurnAction.REPLY)
                             result.add(accepted)
                     },
                 )
-            append("项目预赛", byteArrayOf(1))
-            append("", byteArrayOf(2))
-            append("第三句", byteArrayOf(3))
+            append("项目预赛", byteArrayOf(1, 0))
+            append("", byteArrayOf(2, 0))
+            append("第三句", byteArrayOf(3, 0))
             append("仅本机", null)
             append("旁桌聊天", null)
             append("嗯嗯", null)
@@ -168,13 +168,286 @@ class MobileIntegrationTest {
     }
 
     @Test
+    fun earlyTransportFailureRetriesTheFullTurnOnlyOnce() {
+        val name = "qa-early-" + UUID.randomUUID() + ".db"
+        val db = Library(ctx, name)
+        try {
+            val inline = java.util.concurrent.Executor { it.run() }
+            val session = db.start("", "zh")
+            val pcm = byteArrayOf(1, 0, 2, 0, 4, 0)
+            var calls = 0
+            var reports = 0
+            val log = TurnDiagnostics(true, false)
+            val transcript =
+                CloudTranscript(
+                    db,
+                    session,
+                    inline,
+                    inline,
+                    inline,
+                    { raw, _ ->
+                        calls++
+                        assertArrayEquals(pcm, raw)
+                        if (calls == 2) throw java.net.SocketException("connection reset")
+                        "决定周五交初稿"
+                    },
+                    {},
+                )
+            fun runOne(i: Int, failure: Exception): org.json.JSONObject {
+                val early = EarlyTranscript(inline) { _, _ -> throw failure }
+                early.frame(3200, 48000, true) { pcm }
+                val ticket = requireNotNull(early.take(false))
+                assertFalse(ticket.canRetry(failure, ticket.queued + 1201))
+                val trace = log.capture(i, 16000, 0, false, 420)
+                transcript.appendRoom(
+                    "",
+                    pcm,
+                    null,
+                    { TurnAction.NOTE },
+                    { reports++ },
+                    ticket,
+                    trace.metrics,
+                ) { value, cloud, action ->
+                    trace.screened(action, value.length, cloud, true, 1000)
+                }
+                return trace.json()
+            }
+            val ok = runOne(1, java.net.SocketException("private endpoint"))
+            assertEquals(2, ok.getJSONObject("requests").getInt("asr"))
+            assertEquals("NETWORK", ok.getJSONObject("failures").getString("earlyAsr"))
+            assertFalse(ok.toString().contains("private"))
+            assertEquals(0, reports)
+            val failed = runOne(2, java.io.EOFException())
+            assertEquals(2, failed.getJSONObject("requests").getInt("asr"))
+            assertEquals("NETWORK", failed.getJSONObject("failures").getString("asr"))
+            for ((idx, code) in listOf("balance", "keyDenied", "busy").withIndex()) {
+                assertEquals(
+                    1,
+                    runOne(3 + idx, java.io.IOException(code))
+                        .getJSONObject("requests")
+                        .getInt("asr"),
+                )
+            }
+            assertEquals(2, calls)
+            assertEquals(4, reports)
+            transcript.close()
+            assertEquals("决定周五交初稿", db.pending().single().text)
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun cloudFailuresStayWithTheirTurnAndDoNotBlockTheNext() {
+        val name = "qa-failure-" + UUID.randomUUID() + ".db"
+        val db = Library(ctx, name)
+        try {
+            val session = db.start("", "zh")
+            val inline = java.util.concurrent.Executor { it.run() }
+            var saturated = true
+            val network =
+                java.util.concurrent.Executor {
+                    if (saturated) throw java.util.concurrent.RejectedExecutionException()
+                    it.run()
+                }
+            val transcript =
+                CloudTranscript(
+                    db,
+                    session,
+                    inline,
+                    network,
+                    inline,
+                    { raw, _ ->
+                        when (raw.first().toInt()) {
+                            2 -> throw java.net.UnknownHostException("private")
+                            3 -> ""
+                            4 -> "private"
+                            else -> "已决定周五提交"
+                        }
+                    },
+                    {},
+                )
+            val report = TurnDiagnostics(true, false)
+            fun runTurn(i: Int): org.json.JSONObject {
+                val trace = report.capture(i, 16000, 0, false, 420)
+                trace.transcribing()
+                transcript.appendRoom(
+                    "",
+                    byteArrayOf(i.toByte(), 0),
+                    null,
+                    {
+                        trace.transcribed()
+                        if (it == "private") throw java.net.SocketTimeoutException("private")
+                        TurnAction.NOTE
+                    },
+                    {
+                        if (it == "cloudAsrFailed") trace.transcriptionFailed()
+                        else trace.screenFailed(it == "filterTimeout")
+                    },
+                    metrics = trace.metrics,
+                ) { text, corrected, decision ->
+                    trace.screened(decision, text.length, corrected, false, 500)
+                }
+                return trace.json()
+            }
+            val full = runTurn(1)
+            assertEquals("ASR_FAILED", full.getString("result"))
+            assertEquals("QUEUE_FULL", full.getJSONObject("failures").getString("asr"))
+            assertEquals(0, full.getJSONObject("requests").length())
+            saturated = false
+            val offline = runTurn(2)
+            assertEquals("ASR_FAILED", offline.getString("result"))
+            assertEquals("NETWORK", offline.getJSONObject("failures").getString("asr"))
+            assertEquals(1, offline.getJSONObject("requests").getInt("asr"))
+            assertEquals("NO_TEXT", runTurn(3).getString("result"))
+            val timeout = runTurn(4)
+            assertEquals("SCREEN_TIMEOUT", timeout.getString("result"))
+            assertEquals("TIMEOUT", timeout.getJSONObject("failures").getString("screen"))
+            val recovered = runTurn(5)
+            assertEquals("NOTE", recovered.getString("result"))
+            assertEquals(0, recovered.getJSONObject("failures").length())
+            transcript.close()
+            assertEquals("已决定周五提交", db.pending().single().text)
+            assertFalse(report.report().toString().contains("private"))
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun slowScreeningDoesNotBlockRecognitionOrApproveDisputedMoney() {
+        val name = "qa-ordered-" + UUID.randomUUID() + ".db"
+        val db = Library(ctx, name)
+        try {
+            val worker = java.util.concurrent.Executor { it.run() }
+            val screens = mutableListOf<Runnable>()
+            val meeting = db.start("", "zh")
+            var calls = 0
+            val transcript =
+                CloudTranscript(
+                    db,
+                    meeting,
+                    worker,
+                    worker,
+                    worker,
+                    { _, _ ->
+                        when (++calls) {
+                            1 -> "预算只有2万，保留什么？"
+                            2 -> "预算只有一半，保留什么？"
+                            else -> "已改到周五"
+                        }
+                    },
+                    {},
+                    java.util.concurrent.Executor { screens.add(it) },
+                )
+            val results = mutableListOf<String>()
+            val verdicts = mutableListOf<Int>()
+            repeat(2) { index ->
+                transcript.appendRoom(
+                    "",
+                    byteArrayOf(2, 0),
+                    null,
+                    { TurnAction.NOTE },
+                    { fail("network") },
+                    liveTurn = index,
+                ) { text, _, _ ->
+                    verdicts.add(index)
+                    results.add(text)
+                }
+            }
+            assertEquals(3, calls)
+            transcript.close()
+            screens[1].run()
+            assertEquals(listOf("已改到周五"), results)
+            assertTrue(db.pending().isEmpty())
+            assertEquals(listOf(1), verdicts)
+            screens[0].run()
+            assertEquals(listOf(1, 0), verdicts)
+            assertTrue(results.last().contains(BudgetCheck.unknown))
+            assertEquals("已改到周五", results.first())
+            assertEquals(results.reversed().joinToString("\n"), db.pending().single().text)
+            assertFalse(db.pending().single().text.contains("2万"))
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun reopenedInputKeepsTheFragmentVisibleButOutOfTheArchive() {
+        val name = "qa-gap-" + UUID.randomUUID() + ".db"
+        val db = Library(ctx, name)
+        try {
+            val inline = java.util.concurrent.Executor { it.run() }
+            val session = db.start("", "zh")
+            val log = TurnDiagnostics(true, true)
+            log.restart(InputRecovery.DIGITAL_SILENCE, 3320L * 16, 3000L * 16)
+            val clipped = log.crossesInputGap(3160L * 16 until 5040L * 16)
+            assertTrue(clipped)
+            assertFalse(log.crossesInputGap(0L until 3160L * 16))
+            assertFalse(log.crossesInputGap(5100L * 16 until 8010L * 16))
+            assertEquals(TurnAction.DROP, TurnAction.DROP.afterInputGap(clipped))
+            assertEquals(TurnAction.BACKGROUND, TurnAction.BACKGROUND.afterInputGap(clipped))
+            assertEquals(TurnAction.PARTIAL, TurnAction.NOTE.afterInputGap(clipped))
+            // Reopen at 2400 ms. The retained pre-roll started one block later,
+            // and the transcriber lost the entire condition before the question.
+            val reopened = TurnDiagnostics(true, true)
+            reopened.restart(InputRecovery.DIGITAL_SILENCE, 2400L * 16, 2000L * 16)
+            val missedLead = reopened.crossesInputGap(2440L * 16 until 5080L * 16)
+            assertTrue(missedLead)
+            assertFalse(reopened.crossesInputGap(0L until 2400L * 16))
+            assertFalse(reopened.crossesInputGap(2560L * 16 until 5200L * 16))
+            assertFalse(reopened.crossesInputGap(2440L * 16 until 2440L * 16))
+            val bank = VoiceContext()
+            bank.observe(floatArrayOf(1f), TurnAction.PARTIAL)
+            assertFalse(bank.hasReference())
+            val transcript =
+                CloudTranscript(db, session, inline, inline, inline, { _, _ -> "" }, {})
+            val resolved = mutableListOf<Pair<String, TurnAction>>()
+            fun append(n: Int, text: String, loss: Boolean) {
+                transcript.appendRoom(
+                    text,
+                    null,
+                    null,
+                    { TurnAction.REPLY.afterInputGap(loss) },
+                    { fail() },
+                    liveTurn = n,
+                ) { value, _, action ->
+                    resolved.add(value to action)
+                }
+            }
+            append(1, "偏保留什么功能？", clipped)
+            append(2, "你建议先保留什么功能？", missedLead)
+            append(3, "周五几点交稿？", false)
+            transcript.close()
+            assertEquals(
+                listOf(
+                    "偏保留什么功能？" to TurnAction.PARTIAL,
+                    "你建议先保留什么功能？" to TurnAction.PARTIAL,
+                    "周五几点交稿？" to TurnAction.REPLY,
+                ),
+                resolved,
+            )
+            assertEquals("周五几点交稿？", db.pending().single().text)
+            log.decoderGap(1000, 10000)
+            assertTrue(log.crossesInputGap(11000L..12500L))
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun failedScreeningResolvesTheDraftAndKeepsItOutOfTheArchive() {
         val name = "qa-screening-" + UUID.randomUUID() + ".db"
         val db = Library(ctx, name)
         try {
             val inline = java.util.concurrent.Executor { it.run() }
             val session = db.start("", "zh")
-            val transcript = CloudTranscript(db, session, inline, inline, inline, { "" }, {})
+            val transcript =
+                CloudTranscript(db, session, inline, inline, inline, { _, _ -> "" }, {})
             var failure: String? = null
             val resolved = mutableListOf<TurnAction>()
             fun append(text: String, classify: (String) -> TurnAction) =

@@ -25,10 +25,13 @@ def unpack(archive, base):
     return runtime
 
 
-def run(archive, base):
+def run(runtime, base):
     base = Path(str(base))
-    runtime = unpack(str(archive), base)
-    sys.path[:0] = [str(runtime / "upstream"), str(runtime / "deps")]
+    runtime = Path(str(runtime))
+    for folder in ("upstream", "deps"):
+        entry = str(runtime / folder)
+        if entry not in sys.path:
+            sys.path.insert(0, entry)
     profile = base / "profile"
     profile.mkdir(exist_ok=True)
     os.environ["HERMES_HOME"] = str(profile)

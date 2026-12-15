@@ -98,6 +98,7 @@ class AudioContinuityTest {
     @Test
     fun repeatedQuestionReachesRecorderAndDecoder() {
         val ins = InstrumentationRegistry.getInstrumentation()
+        val hum = InstrumentationRegistry.getArguments().getString("hum") == "true"
         val loops = InstrumentationRegistry.getArguments().getString("continuity")?.toInt() ?: 0
         assumeTrue(loops > 0)
         val ctx = ins.targetContext
@@ -111,6 +112,13 @@ class AudioContinuityTest {
         val dir = File(ctx.cacheDir, "qa-${UUID.randomUUID()}")
         val parts = mutableListOf<AudioPart>()
         val clipSamples = mutableListOf<Int>()
+        val levels = mutableListOf<Int>()
+        val spans = mutableListOf<org.json.JSONObject>()
+        fun rms(block: ShortArray, n: Int): Int {
+            var energy = 0L
+            for (i in 0 until n) energy += block[i].toLong() * block[i]
+            return kotlin.math.sqrt(energy.toDouble() / n).toInt()
+        }
         var saved = 0L
         var state = ""
         val writer =
@@ -142,6 +150,9 @@ class AudioContinuityTest {
                     // During the next utterance, hold the decoder longer than the mic ring buffer.
                     if (clipSamples.isEmpty()) Thread.sleep(5000)
                     clipSamples.add(pcm.size / 2)
+                    spans.add(
+                        obj("sentFrom" to range.first / 16, "sentUntil" to (range.last + 1) / 16)
+                    )
                 }
             }
         lateinit var capture: Capture
@@ -151,7 +162,14 @@ class AudioContinuityTest {
                 events,
                 retain = { block, n ->
                     writer.offer(block, n)
-                    if ((0 until n).any { abs(block[it].toInt()) > 500 }) {
+                    // A 390-peak sine is amplified to ~780 by the emulator.
+                    // Keep the original no-hum check and independently match
+                    // the full input and AAC envelopes against each clean question.
+                    val level = rms(block, n)
+                    levels.add(level)
+                    val present =
+                        if (hum) level > 900 else (0 until n).any { abs(block[it].toInt()) > 500 }
+                    if (present) {
                         if (last == 0L || samples - last > 8000) voiced.add(0)
                         voiced[voiced.lastIndex] += n
                         last = samples + n
@@ -176,7 +194,31 @@ class AudioContinuityTest {
             } finally {
                 writer.finish()
             }
-            val decodedMs = parts.sumOf { decodedVoicedMs(it.file) }
+            val decoded = java.io.ByteArrayOutputStream()
+            val decodedMs = parts.sumOf { decodedVoicedMs(it.file, decoded) }
+            val buffer =
+                java.nio.ByteBuffer.wrap(decoded.toByteArray())
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .asShortBuffer()
+            val output = mutableListOf<Int>()
+            val block = ShortArray(640)
+            while (buffer.hasRemaining()) {
+                val n = minOf(buffer.remaining(), block.size)
+                buffer.get(block, 0, n)
+                output.add(rms(block, n))
+            }
+            File(ctx.cacheDir, "qa-continuity.json")
+                .writeText(
+                    obj(
+                            "read" to samples,
+                            "saved" to saved,
+                            "parts" to org.json.JSONArray(parts.map { it.count }),
+                            "clips" to jsonList(spans),
+                            "input" to org.json.JSONArray(levels),
+                            "decoded" to org.json.JSONArray(output),
+                        )
+                        .toString()
+                )
             val info =
                 "decodedMs=$decodedMs, voicedMs=${voiced.map { it/16 }}, clipSamples=$clipSamples, saved=$saved, read=$samples, segments=${parts.map { it.count }}"
             android.util.Log.i("CueContinuity", info)

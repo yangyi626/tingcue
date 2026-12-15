@@ -7,11 +7,56 @@ internal object ReplyReview {
             """[?？]|什么|怎么|为什么|如何|哪[一个项种些]|多少|能否|能不能|怎么办|谁来|你[们]?(?:觉得|认为|建议|看呢)|大家(?:觉得|认为|建议)|请.{0,5}(?:谈谈|说说)|(?:吗|呢)[。！\s]*$|\b(?:what|why|how|where|which|when|who|can you|could you|should we|would you)\b""",
             RegexOption.IGNORE_CASE,
         )
+    // A clipped heading can match a source perfectly without asking a question.
+    private val heading =
+        Regex(
+            """^(?:(?:我们的|本次的?|这次的?|关于|说到)[\u4e00-\u9fff]{0,8}(?:报告|计划|预算|安排|项目|进度|方案|情况|问题|发言|建议)|(?:our|the|about the) (?:[a-z]+ ){0,2}(?:report|budget|project|proposal|schedule))[。.!！,，…]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+    private val agenda = Regex("""^(?:评估|讨论|分析|核对)(?:是否|能否)?[\p{IsHan}]{2,9}[。.]?$""")
+    private val headingRequest = Regex("""哪|几|谁|请|能否|说说|谈谈|推荐|需要|给出|介绍|安排一下|选[择出]|有没有|要不要""")
     private val unfinished =
         Regex(
             """(?:还没[说讲]完|先别(?:回答|回应|插话)|让我(?:先)?[说讲]完|你建议|你觉得|你认为|你说|应该|should we|could you|let me finish)[。？！?!\s]*$""",
             RegexOption.IGNORE_CASE,
         )
+
+    // A transitive request without its object is not enough to choose a feature,
+    // amount or date. Do not match an ordinary yes/no or an explicit alternative.
+    private val unfinishedChoice =
+        Regex(
+            """(?:^|[，,。！？\s]|[半后时])(?:(?:你|您|你们|大家)(?:建议|觉得|认为)(?:我们)?(?:应该)?|我们应该)(?:优先|先)?(?:保留|削减|取消|选择|去掉|放弃|推进|解决|交给|改到)[。.!！,，…\s]*$|(?:^|[,，.!?]\s*)(?:do you (?:suggest|recommend) (?:keeping|cutting|removing)|should we (?:prioritize|keep|remove|cut))[.!…,\s]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    private val bareLabel =
+        Regex(
+            """^(?:(?:方案|项目|选项|计划|路线|小组)\s*[甲乙丙丁戊己庚辛壬癸一二三四五六七八九十A-Z0-9]|(?:plan|option|proposal|project|team)\s+[a-z0-9])[。.!！,，…]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+    private val unfinishedPreference =
+        Regex(
+            """(?:我(?:更)?(?:习惯|希望|喜欢|倾向于)(?:发言时)?先(?:说|讲|给)(?:的是)?|\bI (?:prefer|like) to (?:lead|start) with)[。.!！,，…]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    // Only used together with a matching recorder restart. "Plan A" can be a
+    // perfectly good answer to the preceding question.
+    fun possibleFragment(text: String, recent: String): Boolean {
+        val words = text.trim()
+        return unfinishedPreference.containsMatchIn(words) ||
+            (bareLabel.matches(words) &&
+                !possibleRequest.containsMatchIn(recent.substringAfterLast('\n')))
+    }
+
+    fun lostTail(text: String, pcm: ByteArray): Boolean {
+        // Inspect the captured PCM, before ASR padding. Silence alone is common
+        // after a complete sentence. Only quarantine a matching cut-off request.
+        val bytes = 320 * 32
+        if (pcm.size < bytes || !unfinishedChoice.containsMatchIn(text)) return false
+        for (i in pcm.size - bytes until pcm.size) if (pcm[i].toInt() != 0) return false
+        return true
+    }
 
     // Preserve a NOTE on explicit vocatives. Rechecking only the last
     // question tends to lose the addressee at the start of a long turn.
@@ -20,23 +65,92 @@ internal object ReplyReview {
             """(?:^|[，,。！？\s])(?:[小老阿][\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{1,3}(?:经理|总监|主任|总|老师|同学|工|博士|女士|先生))\s*(?:[，,：:]|请|您|你|来谈|来说)"""
         )
 
+    private val invited =
+        Regex(
+            """(?:请|由|让)(?:[小老阿][\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{1,3}(?:经理|总监|主任|总|老师|同学|工|博士|女士|先生))[,，\s]*(?:来|先|再|您|你)?(?:回答|发言|介绍|说说|谈谈|讲讲|分享|补充)"""
+        )
+
+    private val englishName =
+        Regex(
+            """^(?:[A-Z][a-z]{1,24})(?:\s+[A-Z][a-z]{1,24})?[,，]\s*(?i:could you|can you|would you|please|what do you|how would you)\b"""
+        )
+    private val openGroup = Regex("大家|各位|你们|\\b(everyone|anyone)\\b", RegexOption.IGNORE_CASE)
+
+    private val answeredLocation =
+        Regex(
+            """[？?]\s*(?:(?:就|是)在[\p{IsHan}A-Za-z0-9]{1,18}|(?i:it(?:'s| is) (?:in|on|at) [^?!.]{1,48}))[。.!！\s]*$"""
+        )
+
     private val ownAnswer =
         Regex(
-            """我(?:个人)?(?:觉得|认为|建议|选|的看法|会先)|我来回答|答案是|就够了|已经决定|(?:^|\s)(?:I think|I would|my answer is)\b""",
+            """我(?:个人)?(?:觉得|认为|建议|选|的看法|会先)|我来回答|答案是|就够了|已经决定|已经定了|不用讨论了|(?:^|[.?!])\s*(?:we|I) already (?:picked|decided|chose)\b|(?:^|\s)(?:I think|I would|my answer is)\b""",
             RegexOption.IGNORE_CASE,
         )
 
+    // A second model call may recover a missed opportunity, but a mistaken
+    // REPLY must not overrule a clear addressee or an explicit self-answer.
+    fun hasVeto(text: String): Boolean {
+        if (answeredLocation.containsMatchIn(text)) {
+            val tail =
+                text
+                    .substringAfterLast('？')
+                    .substringAfterLast('?')
+                    .trim()
+                    .trimEnd('。', '.', '！', '!')
+            if (
+                !possibleRequest.containsMatchIn(tail) &&
+                    !Regex("谁|哪|何时|几|是否|怎么办|可否|怎么").containsMatchIn(tail)
+            )
+                return true
+        }
+        if (unfinished.containsMatchIn(text) || unfinishedChoice.containsMatchIn(text)) return true
+        val last = possibleRequest.findAll(text).lastOrNull()
+        if (last == null && agenda.matches(text.trim()) && !headingRequest.containsMatchIn(text))
+            return true
+        if (last == null && heading.matches(text.trim()) && !headingRequest.containsMatchIn(text))
+            return true
+        val guest = invited.findAll(text).lastOrNull()
+        if (guest != null && !openGroup.containsMatchIn(text.substring(guest.range.last + 1)))
+            return true
+        val name = englishName.find(text.trim())
+        if (
+            name != null &&
+                text.trim().substringBefore(',') !in
+                    setOf(
+                        "Okay",
+                        "Well",
+                        "So",
+                        "Then",
+                        "Now",
+                        "Yes",
+                        "No",
+                        "Hi",
+                        "Hello",
+                        "Thanks",
+                        "Please",
+                        "Instead",
+                        "Finally",
+                        "Everyone",
+                        "Team",
+                        "Folks",
+                        "Guys",
+                    )
+        )
+            return true
+        val vocative = addressed.findAll(text).lastOrNull()
+        if (vocative != null && !openGroup.containsMatchIn(text.substring(vocative.range.last + 1)))
+            return true
+        return last != null && ownAnswer.containsMatchIn(text.substring(last.range.last + 1))
+    }
+
     private fun eligible(text: String): Boolean {
-        if (unfinished.containsMatchIn(text) || addressed.containsMatchIn(text)) return false
-        // Keep a note if the speaker answered their own question, but allow
-        // a new invitation after their answer.
-        val lastRequest = possibleRequest.findAll(text).lastOrNull() ?: return false
-        return !ownAnswer.containsMatchIn(text.substring(lastRequest.range.last + 1))
+        return !hasVeto(text) && possibleRequest.containsMatchIn(text)
     }
 
     fun retryAfterWait(text: String, alreadyRetried: Boolean) = !alreadyRetried && eligible(text)
 
     fun decide(text: String, initial: TurnAction, review: () -> TurnAction): TurnAction {
+        if (initial == TurnAction.REPLY && hasVeto(text)) return TurnAction.NOTE
         if (initial != TurnAction.NOTE || !eligible(text)) return initial
         // A review timeout cannot erase a valid transcript or force a reply.
         return try {

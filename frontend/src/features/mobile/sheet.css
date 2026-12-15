@@ -1,0 +1,363 @@
+/* Native dialog top layer keeps the tab bar and fixed controls inert. */
+html:has(.tcSheet[open]) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.mobileApp .pickerRow,
+.mobileApp .pickerRow:hover:not(:disabled) {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  text-align: left;
+  color: var(--ink);
+}
+.mobileApp .pickerRow + .pickerRow {
+  border-top: 1px solid var(--line);
+}
+.mobileApp .sheetField {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 45px;
+  min-width: 0;
+  text-align: left;
+  font-size: 15px;
+  font-weight: 450;
+  background: #f6f8fd;
+  border: 1px solid #e3e9f4;
+  color: var(--ink);
+  border-radius: 12px;
+  padding: 9px 12px;
+}
+.mobileApp .sheetField span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mobileApp .sheetField svg {
+  color: var(--muted);
+}
+.mobileApp .sheetField[aria-expanded="true"] {
+  border-color: #92afff;
+  background: #eff4ff;
+}
+.mobileApp .prefEditor .fieldBlock {
+  min-width: 0;
+}
+.mobileApp .pickerRow:active,
+.mobileApp .interfaceSwitch:active,
+.mobileApp .sheetField:active {
+  background-color: #eef4ff;
+}
+.mobileApp button:focus:not(:focus-visible) {
+  outline: 0;
+}
+.mobileApp button:focus-visible,
+.mobileApp .sheetSearch input:focus-visible {
+  outline: 2px solid #3566ef;
+  outline-offset: 2px;
+}
+.mobileApp .tcSheet {
+  position: fixed;
+  inset: auto 0 0;
+  margin: 0 auto;
+  padding: 0;
+  color: var(--ink);
+  border: 0;
+  border-radius: 28px 28px 0 0;
+  width: min(100%, 540px);
+  max-width: none;
+  max-height: none;
+  background: white;
+  box-shadow: 0 -12px 50px #0c1c4014;
+  text-align: left;
+  font-size: 15px;
+  font-weight: 400;
+}
+.tcSheet::backdrop {
+  background: #11224166;
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+.tcSheet .tcSheet::backdrop {
+  background: #11224140;
+}
+.tcSheet .sheetBody {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 22px 20px calc(26px + env(safe-area-inset-bottom));
+  max-height: 88vh;
+  max-height: 88dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  background: linear-gradient(158deg, #f3f7ff 0px, #fff 168px);
+}
+.tcSheet .sheetHead {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  justify-content: space-between;
+}
+.mobileApp .tcSheet .sheetHead h2 {
+  margin: 0;
+  font-size: 21px;
+  line-height: 1.4;
+  font-weight: 700;
+  letter-spacing: -0.35px;
+  color: var(--ink);
+}
+.mobileApp .tcSheet .sheetClose {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  background: #e9eff9;
+  color: #4a5a76;
+  margin: 0;
+  border: 0;
+}
+.mobileApp .tcSheet .sheetHint {
+  margin: -8px 0 2px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #586985;
+  overflow: auto;
+}
+.sheetChoices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 4px;
+  min-height: 56px;
+}
+.mobileApp .tcSheet .sheetChoice {
+  display: flex;
+  flex: none;
+  gap: 13px;
+  align-items: center;
+  text-align: left;
+  min-height: 68px;
+  border: 1px solid #e6ebf4;
+  border-radius: 18px;
+  background: #fff;
+  padding: 13px 15px;
+  color: var(--ink);
+  margin: 0;
+}
+.mobileApp .tcSheet .sheetChoice:hover:not(:disabled) {
+  background: #f4f7ff;
+}
+.mobileApp .sheetChoice:focus-visible {
+  outline-offset: -3px;
+}
+.sheetSymbol,
+.sheetCheck {
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.sheetSymbol {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: #eef3ff;
+  color: #3a60d1;
+  font-weight: 650;
+  font-size: 17px;
+}
+.sheetCheck {
+  margin-left: auto;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  border: 1.6px solid #ccd5e5;
+}
+.sheetCheck svg {
+  stroke-width: 3;
+}
+.choiceCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.choiceCopy strong {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.mobileApp .sheetChoice .choiceCopy small {
+  font-size: 12.5px;
+  color: #5f6e88;
+  font-weight: 400;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.mobileApp .tcSheet .sheetChoice[aria-checked="true"] {
+  background: #edf3ff;
+  border-color: #87a8fe;
+  color: #1c4dd9;
+}
+.sheetChoice[aria-checked="true"] .sheetSymbol {
+  background: linear-gradient(145deg, #428aff, #304ff2);
+  color: white;
+  box-shadow: 0 3px 8px #2858ee26;
+}
+.sheetChoice[aria-checked="true"] .sheetCheck {
+  background: var(--blue);
+  color: white;
+  border-color: var(--blue);
+}
+.sheetSearch {
+  position: relative;
+}
+.sheetSearch svg {
+  position: absolute;
+  left: 12px;
+  top: 13px;
+  color: #7584a1;
+}
+.mobileApp .sheetSearch input {
+  padding-left: 38px;
+  height: 44px;
+}
+.sheetActions {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 12px;
+}
+.mobileApp .tcSheet .sheetActions button {
+  color: #384b6a;
+  background: #eff3fa;
+  border: 0;
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0;
+  min-height: 49px;
+  padding: 9px;
+  border-radius: 15px;
+}
+.mobileApp .tcSheet .sheetActions .sheetDanger {
+  background: #d32b4c;
+  color: white;
+}
+.mobileApp .tcSheet.reader .sheetHead {
+  padding: 0 18px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.mobileApp .tcSheet.reader .sheetBody {
+  padding-inline: 0;
+  gap: 0;
+}
+.mobileApp .tcSheet.reader .sheetClose {
+  width: auto;
+  padding: 0 14px;
+  border-radius: 14px;
+  color: var(--blue);
+  background: #e9efff;
+  font-size: 14px;
+}
+.mobileApp .tcSheet.reader .readerText {
+  font-size: 16px;
+  color: var(--ink);
+}
+.mobileApp .tcSheet.reader .sourceHistory summary {
+  min-height: 46px;
+  color: #2e58cd;
+}
+.mobileApp .tcSheet.reader .sourceHistory details {
+  border-top-color: var(--line);
+}
+@media (max-width: 360px) {
+  .tcSheet .sheetBody {
+    padding-inline: 15px;
+  }
+  .mobileApp .tcSheet .sheetChoice {
+    gap: 10px;
+    padding: 12px;
+  }
+  .sheetSymbol {
+    width: 36px;
+    height: 36px;
+    border-radius: 12px;
+  }
+}
+@media (min-width: 650px) {
+  .mobileApp .tcSheet {
+    inset: 0;
+    margin: auto;
+    border-radius: 26px;
+    max-width: calc(100vw - 40px);
+  }
+  .mobileApp .tcSheet.reader {
+    width: 620px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tcSheet[open] {
+    animation: tcIn 0.2s cubic-bezier(0.18, 0.8, 0.35, 1);
+  }
+  .tcSheet[open]::backdrop {
+    animation: tcShade 0.16s ease-out;
+  }
+  @keyframes tcIn {
+    from {
+      opacity: 0.3;
+      transform: translateY(28px);
+    }
+  }
+  @keyframes tcShade {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
+.mobileApp .tcSheet .sheetBody {
+  line-height: 1.45;
+}
+
+.mobileApp .tcSheet .sheetClose::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.mobileApp .tcSheet .sheetClose {
+  position: relative;
+}
+.mobileApp .tcSheet .sheetHead {
+  flex-shrink: 0;
+}
+.mobileApp .tcSheet .sheetSearch {
+  flex-shrink: 0;
+}
+
+.mobileApp .tcSheet .sheetActions .applyMeeting {
+  color: white;
+  background: #2858ee;
+}
+.mobileApp .tcSheet .fieldLabel {
+  font-size: 14px;
+  color: var(--ink);
+}
+.mobileApp .tcSheet .fieldBlock {
+  min-height: fit-content;
+}
+.mobileApp .tcSheet input:focus-visible {
+  outline: 2px solid #3566ef;
+  outline-offset: 1px;
+}

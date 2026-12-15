@@ -4,10 +4,12 @@ SPDX-License-Identifier: AGPL-3.0-only
 https://github.com/yangyi626/tingcue
 
 Third-party components
+GTCRN (MIT), Copyright (c) 2024 Rong Xiaobin. License in assets/denoise/LICENSE. https://github.com/Xiaobin-Rong/gtcrn
 Silero VAD (MIT), license in assets/vad/LICENSE. https://github.com/snakers4/silero-vad
 The mobile controller implements TingCue's task-specific coaching, recall and speaking-profile behavior. No Hermes or WeKnora server is packaged.
 Chinese overlapping Han-pair tokenization follows Tencent WeKnora v0.9.1 (MIT; see accompanying license).
 Sherpa-onnx Android v2.0.3 (Apache-2.0) https://github.com/k2-fsa/sherpa-onnx
+pyannote segmentation 3.0 (MIT), ONNX Community conversion https://huggingface.co/onnx-community/pyannote-segmentation-3.0. See pyannote-LICENSE.txt.
 ONNX Runtime (MIT) https://github.com/microsoft/onnxruntime
 AndroidX bundled SQLite (Apache-2.0; SQLite public domain) https://developer.android.com/jetpack/androidx/releases/sqlite
 PDFBox Android (Apache-2.0) https://github.com/TomRoush/PdfBox-Android

@@ -14,6 +14,58 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RecordingTest {
     @Test
+    fun aacKeepsTheLastVoicedFramesAtEverySegmentBoundary() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        for (tail in listOf(16 * 1024, 16 * 1024 + 1, recordingRate + 117, 17 * 1024 - 1)) {
+            val dir = File(ctx.cacheDir, "tone-" + UUID.randomUUID())
+            val parts = mutableListOf<AudioPart>()
+            val source = ShortArray(segmentSamples + tail)
+            for (end in listOf(segmentSamples, source.size)) {
+                // Two separated bursts, the second ends on the very last sample.
+                for (i in (end - 6400) until end) if (i < end - 4800 || i >= end - 1280)
+                    source[i] =
+                        (9000 * kotlin.math.sin(i * 2.0 * Math.PI * 725 / recordingRate))
+                            .toInt()
+                            .toShort()
+            }
+            try {
+                val writer = RecordingWriter(dir, { parts.add(it) }, { _, _ -> })
+                try {
+                    assertTrue(writer.offer(source, source.size))
+                } finally {
+                    writer.finish()
+                }
+                assertEquals(listOf(segmentSamples, tail), parts.map { it.count })
+                val checks = mutableListOf<Int>()
+                for (part in parts) {
+                    val bytes = java.io.ByteArrayOutputStream()
+                    AudioContinuityTest().decodedVoicedMs(part.file, bytes)
+                    val pcm =
+                        java.nio.ByteBuffer.wrap(bytes.toByteArray())
+                            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                            .asShortBuffer()
+                    val data = ShortArray(pcm.remaining())
+                    pcm.get(data)
+                    val first = data.indexOfFirst { kotlin.math.abs(it.toInt()) > 2000 }
+                    val last = data.indexOfLast { kotlin.math.abs(it.toInt()) > 2000 }
+                    val span = last - first + 1
+                    android.util.Log.i(
+                        "CueTailCheck",
+                        "in=${part.count},decoded=${data.size},first=$first,last=$last,span=$span",
+                    )
+                    checks.add(span)
+                }
+                for (length in checks) assertTrue(
+                    "Expected bursts spanning 400 ms, got $checks samples",
+                    length in 6240..6560,
+                )
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
     fun delayedSealDoesNotLoseTheNextFiveSeconds() {
         val dir =
             File(

@@ -49,6 +49,72 @@ class ListeningTest {
     }
 
     @Test
+    fun noPhantomAsrForFaintStartupAndQuietSpeechStillSurvives() {
+        val floor = ShortArray(question.size) { (question[it].toInt() / 2048).toShort() }
+        val voice = ShortArray(question.size) { (question[it].toInt() / 128).toShort() }
+        val sent = mutableListOf<ByteArray>()
+        var first = 0
+        val early =
+            EarlyTranscript(java.util.concurrent.Executor { it.run() }) { pcm, _ ->
+                sent.add(pcm)
+                "synthetic"
+            }
+        val capture =
+            Capture(
+                ctx,
+                object : CaptureEvents {
+                    override fun ready() {}
+
+                    override fun onset() {
+                        first++
+                    }
+
+                    override fun final(
+                        end: Long,
+                        continued: Boolean,
+                        pcm: ByteArray,
+                        range: LongRange,
+                    ) {
+                        val pending = early.take(continued)
+                        if (pending == null || pending.token.cancelled) sent.add(asrInput(pcm))
+                    }
+                },
+            )
+        capture.earlyTranscript = early
+        val input =
+            floor +
+                ShortArray(recordingRate) +
+                voice +
+                ShortArray(recordingRate) +
+                floor +
+                ShortArray(recordingRate)
+        val split = (floor.size + recordingRate + voice.size + recordingRate)
+        var i = 0
+        var cut = false
+        capture.decodeFrames {
+            if (i == input.size) null
+            else if (i == split && !cut) {
+                cut = true
+                Frame(ShortArray(0), 0, 0, i.toLong())
+            } else {
+                val n = minOf(640, (if (i < split) split else input.size) - i)
+                val audio = input.copyOfRange(i, i + n)
+                Frame(audio, n, 0, i.toLong()).also { i += n }
+            }
+        }
+        assertEquals(1, first)
+        assertEquals(1, sent.size)
+        val raw = ByteBuffer.wrap(sent.single()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val actual = ShortArray(raw.remaining()) { raw.get() }
+        fun trim(data: ShortArray) =
+            data.copyOfRange(
+                data.indexOfFirst { it.toInt() != 0 },
+                data.indexOfLast { it.toInt() != 0 } + 1,
+            )
+        assertArrayEquals(trim(voice), trim(actual))
+    }
+
+    @Test
     fun separateTwoQuestionsOverContinuousHum() {
         val input =
             ShortArray(24 * recordingRate) {
@@ -73,6 +139,24 @@ class ListeningTest {
     }
 
     @Test
+    fun humStartingAfterDeviceNoiseIsNotAQuestion() {
+        val unwanted = mutableListOf<String>()
+        for (start in listOf(160, 280, 360, 480)) for (frequency in listOf(150, 180, 220)) {
+            val input =
+                ShortArray(2 * recordingRate) { i ->
+                    if (i < start * 16) ((i * 13) % 15 - 7).toShort()
+                    else
+                        (780 * sin(2 * Math.PI * frequency * (i - start * 16) / recordingRate))
+                            .toInt()
+                            .toShort()
+                }
+            val ended = replay(input)
+            if (ended.isNotEmpty()) unwanted.add("$start/$frequency=$ended")
+        }
+        assertTrue(unwanted.toString(), unwanted.isEmpty())
+    }
+
+    @Test
     fun steadyHumWithoutSpeechProducesNoTurn() {
         val input =
             ShortArray(9 * recordingRate) {
@@ -80,6 +164,43 @@ class ListeningTest {
             }
         assertTrue(replay(input).isEmpty())
         assertEquals(0, onsets)
+    }
+
+    @Test
+    fun openingDeviceIsNotEvidenceOfMicrophoneData() {
+        val h = ListeningHealth()
+        h.opened(100)
+        assertEquals("STARTING", h.state(2600))
+        assertEquals("NO_FRAMES", h.state(2601))
+        h.read(640, 640, 2800)
+        assertEquals("STARTING", h.state(2800))
+        assertTrue(h.metrics().isNull("firstSignalMs"))
+        h.read(1280, 0, 2840)
+        h.read(1920, 0, 2880)
+        assertEquals("LISTENING", h.state(2880))
+        assertEquals(2700, h.metrics().getInt("firstFrameMs"))
+        assertEquals(2740, h.metrics().getInt("firstSignalMs"))
+    }
+
+    @Test
+    fun firstNonzeroFrameIsNotProofOfAnOpenAudioPath() {
+        val h = ListeningHealth()
+        h.opened(0)
+        h.read(640, 0, 40, true)
+        assertEquals("STARTING", h.state(40))
+        assertEquals(40, h.metrics().getInt("firstSignalMs"))
+        assertTrue(h.metrics().isNull("firstLevelMs"))
+        h.read(48000, 0, 3000, true)
+        h.frame(48000, 640, false)
+        assertEquals("FAINT", h.state(3000))
+        h.read(48640, 0, 3040, false)
+        assertEquals("LISTENING", h.state(3040))
+        h.reopened()
+        h.read(49280, 0, 3080, true)
+        assertEquals("STARTING", h.state(3080))
+        h.read(49920, 0, 3120, false)
+        assertEquals("LISTENING", h.state(3120))
+        assertEquals(3040, h.metrics().getInt("firstLevelMs"))
     }
 
     @Test
@@ -102,6 +223,72 @@ class ListeningTest {
         assertEquals(3000, info.getInt("longestZeroMs"))
         assertEquals(6000, info.getInt("lastSpeechMs"))
         assertEquals(40, info.getInt("speechMs"))
+    }
+
+    @Test
+    fun suppressedRestartCanRecoverAfterTheRestrictionEnds() {
+        val watchdog = InputWatchdog()
+        val muteChecks = mutableListOf<Long>()
+        val restarts = mutableListOf<Long>()
+        val zeros = ShortArray(640)
+        for (frame in 1..500) {
+            val now = 40L * frame
+            if (
+                watchdog.shouldRestart(zeros, 640, now) {
+                    muteChecks.add(now)
+                    now < 6000L
+                }
+            )
+                restarts.add(now)
+        }
+        assertEquals(1, restarts.size)
+        assertTrue(restarts.single() in 6000L..7500L)
+        assertTrue(muteChecks.size in 2..6)
+    }
+
+    @Test
+    fun quietInputInspectionIsBoundedAndCannotFailCapture() {
+        val health = ListeningHealth()
+        var calls = 0
+        fun frame(i: Int, quiet: Boolean) {
+            health.read(i * 640L, 0, i * 40L, quiet) {
+                if (++calls == 1) throw SecurityException("private")
+                InputPolicy.SILENCED
+            }
+        }
+        for (i in 1..74) frame(i, true)
+        assertEquals(0, calls)
+        for (i in 75..100) frame(i, true)
+        assertEquals(1, calls)
+        assertEquals("UNKNOWN", health.metrics().getString("faintPolicy"))
+        assertFalse(health.metrics().toString().contains("private"))
+        frame(101, false)
+        for (i in 102..205) frame(i, true)
+        assertEquals(2, calls)
+        assertEquals("SILENCED", health.metrics().getString("faintPolicy"))
+        assertEquals(listOf(QuietSpan(101 * 640L, 201 * 640L, false)), health.bookmarks(201 * 640L))
+        assertTrue(health.bookmarks(150 * 640L).isEmpty())
+    }
+
+    @Test
+    fun lowNonzeroFloorIsVisibleButNeverRestartsTheRecorder() {
+        val health = ListeningHealth()
+        val watchdog = InputWatchdog()
+        health.opened(0)
+        fun frame(i: Int, peak: Int): String {
+            val data = ShortArray(640) { if (it % 2 == 0) peak.toShort() else (-peak).toShort() }
+            val now = i * 40L
+            assertFalse(watchdog.shouldRestart(data, 640, now) { false })
+            health.read(watchdog.total, watchdog.silentSamples, now, watchdog.nearSilent)
+            health.frame(watchdog.total, 640, false)
+            return health.state(now)
+        }
+        assertEquals("LISTENING", frame(1, 32))
+        for (i in 2..75) assertEquals("LISTENING", frame(i, if (i % 2 == 0) 0 else 2))
+        for (i in 76..150) assertEquals("FAINT", frame(i, 4))
+        assertEquals("LISTENING", frame(151, 17))
+        assertEquals(5960, health.metrics().getInt("longestFaintMs"))
+        assertEquals(40, health.metrics().getInt("longestFaintStartMs"))
     }
 
     @Test

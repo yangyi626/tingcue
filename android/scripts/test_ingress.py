@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+import struct
+import unittest
+
+from ingress import compare
+
+
+class SignalTests(unittest.TestCase):
+    source = [0] * 10 + [1500] * 25 + [0] * 10 + [2000] * 25 + [0] * 10
+
+    def replay(self, levels, last_ms=3200):
+        # Include a host / emulator offset, with an amplified background.
+        payload = b"".join(struct.pack("<h", x) * 640 for x in self.source)
+        rows = [[i * 40, i * 40 + 40, x or 500, 640]
+                for i, x in enumerate([0] * 5 + levels)]
+        return compare(payload, {"blocks": rows, "clips": [{"sentFrom": 0, "sentUntil": last_ms}]})
+
+    def test_a_delayed_signal_is_not_loss(self):
+        data = self.replay(self.source)
+        self.assertEqual(data["lagMs"], 200)
+        self.assertEqual(data["lostInputMs"], 0)
+        self.assertEqual(data["lostDecoderMs"], 0)
+
+    def test_amp_noise_cannot_cover_up_a_dropped_word(self):
+        levels = self.source.copy()
+        levels[48:64] = [0] * 16
+        data = self.replay(levels)
+        self.assertGreater(data["lostInputMs"], 0)
+        self.assertEqual(data["lostDecoderMs"], 0)
+
+    def test_background_burst_followed_by_zeros_does_not_blame_the_decoder(self):
+        source = b"".join(struct.pack("<h", x) * 640 for x in self.source)
+        rows = [[i*40, i*40+40, 551 if i < 12 else 0, 640] for i in range(120)]
+        data = compare(source, {"blocks": rows, "clips": []})
+        self.assertFalse(data["aligned"])
+        for key in ("lagMs", "lostInputMs", "lostDecoderMs", "missedSourceBlocks"):
+            self.assertIsNone(data[key])
+
+    def test_exact_silence_and_nonzero_floor_are_distinct_even_without_alignment(self):
+        pcm = b"".join(struct.pack("<h", x) * 640 for x in self.source)
+        for peak, level in ((0, "ZERO"), (2, "FAINT"), (16, "FAINT"), (17, "SIGNAL")):
+            rows = [[i * 40, i * 40, peak // 2, 640] for i in range(80)]
+            trace = compare(pcm, {"blocks": rows, "texture": [[peak]] * 80, "clips": []})
+            self.assertFalse(trace["aligned"])
+            self.assertEqual(trace["inputLevel"], level)
+            self.assertIsNone(trace["lostDecoderMs"])
+
+    def test_truncated_upload_is_not_a_mic_dropout(self):
+        data = self.replay(self.source, last_ms=2250)
+        self.assertEqual(data["lostInputMs"], 0)
+        self.assertGreater(data["lostDecoderMs"], 0)
+
+
+class ContinuityTests(unittest.TestCase):
+    @staticmethod
+    def run_slots(drop=None):
+        from ingress import compare_repetitions
+        levels = [3000 if (i//11) % 2 else 1500 for i in range(95)]
+        question = b"".join(struct.pack("<h", x) * 640 for x in levels)
+        def track(delay):
+            return [552] * (25+delay) + (levels + [552]*30)*8
+        data = dict(input=track(0), decoded=track(3),
+                    clips=[dict(sentFrom=1000+i*5000, sentUntil=4800+i*5000) for i in range(8)])
+        if drop == "clips":
+            data["clips"].pop(4)
+        elif drop:
+            data[drop][25+4*125+20:25+4*125+50] = [552]*30
+        return [(r["stage"], r["turn"]) for r in compare_repetitions(question, data, 8) if not r["passed"]]
+
+    def test_hum_and_independent_codec_delay(self):
+        self.assertEqual(self.run_slots(), [])
+
+    def test_missing_middle_word_or_segment_cannot_pass_on_another_question(self):
+        for stage in ("input", "decoded", "clips"):
+            self.assertEqual(self.run_slots(stage), [("decoded" if stage=="decoded" else "input", 5)])
+
+
+if __name__ == "__main__":
+    unittest.main()

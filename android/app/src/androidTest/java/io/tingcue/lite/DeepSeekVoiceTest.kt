@@ -18,7 +18,11 @@ class DeepSeekVoiceTest {
                 override fun read(b: ByteArray, off: Int, len: Int) =
                     super.read(b, off, minOf(len, 3))
             }
-        val samples = pcmChunks(stream).flatMap { it.asSequence() }.toList()
+        var packets = 0
+        val samples = pcmChunks(stream) { packets++ }.flatMap { it.asSequence() }.toList()
+        assertEquals(1, packets)
+        pcmChunks(ByteArrayInputStream(byteArrayOf())) { packets++ }.toList()
+        assertEquals(1, packets)
         assertEquals(listOf(-1f, 0f, 32767f / 32768f), samples)
         assertTrue(
             runCatching { pcmChunks(ByteArrayInputStream(byteArrayOf(1))).toList() }.isFailure
@@ -57,18 +61,48 @@ class DeepSeekVoiceTest {
         try {
             keys.save(file.readText().trim())
             file.delete()
-            for ((lang, text) in listOf("zh" to "语音播报已就绪。", "en" to "Audio playback is ready.")) {
-                val done = CountDownLatch(1)
-                var started = 0
-                var issue: String? = null
-                voice.speak(text, { started++ }) {
-                    issue = it
-                    done.countDown()
+            val session = SessionVoice()
+            val report = org.json.JSONArray()
+            for ((lang, text) in
+                listOf("zh" to "最晚周五提交试点报告。", "en" to "Keep offline ticket checks.")) {
+                repeat(2) { trial ->
+                    val done = CountDownLatch(1)
+                    var started = 0
+                    var issue: String? = null
+                    val start = android.os.SystemClock.elapsedRealtime()
+                    val metrics = TurnMetrics(start)
+                    var began = 0L
+                    voice.speak(
+                        text,
+                        {
+                            started++
+                            began = android.os.SystemClock.elapsedRealtime() - start
+                        },
+                        metrics = metrics,
+                        session = session,
+                    ) {
+                        issue = it
+                        done.countDown()
+                    }
+                    assertTrue(lang, done.await(30, TimeUnit.SECONDS))
+                    assertNull(lang, issue)
+                    assertEquals(lang, 1, started)
+                    val data =
+                        metrics.appendTo(
+                            obj(
+                                "timings" to org.json.JSONObject(),
+                                "lang" to lang,
+                                "startMs" to began,
+                                "trial" to trial,
+                            )
+                        )
+                    assertEquals(1 - trial, data.getJSONObject("requests").optInt("tts", 0))
+                    assertEquals(trial == 1, data.getJSONObject("timings").has("sessionVoiceMs"))
+                    report.put(data)
                 }
-                assertTrue(lang, done.await(30, TimeUnit.SECONDS))
-                assertNull(lang, issue)
-                assertEquals(lang, 1, started)
             }
+            session.close()
+            File(ctx.cacheDir, "qa-voice-results.json").writeText(report.toString())
         } finally {
             voice.stop()
             keys.save("")

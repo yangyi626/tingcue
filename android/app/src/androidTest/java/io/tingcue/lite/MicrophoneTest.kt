@@ -25,6 +25,18 @@ class MicrophoneTest {
         val pendingOnset =
             InstrumentationRegistry.getArguments().getString("pendingOnset") == "true"
         val keepAudio = InstrumentationRegistry.getArguments().getString("keepAudio") != "false"
+        val pinnedVoice = InstrumentationRegistry.getArguments().getString("pinnedVoice") == "true"
+        val prepareVoice =
+            InstrumentationRegistry.getArguments().getString("preparedVoice") == "true"
+        val withStyle = InstrumentationRegistry.getArguments().getString("hermesStyle") == "true"
+        val twoPins = InstrumentationRegistry.getArguments().getString("twoPins") == "true"
+        val otherFact = "试点报告周四交付。"
+        val priorOptIn = app.styleOptIn
+        val approvedStyle = "我讨论方案时用“我的建议是”开头，然后说具体选择。"
+        if (withStyle) {
+            assertTrue(app.hasHermes)
+            assertTrue(app.library.preferences().isEmpty())
+        }
         val fact = "预算减半时仅保留蓝鹭离线验票功能。"
         val activity =
             ins.startActivitySync(
@@ -32,6 +44,11 @@ class MicrophoneTest {
             )
         val ready = File(ctx.cacheDir, "qa-mic-ready")
         val previous = app.library.start("试点预算", "zh")
+        val topic = "预算" + previous.take(8)
+        val original =
+            listOf("topic", "pinned", "lang", "scene").associateWith {
+                app.settings.getString(it, null)
+            }
         fun await(ms: Long, check: () -> Boolean): Boolean {
             val end = SystemClock.elapsedRealtime() + ms
             while (SystemClock.elapsedRealtime() < end) {
@@ -45,7 +62,13 @@ class MicrophoneTest {
         try {
             app.keys.save(file.readText().trim())
             file.delete()
-            app.settings.edit().putString("topic", "预算").putString("lang", "zh").commit()
+            app.settings
+                .edit()
+                .putString("topic", topic)
+                .remove("pinned")
+                .putString("lang", "zh")
+                .putString("scene", "discussion")
+                .commit()
             app.library.line(previous, "room", "会议决定：" + fact)
             app.library.finish(previous)
             app.retryArchive()
@@ -57,6 +80,73 @@ class MicrophoneTest {
                 "Prior note contains fact",
                 app.library.document(previous)!!.getString("text").contains("验票"),
             )
+            // A failed earlier test may have left a similar question in this emulator.
+            // Keep this run isolated, without deleting or modifying unrelated notes.
+            app.library.revise(
+                previous,
+                app.library.document(previous)!!.getLong("updated"),
+                topic,
+                true,
+                if (twoPins) "**会议决定**\n- $otherFact\n- $fact" else if (pinnedVoice) fact else null,
+            )
+            if (withStyle) {
+                val profileMeeting =
+                    app.library.start(
+                        "QA",
+                        "zh",
+                        scene = "discussion",
+                        styleConsent = app.styleConsent,
+                    )
+                try {
+                    app.library.line(profileMeeting, "room", "我习惯发言时先说自己的建议，再解释原因。")
+                    app.library.finish(profileMeeting)
+                    val p = app.library.pending().single { it.id == profileMeeting }
+                    checkNotNull(app.library.saveArchive(p, "QA", "Synthetic example."))
+                    app.settings.edit().putBoolean("styleOptIn", true).commit()
+                    assertTrue(app.proposeStyle(profileMeeting))
+                    assertTrue(app.library.preferences().isEmpty())
+                    // Simulate an explicit edit and acceptance. Never treat the
+                    // generated candidate itself as confirmed.
+                    app.library.editPreference(
+                        "",
+                        approvedStyle,
+                        profileMeeting,
+                        "discussion",
+                        "zh",
+                        app.styleConsent,
+                    )
+                    assertTrue(app.library.preferencesFor("briefing", "zh").isEmpty())
+                } finally {
+                    app.settings.edit().putBoolean("styleOptIn", priorOptIn).commit()
+                    app.library.delete(profileMeeting)
+                }
+            }
+            val approved = mutableListOf<String>()
+            val tickets =
+                if (pinnedVoice) {
+                    app.settings.edit().putString("pinned", previous).commit()
+                    val list = app.library.visibleDocuments(previous, "zh")
+                    val preview =
+                        (0 until list.length())
+                            .map { list.getJSONObject(it) }
+                            .single { it.getString("id") == previous }
+                            .getJSONArray("voiceQuotes")
+                    if (twoPins) approved.add(otherFact)
+                    approved.add(fact)
+                    assertEquals(approved.size, preview.length())
+                    Array(approved.size) { i ->
+                        assertEquals(approved[i], preview.getJSONObject(i).getString("text"))
+                        preview.getJSONObject(i).getString("ticket")
+                    }
+                } else emptyArray<String>()
+            if (prepareVoice) {
+                ins.waitForIdleSync()
+                val draft = app.preparation(app.preparedVoice.clear())
+                val q = draft.getJSONArray("questions")
+                repeat(q.length()) { approved.add(q.getJSONObject(it).getString("answer").trim()) }
+                app.preparedVoice.confirm(draft.getString("draftId"), app.agent::renderVoice)
+                assertNotNull(app.preparedVoice.readyId())
+            }
             val existing = app.library.documents()
             val before =
                 (0 until existing.length())
@@ -68,7 +158,9 @@ class MicrophoneTest {
             )
             ins.runOnMainSync {
                 ctx.startForegroundService(
-                    Intent(ctx, ListeningService::class.java).putExtra("keepAudio", keepAudio)
+                    Intent(ctx, ListeningService::class.java)
+                        .putExtra("keepAudio", keepAudio)
+                        .putExtra("quoteTickets", tickets)
                 )
             }
             assertTrue(
@@ -111,10 +203,9 @@ class MicrophoneTest {
             if (pendingOnset) {
                 assertTrue("Never saw the question awaiting screening", sawPendingQuestion)
             }
-            assertTrue(app.meeting.cue, app.meeting.cue.contains("离线验票"))
             assertTrue(
                 "Prior meeting retrieved automatically",
-                app.meeting.latestRefs.any { it.id == previous },
+                app.meeting.latestRefs.map { it.id }.distinct() == listOf(previous),
             )
             assertTrue(
                 "Meeting cue did not start playing on the default media output",
@@ -151,17 +242,6 @@ class MicrophoneTest {
                             "保留" in it.optString("text")
                     }
                     .getString("text")
-            if (InstrumentationRegistry.getArguments().getString("expectHalf") == "true") {
-                assertTrue("Missing the last word: $finalQuestion", "功能" in finalQuestion)
-                assertTrue(
-                    "Lost the fraction: $finalQuestion",
-                    "一半" in finalQuestion || "减半" in finalQuestion,
-                )
-                assertFalse(
-                    "Invented amount: $finalQuestion",
-                    Regex("(?:一一?|1)万").containsMatchIn(finalQuestion),
-                )
-            }
             assertEquals(1, app.meeting.lines.count { it.optString("role") == "coach" })
             if (cueOnset) assertEquals(interruptedCue, app.meeting.cue)
             val diagnostics = app.meeting.diagnosticsReport()!!
@@ -176,11 +256,110 @@ class MicrophoneTest {
                             app.meeting.timings.getLong("ttsStartMs")
                 }
             )
+            val played =
+                (0 until turnsLog.length())
+                    .map { turnsLog.getJSONObject(it) }
+                    .first { it.optString("result") == "PLAYED" }
+            val times = played.getJSONObject("timings")
+            fun ordered(vararg fields: String) {
+                fields.toList().zipWithNext().forEach { (a, b) ->
+                    assertTrue(
+                        "Expected $a before $b in $times",
+                        times.getLong(a) <= times.getLong(b),
+                    )
+                }
+            }
+            ordered("confirmedMs", "screenStartMs")
+            if (!times.has("earlyAsrMs") || played.has("discardedAsr"))
+                ordered("confirmedMs", "asrQueuedMs")
+            ordered(
+                "asrQueuedMs",
+                "asrStartMs",
+                "asrDoneMs",
+                "screenStartMs",
+                "decisionReadyMs",
+                "screenedMs",
+                "approvedMs",
+                "shownMs",
+            )
+            ordered(
+                "asrDoneMs",
+                "cueQueuedMs",
+                "retrievalStartMs",
+                "retrievedMs",
+                "sentenceReadyMs",
+                "shownMs",
+            )
+            if (times.has("cueStartMs"))
+                ordered("retrievedMs", "cueStartMs", "firstTextMs", "sentenceReadyMs")
+            val reused = times.has("preparedVoiceMs")
+            if (pinnedVoice) {
+                assertEquals("READY", diagnostics.getString("quoteStatus"))
+                assertEquals(tickets.size, diagnostics.getInt("quoteRequested"))
+                assertEquals(tickets.size, diagnostics.getInt("quoteReady"))
+                assertEquals(fact, app.meeting.cue)
+                assertTrue(diagnostics.getLong("quoteMs") > 0)
+                assertTrue(times.has("jointDecisionMs") && reused)
+            } else assertTrue(diagnostics.isNull("quoteStatus"))
+            if (reused) {
+                assertTrue((prepareVoice || pinnedVoice) && app.meeting.cue in approved)
+                assertFalse(times.has("ttsRequestMs") || times.has("ttsFirstPacketMs"))
+                assertEquals(previous, app.meeting.latestRefs.single().id)
+                ordered(
+                    "shownMs",
+                    "ttsSubmitMs",
+                    "preparedVoiceMs",
+                    "audioReadyMs",
+                    "ttsStartMs",
+                    "ttsFinishedMs",
+                )
+            } else
+                ordered(
+                    "shownMs",
+                    "ttsSubmitMs",
+                    "ttsRequestMs",
+                    "ttsFirstPacketMs",
+                    "audioReadyMs",
+                    "ttsStartMs",
+                    "ttsFinishedMs",
+                )
+            val transport = played.getJSONObject("transport")
+            val asrName =
+                if (
+                    times.has("earlyAsrMs") &&
+                        !played.has("discardedAsr") &&
+                        !times.has("earlyAsrFailedMs")
+                )
+                    "earlyAsr"
+                else "asr"
+            for (name in listOf(asrName, "screen") + if (reused) emptyList() else listOf("tts")) {
+                val timing = transport.getJSONObject(name)
+                for (key in listOf("acquireMs", "writeMs", "waitMs")) assertTrue(
+                    timing.getLong(key) >= 0
+                )
+                assertTrue(timing.getInt("bodyAttempts") >= 1)
+            }
+            val recognition = transport.getJSONObject(asrName)
+            assertEquals(played.getInt("uploadMs"), recognition.getInt("sentAudioMs"))
+            assertTrue(
+                kotlin.math.abs(
+                    recognition.getInt("reportedAudioMs") - played.getInt("uploadMs")
+                ) <= 1
+            )
+            assertFalse(transport.toString().contains("https"))
+            val counts = played.getJSONObject("requests")
+            assertEquals(
+                1 + played.optInt("discardedAsr") + (if (times.has("earlyAsrFailedMs")) 1 else 0),
+                counts.getInt("asr"),
+            )
+            assertEquals(1, counts.getInt("screen"))
+            assertEquals(if (reused) 0 else 1, counts.optInt("tts"))
             assertFalse(diagnostics.toString().contains("预算"))
             assertFalse(diagnostics.toString().contains("验票"))
             val data =
                 obj(
                     "room" to finalQuestion,
+                    "prepared" to jsonList(approved),
                     "cue" to app.meeting.cue,
                     "refs" to jsonList(app.meeting.latestRefs.map { it.json() }),
                     "playbackCallbackSeconds" to app.meeting.delay,
@@ -189,12 +368,52 @@ class MicrophoneTest {
                     "onsetWhilePending" to sawPendingQuestion,
                 )
             File(ctx.cacheDir, "qa-mic-result.json").writeText(data.toString())
+            if (withStyle) {
+                if (prepareVoice)
+                    assertTrue(
+                        "Missing approved opening in a prepared answer",
+                        approved.size == 2 && approved.all { it.startsWith("我的建议是") },
+                    )
+                assertEquals(1, played.getInt("profileCount"))
+                assertFalse(diagnostics.toString().contains("我的建议是"))
+                assertTrue(
+                    "Expected confirmed opening: " + app.meeting.cue,
+                    app.meeting.cue.startsWith("我的建议是"),
+                )
+            }
+            if (finalQuestion.contains(BudgetCheck.unknown)) {
+                assertTrue(app.meeting.cue.contains("预算"))
+                assertFalse(Regex("减半|一半|[0-9万亿]|验票").containsMatchIn(app.meeting.cue))
+                assertTrue(played.getBoolean("amountUncertain"))
+                assertFalse(Regex("1万|一万").containsMatchIn(finalQuestion))
+            }
+            // A safe clarification is still a miss on a known-fraction fixture.
+            // Assert content after playout so failed trials retain their timings.
+            if (InstrumentationRegistry.getArguments().getString("expectHalf") == "true") {
+                assertTrue("Missing the last word: $finalQuestion", "功能" in finalQuestion)
+                assertTrue(
+                    "Lost the fraction: $finalQuestion",
+                    "一半" in finalQuestion || "减半" in finalQuestion,
+                )
+                assertFalse(
+                    "Invented amount: $finalQuestion",
+                    Regex("(?:一一?|1)万").containsMatchIn(finalQuestion),
+                )
+            }
+            assertTrue(app.meeting.cue, app.meeting.cue.contains("离线验票"))
+            if (InstrumentationRegistry.getArguments().getString("expectHalf") == "true") {
+                assertTrue(
+                    "Lost exclusivity: " + app.meeting.cue,
+                    Regex("只|仅|唯一").containsMatchIn(app.meeting.cue),
+                )
+            }
             ins.runOnMainSync { app.meeting.stop() }
             assertTrue(await(10000) { app.meeting.phase == "idle" })
             assertTrue(
                 "Meeting not archived",
                 await(25000) { app.library.documents().length() > before.size },
             )
+            assertNull(app.preparedVoice.readyId())
             val docs = app.library.documents()
             val savedId =
                 (0 until docs.length())
@@ -239,10 +458,14 @@ class MicrophoneTest {
                 report = app.meeting.diagnosticsReport()?.toString()
                 activity.finish()
             }
-            app.settings.edit().commit()
+            val edit = app.settings.edit()
+            original.forEach { (key, value) -> edit.putString(key, value) }
+            edit.commit()
             file.delete()
             ready.delete()
             app.keys.save("")
+            if (withStyle && approvedStyle in app.library.preferences())
+                app.library.editPreference(approvedStyle, "")
             app.library.delete(previous)
             report?.let { File(ctx.cacheDir, "qa-diagnostics.json").writeText(it) }
         }

@@ -1,0 +1,34 @@
+{
+  "choose": {
+    "zh": "先投票，票数相同就选风险更低的方案。",
+    "en": "Let's vote and break ties by choosing the lower-risk option."
+  },
+  "prioritize": {
+    "zh": "先保留让用户完成任务的功能，其他功能往后排。",
+    "en": "Keep the steps users need to finish the task and defer the rest."
+  },
+  "disagree": {
+    "zh": "先列出分歧，再找出能验证各自判断的证据。",
+    "en": "List where we disagree and what evidence would settle each point."
+  },
+  "divide": {
+    "zh": "先列出任务，再逐项确认负责人和截止时间。",
+    "en": "Split the work by deliverable and agree on an owner and deadline for each."
+  },
+  "risk": {
+    "zh": "先按影响和发生概率排序，优先处理高风险项。",
+    "en": "Rank the risks by impact and likelihood, then tackle the highest ones first."
+  },
+  "test": {
+    "zh": "先做小范围试点，对比试点前后的任务完成率。",
+    "en": "Run a small pilot and compare task completion rates before and after."
+  },
+  "feedback": {
+    "zh": "先让用户独立完成任务，再追问他们卡在哪里。",
+    "en": "Watch users try the task, then ask where they got stuck."
+  },
+  "handover": {
+    "zh": "把未完成的任务列出来，逐项确认接手人和下一步。",
+    "en": "List unfinished tasks and confirm who takes each one and what happens next."
+  }
+}

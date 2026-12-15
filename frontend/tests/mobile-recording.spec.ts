@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { MobileState } from "../src/features/mobile/bridge";
 
-test("opt in for one meeting, replay a turn, and keep the note after deleting audio", async ({
+test("default to recording and denoising, replay a turn, and keep the note after deleting audio", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -25,11 +25,16 @@ test("opt in for one meeting, replay a turn, and keep the note after deleting au
       revision: 0,
       working: 0,
     };
+    window.addEventListener("qa-faint", () => {
+      state.listening = "FAINT";
+      window.dispatchEvent(new Event("tingcue-update"));
+    });
     const note = {
       id: "example",
       title: "项目讨论",
       kind: "meeting",
       excerpt: "",
+      audioMs: 40000,
     };
     let deleted = false;
     window.TingCueNative = {
@@ -37,9 +42,20 @@ test("opt in for one meeting, replay a turn, and keep the note after deleting au
         const args = JSON.parse(payload);
         let value: unknown = null;
         if (method === "state") value = { ...state };
-        if (method === "list") value = [note];
+        if (method === "list")
+          value = [{ ...note, audioMs: deleted ? 0 : 40000 }];
+        if (method === "recordingWaveform")
+          value = args.preview ? null : [0, 3, 160, 40, 0];
+        if (method === "renameMeeting") {
+          note.title = args.title;
+          state.revision++;
+          value = true;
+          window.dispatchEvent(new Event("tingcue-update"));
+        }
         if (method === "pending") value = 0;
         if (method === "start" || method === "stop") {
+          if (method === "start")
+            document.body.dataset.denoise = String(args.denoise);
           state.phase = method === "start" ? "active" : "idle";
           state.recording = args.keepAudio ? "writing" : "off";
           window.dispatchEvent(new Event("tingcue-update"));
@@ -50,7 +66,13 @@ test("opt in for one meeting, replay a turn, and keep the note after deleting au
             text: "会议笔记保留",
             recording: {
               status: deleted ? "deleted" : "interrupted",
-              gaps: deleted ? [] : [{ sample: 160000, reason: "DEAD_OBJECT" }],
+              gaps: deleted
+                ? []
+                : [
+                    { sample: 66560, end: 150272, reason: "DIGITAL_SILENCE" },
+                    { sample: 160000, reason: "DEAD_OBJECT" },
+                    { sample: 240000, end: 320000, reason: "FAINT" },
+                  ],
               samples: deleted ? 0 : 640000,
               turns: [{ n: 1, text: "核对预算", start: 480000, end: 496000 }],
             },
@@ -64,24 +86,77 @@ test("opt in for one meeting, replay a turn, and keep the note after deleting au
   });
   await page.goto("/");
   const toggle = page.getByRole("checkbox", { name: "保留本场录音" });
-  await expect(toggle).not.toBeChecked();
-  await toggle.check();
+  await expect(toggle).toBeChecked();
+  const clean = page.getByRole("checkbox", { name: "AI 降噪（实验）" });
+  await expect(clean).toBeChecked();
+
+  await expect(page.getByText(/无法隔离旁人说话/)).toBeVisible();
+
   await page.getByRole("button", { name: "开始聆听" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-denoise", "true");
   await expect(page.getByText(/保存本场录音/)).toBeVisible();
   await expect(page.getByText(/输入持续全零/)).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("qa-faint")));
+  await expect(page.getByText(/输入接近静音，仍在聆听/)).toHaveAttribute(
+    "data-warn",
+    "true",
+  );
   await expect(page.getByText(/上一段 · 只记录，不播报/)).toBeVisible();
   await page.getByRole("button", { name: "结束会话" }).click();
-  await expect(toggle).not.toBeChecked();
+  await expect(toggle).toBeChecked();
+  await expect(clean).toBeChecked();
+  await toggle.uncheck();
+  await clean.uncheck();
+  await page.getByRole("button", { name: "开始聆听" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-denoise", "false");
+  await expect(page.getByText(/保存本场录音/)).toHaveCount(0);
+  await page.getByRole("button", { name: "结束会话" }).click();
+  await expect(toggle).toBeChecked();
+  await expect(clean).toBeChecked();
   await page.getByRole("button", { name: "知识库", exact: true }).click();
-  await page.getByRole("button", { name: "项目讨论" }).click();
+  await page.getByRole("button", { name: "更多操作 · 项目讨论" }).click();
+  await page.getByRole("button", { name: "重命名会议" }).click();
+  await page.getByLabel("会议标题").fill("  ");
+  await expect(
+    page.getByRole("button", { name: "保存", exact: true }),
+  ).toBeDisabled();
+  await page.getByLabel("会议标题").fill("交付计划");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("button", { name: "交付计划", exact: true }).click();
+  await expect(page.locator(".waveTrack rect")).toHaveCount(5);
+  await expect(page.locator(".waveTurns i")).toHaveCSS("left", /px/);
+  const slider = page.getByRole("slider", { name: "播放位置" });
+  const box = (await slider.boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
+  await expect
+    .poll(async () => Number(await slider.inputValue()))
+    .toBeCloseTo(20000, -3);
+  await page.getByRole("button", { name: "播放", exact: true }).click();
+  await expect
+    .poll(async () =>
+      Number(await page.locator("body").getAttribute("data-seek")),
+    )
+    .toBeCloseTo(20000, -3);
   await expect(page.getByText(/麦克风曾重启/)).toBeVisible();
-  await page.getByText("回听附近").click();
+  await expect(page.getByText(/0:15–0:20 · 录音接近静音/)).toBeVisible();
+  await page
+    .getByText(/0:04–0:09 · 采集出现持续全零/)
+    .getByRole("button")
+    .click();
+  await expect(page.locator("body")).toHaveAttribute("data-seek", "1160");
+  await page
+    .getByText(/麦克风曾重启/)
+    .getByRole("button")
+    .click();
   await expect(page.locator("body")).toHaveAttribute("data-seek", "7000");
+  await page.getByText(/^逐句转写/).click();
   await page.getByRole("button", { name: "0:30 ▶" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-seek", "29700");
   await page.getByRole("button", { name: "仅删除录音" }).click();
   await page.getByRole("button", { name: "确认仅删除录音" }).click();
   await expect(page.getByRole("button", { name: "0:30 ▶" })).toHaveCount(0);
+  await expect(page.getByText("回听附近")).toHaveCount(0);
   await expect(page.getByText("核对预算")).toBeVisible();
   await expect(page.getByText("会议笔记保留")).toBeVisible();
+  await expect(slider).toHaveCount(0);
 });
