@@ -1189,17 +1189,17 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                     if (checkOverlap) trace.metrics.overlap(evidence)
                                     val simultaneous = evidence?.detected == true
                                     MixedSpeech.withoutPlayback(text, playbackText) { room ->
-                                        MixedSpeech.screen(
-                                            room,
-                                            topic,
-                                            recent,
-                                            app.scene,
-                                            lang,
-                                            agent,
-                                            trace.metrics,
-                                            simultaneous,
-                                        )
-                                    }
+                                            MixedSpeech.screen(
+                                                room,
+                                                topic,
+                                                recent,
+                                                app.scene,
+                                                lang,
+                                                agent,
+                                                trace.metrics,
+                                                simultaneous,
+                                            )
+                                        }
                                         .copy(sessionOnly = evidence?.sessionOnly == true)
                                         .also {
                                             mixed = it.mixed || simultaneous

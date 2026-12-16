@@ -100,7 +100,7 @@ internal object ReplyReview {
 
     private val invited =
         Regex(
-            """(?:请|由|让)(?:[小老阿][\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{1,3}(?:经理|总监|主任|总|老师|同学|工|博士|女士|先生))[,，\s]*(?:来|先|再|您|你|用一句话)?(?:回答|发言|介绍|说说|谈谈|讲讲|分享|补充|开场|开个头|起个头|[说讲]两句|概括|总结|过渡|收尾)"""
+            """(?:请|由|让)(?!${TurnRouting.audienceOrRecipient})(?:[小老阿][\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{1,3}(?:经理|总监|主任|总|老师|同学|工|博士|女士|先生))[,，\s]*(?:来|先|再|您|你|用一句话)?(?:回答|发言|介绍|说说|谈谈|讲讲|分享|补充|开场|开个头|起个头|[说讲]两句|概括|总结|过渡|收尾)"""
         )
 
     private val englishName =
@@ -122,7 +122,7 @@ internal object ReplyReview {
     // Anchor to the end. A hold or an answer followed by a new request is not final.
     private val closed =
         Regex(
-            """(?:(?:先)?(?:不用|无需|不必|别(?:急着)?|不要)(?:回答|回应|插话|说)|(?:等我|让我|先听我)(?:把话)?[说讲]完|请先听完|请先等一下|(?:这个)?问题撤回|撤回(?:这个)?问题|我自己(?:说|来|回答)|(?i:never mind|no need to answer|please wait|wait until (?:I|we) finish|(?:I'm|I’m|I am) not done yet))[了吧。！!.\s]*$"""
+            """(?:(?:先)?(?:不用|无需|不必|(?<!分)别(?:急着)?|不要)(?:回答|回应|插话|说)|(?:等我|让我|先听我)(?:把话)?[说讲]完|请先听完|请先等一下|(?:这个)?问题撤回|撤回(?:这个)?问题|我自己(?:说|来|回答)|(?i:never mind|no need to answer|please wait|wait until (?:I|we) finish|(?:I'm|I’m|I am) not done yet))[了吧。！!.\s]*$"""
         )
     private val example =
         Regex("""(?:举个例子|(?:示例|例|样)题|原话)(?:是)?[：:，,]\s*[“「"]?[^。！？?!]{1,100}[?？]?[”」"]?[。.\s]*$""")
@@ -133,8 +133,20 @@ internal object ReplyReview {
 
     private val answeredFollowup =
         Regex(
-            """[？?，,]\s*(?:就|是|定在)?(?:[本下]?(?:周|星期|礼拜)[一二三四五六日天](?:提交|交|开会|开始|交付|上线)|(?:由|归|交给)[\p{IsHan}]{2,5}(?:负责|跟进|处理)?|[\p{IsHan}]{2,4}(?:负责|跟进)|[\d零一二两三四五六七八九十百千万亿.]+(?:万元?|元))[。.!！\s]*$"""
+            """[？?，,]\s*(?:就|是|定在)?(?:[本下]?(?:周|星期|礼拜)[一二三四五六日天](提交|交付|交|开会|开始|上线)|(?:由|归|交给)[\p{IsHan}]{2,5}(?:负责|跟进|处理)?|[\p{IsHan}]{2,4}(?:负责|跟进)|[\d零一二两三四五六七八九十百千万亿.]+(?:万元?|元))[。.!！\s]*$"""
         )
+
+    private val milestone = Regex("""提交|交付|结算|付款|回款|开票|验收|开会|开始|上线|发布|签字|交(?!易|通|流)""")
+
+    // A date for a different milestone does not close the last question.
+    private fun sameMilestone(prior: String, event: String?): Boolean {
+        if (event == null) return true
+        val question = prior.substringAfterLast('？').substringAfterLast('?').substringAfterLast('。')
+        val requested = milestone.findAll(question).lastOrNull()?.value ?: return true
+        return requested == event ||
+            (requested == "交" && event in setOf("提交", "交付")) ||
+            (event == "交" && requested in setOf("提交", "交付"))
+    }
 
     private val answeredAction =
         Regex(
@@ -151,8 +163,9 @@ internal object ReplyReview {
             val prior = text.take(answer.range.first)
             val tail = answer.value.drop(1)
             if (
-                (possibleRequest.containsMatchIn(prior) ||
-                    factualFollowup.containsMatchIn(prior)) &&
+                sameMilestone(prior, answer.groups[1]?.value) &&
+                    (possibleRequest.containsMatchIn(prior) ||
+                        factualFollowup.containsMatchIn(prior)) &&
                     !possibleRequest.containsMatchIn(tail) &&
                     !followup.containsMatchIn(tail)
             )

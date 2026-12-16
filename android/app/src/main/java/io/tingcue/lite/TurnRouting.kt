@@ -44,7 +44,7 @@ internal object TurnRouting {
     // A pause must not make an explicitly delegated question sound open again.
     // Restrict this to introductions, not a name embedded in a completed question.
     // A recipient ("向…介绍") or an inclusive invitation does not delegate the turn.
-    private const val audienceOrRecipient = """(?:[你您我各全每向给帮替把为对问]|大家|所有|其他|代替|转告|告知|通知|告诉)"""
+    internal const val audienceOrRecipient = """(?:[你您我各全每向给帮替把为对问]|大家|所有|其他|代替|转告|告知|通知|告诉)"""
     private const val participant =
         """(?!$audienceOrRecipient)(?:[小老阿][\p{IsHan}]{1,2}|[\p{IsHan}]{1,6}(?:经理|总监|主任|总|老师|同学|工|组|团队|部|部门|同事|代表|负责人|主管|主持人))"""
     private const val takeFloor = """(?:回答|答|发言|说说|谈谈|讲讲|讲一下|说一下|分享|补充|介绍|说明|总结|说|讲)"""
