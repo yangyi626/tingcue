@@ -76,6 +76,12 @@ internal object TurnRouting {
         Regex(
             """(?:$assignment(?:一下|这[道个]题|这个问题)?|^[A-Z][a-z]+,\s*(?i:(?:this |the )?(?:next )?question (?:is )?(?:just )?for you))[。.!！:：\s]*$"""
         )
+    // A short standalone handoff can end before the question reaches ASR.
+    private val shortAssignment =
+        Regex(
+            """^(?:请)?(?:$participant|$bareName)[，,\s]*(?:你|您)?(?:来|先)(?:回答|作答|发言|说说)(?:一下)?[。.!！:：\s]*$|""" +
+                """^(?:这个|下个|这道)?(?:问题|题)(?:留给|交给)(?:客户|供应商|对方)(?:来)?(?:答|回答)?[。.!！:：\s]*$"""
+        )
     private val addressedIntro = Regex("""(?:请)?(?:你|您)(?:来|先)?$takeFloor(?:一下)?[。.!！:：\s]*$""")
     // A group can be the audience of an assigned answer ("tell everyone").
     // Only reopen the floor for an actual invitation, never for that mention alone.
@@ -120,6 +126,7 @@ internal object TurnRouting {
 
     private fun assignedIntro(text: String) =
         assigned.containsMatchIn(text) ||
+            shortAssignment.matches(text.trim()) ||
             (addressedIntro.containsMatchIn(text) && ReplyReview.hasVeto(text))
 
     fun reserved(previous: String, current: String): Boolean {

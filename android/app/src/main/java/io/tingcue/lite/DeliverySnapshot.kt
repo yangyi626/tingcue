@@ -63,6 +63,7 @@ internal class DeliverySnapshot(
         topic: String,
         applicability: Applicability,
         budgetNanos: Long = 150_000_000L,
+        openDeliveryQuestion: Boolean = false,
     ): MethodHit? =
         runCatching {
                 val start = nanos()
@@ -76,9 +77,12 @@ internal class DeliverySnapshot(
                 )
                     return null
                 if (unusableTopic.containsMatchIn(topic)) return null
-                val goal =
-                    DeliveryCheck.entries.singleOrNull { it.terms.containsMatchIn(topic) }
-                        ?: return null
+                val explicit = DeliveryCheck.entries.filter { it.terms.containsMatchIn(topic) }
+                val goal = when {
+                    explicit.size == 1 -> explicit.single()
+                    explicit.isEmpty() && openDeliveryQuestion -> hits.singleOrNull()?.goal ?: return null
+                    else -> return null
+                }
                 val hit = hits.singleOrNull { it.goal == goal } ?: return null
                 hit.takeIf { current(it) && nanos() - start in 0 until limit }
             }

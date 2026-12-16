@@ -107,6 +107,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         var approvedAt = 0L
         var sentence = ""
         var personalInputs = emptyList<InputSource>()
+        var method: SkillChoice? = null
         var citation: Citation? = null
         var selfAtApproval: () -> Boolean = { false }
         var prepared = emptyList<PreparedVoice.Line>()
@@ -144,6 +145,8 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     private var sessionRefs = listOf<Source>()
     @Volatile private var sessionScope: Future<MeetingScope>? = null
     private var shadow: Future<DeliveryShadow?>? = null
+    @Volatile private var liveSkills: LiveSkills? = null
+    private var privateCue = false
     @Volatile private var profile: java.util.concurrent.Future<PersonalContext>? = null
     private var skipProfile = false
     private var roleOverride = ""
@@ -227,7 +230,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         diagnostics?.let { if (it.quoteStatus != null) it.quoteStatus = ConnectionWarmup.CANCELLED }
         sourceEpoch++
         sessionRefs = sessionRefs.filterNot { it.id == id }
-        if (latestRefs.any { it.id == id }) {
+        if (privateCue || latestRefs.any { it.id == id }) {
             latestRefs = emptyList()
             cue = ""
             if (phase == "active") interruptPlayback()
@@ -686,7 +689,18 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             }
         sessionScope = initialized
         reloadPreferences()
-        // A lab-only observation. Never put method text into CueContext or synthesized audio.
+        privateCue = false
+        if (app.learningPort != null && !skipPersonal && pinAtStart.isNotBlank()) {
+            val version = app.library.experienceEpoch.get()
+            val methods = LiveSkills()
+            liveSkills = methods
+            methods.prepare(app.io) {
+                app.library.liveSkills(initialized.get(), sceneAtStart, lang, temporaryRole, version) {
+                    app.contextFence.current(epoch) && !app.contextFence.blocked && !app.erasing
+                }
+            }
+        }
+        // The earlier delivery lab remains observation-only.
         if (app.deliveryLab && !skipPersonal && consent != null) {
             shadow = app.io.submit<DeliveryShadow?> {
                 val scope = initialized.get()
@@ -1032,6 +1046,14 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                             !mixed && offered.isEmpty() && contextAtEnd.authorized()
                                         )
                                             replyAudio.suggest(data.input, lang, trace.metrics)
+                                        val method = contextAtEnd.methods?.choose(
+                                            data.input,
+                                            trace.metrics,
+                                            !mixed && !continued && !clipped && !sessionOnly &&
+                                                playbackText.isEmpty() && offered.isEmpty() &&
+                                                contextAtEnd.authorized(),
+                                            (1850L - (SystemClock.elapsedRealtime() - end)) * 1_000_000L,
+                                        )
                                         val result =
                                             app.contextFence.decide(
                                                 contextAtEnd.consent,
@@ -1040,6 +1062,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                                 lang,
                                                 trace.metrics,
                                                 offered,
+                                                method,
                                             )
                                         if (!contextAtEnd.authorized())
                                             return vector to TurnAction.PARTIAL
@@ -1050,13 +1073,15 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                                     data.input,
                                                     lang,
                                                     trace.metrics,
-                                                    checkOnly = mixed,
+                                                    checkOnly = mixed || method != null,
                                                 )
                                             if (checked != null) {
+                                                method?.checked(checked)
                                                 joint =
                                                     CueRequest(candidate, contextAtEnd.consent)
                                                         .apply {
                                                             sentence = checked
+                                                            this.method = method
                                                             citation =
                                                                 Citation.select(
                                                                     data.input,
@@ -1077,7 +1102,11 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                                                 readyAt,
                                                             )
                                                         }
-                                            } else trace.metrics.mark(TurnStep.UNSUPPORTED)
+                                            } else {
+                                                trace.metrics.mark(TurnStep.UNSUPPORTED)
+                                                // Never create a second model request for a rejected method.
+                                                if (method != null) return vector to TurnAction.NOTE
+                                            }
                                         }
                                         result
                                     } else null
@@ -1414,7 +1443,8 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         private val scope = sessionScope
         private val confirmedProfile = profile
         private val scene = app.scene
-        private val priorCue = cue
+        val methods = liveSkills
+        private val priorCue = if (privateCue) "" else cue
         private val revision = sourceEpoch
         val consent = app.contextFence.version
 
@@ -1567,7 +1597,8 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
 
     private fun deliver(turnId: Int, request: CueRequest) {
         if (request.approvedAt == 0L || phase != "active") return
-        if (!app.contextFence.current(request.epoch) || request.selfAtApproval()) {
+        if (!app.contextFence.current(request.epoch) || request.method?.current() == false ||
+            request.selfAtApproval()) {
             diagnostics?.get(turnId)?.interrupt("REPLACED")
             cancelRequest(turnId)
             return
@@ -1628,6 +1659,8 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         // This is the common approval point for joint, streamed, retried and prepared answers.
         // The change can supply the date only after a fresh decision to speak.
         visibleTurn = turnId
+        val method = request.method
+        privateCue = method != null
         cue = approved
         if (changed != null) diagnostics?.get(turnId)?.metrics?.mark(TurnStep.CORRECTED_DAY)
         val offers = if (changed == null) request.prepared else emptyList()
@@ -1646,7 +1679,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         if (!request.sessionOnly) {
             val evidence =
                 request.personalInputs + request.refs.map { InputSource("doc", it.id, it.updated) }
-            transcript.coach(turnId, cue, evidence, latestCitation)
+            transcript.coach(turnId, cue, evidence, latestCitation, method)
         }
         // A brief onset alone leaves a confirmed cue intact. Sustained speech, a
         // replacement cue, a revoked context or session end can take ownership away.
@@ -1656,8 +1689,8 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         playbackStage("QUEUED")
         val token = ++playbackId
         val epoch = request.epoch
-        fun ownsPlayback() =
-            playbackId == token && phase == "active" && app.contextFence.current(epoch)
+        fun authorized() = app.contextFence.current(epoch) && method?.current() != false
+        fun ownsPlayback() = playbackId == token && phase == "active" && authorized()
         val cueEnd = endTime
         timings.put("ttsSubmitMs", SystemClock.elapsedRealtime() - endTime)
         speech.speak(
@@ -1666,6 +1699,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                 val at = SystemClock.elapsedRealtime()
                 app.main.post {
                     if (ownsPlayback()) {
+                        method?.started { n ->
+                            persistence.execute { runCatching { app.library.markSkillPlayed(n) } }
+                        }
                         playbackStage("PLAYING")
                         playbackWindow.started(cue, at)
                         diagnostics?.get(turnId)?.started(output)
@@ -1678,7 +1714,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             },
             metrics = metrics,
             expiresAt = cueEnd + staleAfterMs,
-            authorized = { app.contextFence.current(epoch) },
+            authorized = ::authorized,
             pickup =
                 if (clip == null && offers.any { it.answer == approved }) {
                     { generation, until ->
@@ -1692,8 +1728,8 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                     }
                 } else null,
             prepared = clip,
-            session = sessionVoice,
-            replyAudio = replyAudio,
+            session = method?.voice ?: sessionVoice,
+            replyAudio = if (method == null) replyAudio else null,
             onAudioReady = { submitted, ready ->
                 app.main.post {
                     if (ownsPlayback()) {
@@ -1747,6 +1783,8 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     }
 
     private fun dropShadow() {
+        liveSkills?.close()
+        liveSkills = null
         shadow?.cancel(false)
         shadow = null
     }

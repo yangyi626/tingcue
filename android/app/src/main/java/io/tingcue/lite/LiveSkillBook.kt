@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package io.tingcue.lite
+
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * No transcript, title, role or method file survives compilation. One voice cache per approval,
+ * realm, consent epoch and meeting. A replacement never shares a previous cache.
+ */
+internal class LiveSkillBook(
+    val scope: DeliveryScope,
+    val apply: Boolean,
+    hits: List<MethodHit>,
+    epoch: AtomicLong,
+    version: Long,
+    authorized: () -> Boolean,
+) {
+    val snapshot = DeliverySnapshot(scope, hits, epoch, version, authorized)
+    private val voices = hits.associateWith { SessionVoice() }
+
+    fun voice(hit: MethodHit) = voices.getValue(hit)
+
+    fun close() = voices.values.forEach { it.close() }
+}
+
+private data class ProjectedSkill(
+    val hit: MethodHit,
+    val realm: String,
+    val token: String,
+    val digest: String,
+    val profile: String,
+) {
+    // Verify the published native file against both the approval and the closed grammar.
+    // Never read unconstrained model text into a live prompt.
+    fun verified(files: LearningFiles, lang: String): Boolean =
+        runCatching {
+                if (
+                    hit.method !in hit.goal.phrasings(lang) ||
+                        hit.boundary != deliveryBoundary(lang) ||
+                        hit.method.length + hit.boundary.length > 120
+                )
+                    return false
+                val expected = hit.goal.skillText(lang, hit.method)
+                if (digest != skillHash(expected)) return false
+                val dir = files.locate(profile, realm, token)
+                val skills = File(dir, "skills").toPath()
+                val name = skills.resolve("tc-delivery-review")
+                val entry = name.resolve("SKILL.md")
+                val noLinks = LinkOption.NOFOLLOW_LINKS
+                Files.isDirectory(skills, noLinks) &&
+                    Files.isDirectory(name, noLinks) &&
+                    Files.isRegularFile(entry, noLinks) &&
+                    name.toFile().list()?.contentEquals(arrayOf("SKILL.md")) == true &&
+                    Files.size(entry) in 1L..4096L &&
+                    Files.newInputStream(entry, noLinks).buffered().use {
+                        val bytes = expected.toByteArray()
+                        bytes.all { byte -> it.read() == (byte.toInt() and 255) } && it.read() == -1
+                    }
+            }
+            .getOrDefault(false)
+}
+
+/**
+ * Called once on an I/O thread. Observe the pin identity as well as the display project. Every
+ * required exchange must still have its exact, manually attributed pair of turns. Neither Python
+ * nor a long scan of the meeting archive is needed here.
+ */
+internal fun Library.liveSkills(
+    meeting: MeetingScope,
+    scene: String,
+    lang: String,
+    temporaryRole: String,
+    version: Long = experienceEpoch.get(),
+    authorized: () -> Boolean,
+): LiveSkillBook? {
+    if (
+        meeting.pin.isBlank() ||
+            meeting.project.isBlank() ||
+            meeting.pinProject != meeting.project ||
+            !authorized() ||
+            version != experienceEpoch.get()
+    )
+        return null
+    val scope = DeliveryScope(meeting.project, scene, lang)
+    val use =
+        readRows(
+                """SELECT h.apply_methods FROM hermes_settings h
+        JOIN docs d ON d.id=? AND d.enabled=1 AND d.project=?
+        WHERE (h.apply_methods=1 OR h.keep=1)
+        AND NOT EXISTS(SELECT 1 FROM personal_consent WHERE feature='paused' AND enabled=1)
+        AND NOT EXISTS(SELECT 1 FROM erase_job)""",
+                meeting.pin,
+                meeting.project,
+            ) {
+                it.getLong(0) == 1L
+            }
+            .singleOrNull() ?: return null
+    val role = learningRole(temporaryRole)
+    if (!authorized() || version != experienceEpoch.get()) return null
+    val realms = DeliveryCheck.entries.associateWith { scope.learningRealm(meeting.pin, role, it) }
+    val records =
+        readRows(
+            """SELECT e.id,e.revision,e.consent,h.epoch,e.goal,e.action,e.boundary,e.expires,
+            j.doc,j.version,j.n,j.revision,e.realm,p.locator,p.digest,p.profile
+        FROM experience e
+        JOIN hermes_projection p ON p.scope=e.realm AND p.kind='skill' AND p.object_id=e.id AND p.revision=e.revision
+        JOIN hermes_settings h ON h.epoch=p.consent AND h.profile=p.profile
+        JOIN skill_revision s ON s.item=e.id AND s.revision=e.revision AND s.digest=p.digest AND s.owner IN ('user','agent')
+        JOIN experience_evidence x ON x.item=e.id AND x.revision=e.revision
+        LEFT JOIN current_observation j ON j.id=x.job AND j.stage='observed' AND j.extractor=2 AND j.role='support'
+            AND j.project=e.project AND j.scene=e.scene AND j.lang=e.lang AND j.goal=e.goal
+        LEFT JOIN review_run r ON r.job=j.id AND r.scope=e.realm AND r.stage='observed'
+        LEFT JOIN hermes_session m ON m.doc=j.doc AND m.anchor=? AND m.role_key=?
+        WHERE e.current=1 AND e.status='active' AND e.project=? AND e.scene=? AND e.lang=?
+        AND e.realm IN (${realms.values.joinToString { "?" }})
+        AND (e.expires=0 OR e.expires>?)
+        AND NOT EXISTS(SELECT 1 FROM hermes_sync WHERE scope=e.realm)
+        AND NOT EXISTS(SELECT 1 FROM review_run a JOIN current_observation b ON b.id=a.job
+            WHERE a.scope=e.realm AND b.role='counter' AND b.stage NOT IN ('invalid','ignored'))
+        GROUP BY e.id,e.revision
+        HAVING count(*)>=2 AND count(DISTINCT m.doc)=count(*) AND count(r.job)=count(*)
+        AND count(DISTINCT j.fingerprint)=count(*) AND count(DISTINCT j.n)=count(*)""",
+            meeting.pin,
+            role,
+            meeting.project,
+            scene,
+            lang,
+            *realms.values.toTypedArray(),
+            System.currentTimeMillis().toString(),
+        ) {
+            ProjectedSkill(
+                MethodHit(
+                    it.getText(0),
+                    it.getLong(1),
+                    it.getLong(2),
+                    it.getLong(3),
+                    DeliveryCheck.valueOf(it.getText(4)),
+                    it.getText(5),
+                    it.getText(6),
+                    MethodSource(it.getText(8), it.getLong(9), it.getLong(10), it.getLong(11)),
+                    it.getLong(7),
+                ),
+                it.getText(12),
+                it.getText(13),
+                it.getText(14),
+                it.getText(15),
+            )
+        }
+    val files = LearningFiles(appContext)
+    val hits =
+        records
+            .filter { realms[it.hit.goal] == it.realm && it.verified(files, lang) }
+            .map { it.hit }
+    if (!authorized() || version != experienceEpoch.get()) return null
+    return LiveSkillBook(scope, use, hits, experienceEpoch, version, authorized)
+}

@@ -388,14 +388,17 @@ internal class CloudTranscript(
         text: String,
         sources: List<InputSource> = emptyList(),
         citation: Citation? = null,
+        method: SkillChoice? = null,
     ) {
         if (closed || !coachGrants.remove(turn)) return
         val save = Runnable {
             // On this serial executor the matching room transaction has already
             // completed. A failed or rejected row must not leave orphan advice.
-            if (synchronized(persisted) { turn !in persisted.values }) return@Runnable
+            val question = synchronized(persisted) {
+                persisted.entries.firstOrNull { it.value == turn }?.key
+            } ?: return@Runnable
             try {
-                store.recordInputs(meeting, turn, sources, text, citation)
+                store.recordInputs(meeting, turn, sources, text, citation, method, question)
             } catch (_: Exception) {
                 writeFailed = true
             }

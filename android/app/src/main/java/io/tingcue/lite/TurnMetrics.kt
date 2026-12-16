@@ -81,6 +81,15 @@ internal class TurnMetrics(
     private val times = mutableMapOf<TurnStep, Long>()
     private var profileCount: Int? = null
     private var shadowMatch = false
+    private var skillSteps: MutableSet<SkillStep>? = null
+    private var skillMicros = 0L
+
+    @Synchronized
+    fun skill(step: SkillStep, elapsedNanos: Long = 0) {
+        val steps = skillSteps ?: linkedSetOf<SkillStep>().also { skillSteps = it }
+        steps.add(step)
+        skillMicros += elapsedNanos.coerceAtLeast(0) / 1000L
+    }
 
     @Synchronized
     fun markDeliveryMatch() {
@@ -217,6 +226,10 @@ internal class TurnMetrics(
             timings.put(stage.field + "FailedMs", failure.second)
         }
         if (shadowMatch) row.put("deliveryShadowMatch", true)
+        skillSteps?.let {
+            row.put("methodSteps", jsonList(it.map { step -> step.name }))
+            timings.put("methodMatchUs", skillMicros)
+        }
         profileCount?.let {
             if (it < 0) row.put("profileUnavailable", true) else row.put("profileCount", it)
         }

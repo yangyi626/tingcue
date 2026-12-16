@@ -5,7 +5,10 @@ import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -64,15 +67,37 @@ class InterferenceReplayTest {
         )
     }
 
+    @Test
+    fun liveSkillReplayWithAudio() {
+        org.junit.Assume.assumeTrue(
+            InstrumentationRegistry.getArguments().getString("methodAudio") == "1"
+        )
+        val cases = asset("interference-cases.json")
+        assertEquals(70, cases.length())
+        // A valid question after all interference must still be eligible.
+        cases.put(jsonList(listOf("NEXT", "", "我们能按时上线吗？", "REPLY")))
+        for (enabled in listOf(false, true)) replay(
+            cases,
+            trimPlayback = true,
+            methodReplay = enabled,
+        )
+    }
+
     private fun replay(
         cases: JSONArray,
         report: File? = null,
         paired: Boolean = false,
         parsed: Boolean = false,
         trimPlayback: Boolean = false,
+        methodReplay: Boolean? = null,
     ) {
         val name = "interference-" + UUID.randomUUID()
         val db = Library(ctx, "$name.db")
+        val fixtures = LiveSkillsFixture()
+        val session = if (methodReplay == true) fixtures.session() else null
+        val player =
+            if (methodReplay == null) null
+            else DeepSeekSpeech(testSkillOutput) { _, _ -> testSkillAudio() }
         val credentials = Credentials(ctx, name)
         var isolationCalls = 0
         val http =
@@ -123,6 +148,7 @@ class InterferenceReplayTest {
                 val metrics = TurnMetrics(SystemClock.elapsedRealtime())
                 val calls = isolationCalls
                 var action: TurnAction? = null
+                var selected: SkillChoice? = null
                 val start = SystemClock.elapsedRealtimeNanos()
                 var work = 0L
                 pipe.appendRoom(
@@ -135,12 +161,26 @@ class InterferenceReplayTest {
                             val context =
                                 obj("utterance" to words, "topic" to topic, "previous" to previous)
                             TurnRouting.attach(context, lead.before(1000))
+                            if (session != null) {
+                                val input = fixtures.data(words, previous).put("topic", topic)
+                                TurnRouting.attach(input, lead.before(1000))
+                                selected = session.choose(input, metrics, reference.isEmpty())
+                                selected?.let { check(it.attach(input)) }
+                            }
                             TurnRouting.decide(
                                 agent,
                                 context,
                                 "zh",
                                 metrics,
-                                if (parsed)
+                                if (selected != null)
+                                    checkNotNull(
+                                        LiveDecision.parse(
+                                            "REPLY|[M]",
+                                            words,
+                                            method = selected!!.hit.method,
+                                        )
+                                    )
+                                else if (parsed)
                                     checkNotNull(LiveDecision.parse("REPLY|先核实具体条件。", words))
                                 else LiveDecision(TurnAction.REPLY, "offline"),
                                 canPrompt = true,
@@ -174,6 +214,41 @@ class InterferenceReplayTest {
                 // A late callback must not restore a rejected utterance or an unapproved cue.
                 pipe.coach(n, "cue-$n")
                 val actual = checkNotNull(action)
+                if (player != null) {
+                    val starts = AtomicInteger()
+                    if (actual == TurnAction.REPLY) {
+                        val done = CountDownLatch(1)
+                        var error: String? = "missing"
+                        player.speak(
+                            selected?.hit?.method ?: "cue-$n",
+                            { starts.incrementAndGet() },
+                            metrics = metrics,
+                            authorized = { selected?.current() != false },
+                        ) {
+                            error = it
+                            done.countDown()
+                        }
+                        assertTrue(done.await(4, TimeUnit.SECONDS))
+                        assertNull(error)
+                    }
+                    val coach =
+                        db.rows(
+                                "SELECT 1 FROM turns WHERE meeting=? AND role='coach' AND body=?",
+                                id,
+                                "cue-$n",
+                            ) {
+                                1
+                            }
+                            .size
+                    val key = row.getString(0)
+                    fixtures.send(
+                        "METHOD_ROUTING",
+                        "${if(methodReplay==true) "B" else "A"},$key,$actual,$coach,${starts.get()},${if(selected==null)0 else 1}",
+                    )
+                    assertEquals(if (actual == TurnAction.REPLY) 1 else 0, starts.get())
+                    if (key == "NEXT") assertEquals(methodReplay, selected != null)
+                    if (row.getString(3) != "REPLY") assertNull(selected)
+                }
                 val label = row.getString(3)
                 val save = label == "REPLY" || label == "NOTE"
                 val ok =
@@ -231,6 +306,8 @@ class InterferenceReplayTest {
             assertTrue(chunks.isNotEmpty())
             for (chunk in chunks) assertTrue(chunk in kept)
         } finally {
+            player?.stop()
+            session?.close()
             db.close()
             ctx.deleteDatabase("$name.db")
             credentials.erase()

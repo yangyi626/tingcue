@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package io.tingcue.lite
+
+import android.os.SystemClock
+import java.io.File
+import java.util.concurrent.Executor
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Native projection, real SQLite and app request path. Network responses stay inside OkHttp. */
+internal class NativeLiveSkillTest : ApprovalFixture() {
+    private val api
+        get() = (app.applicationContext as HermesApplication).learningPort
+
+    private val scope
+        get() = MeetingScope("QA", anchor, "QA")
+
+    private val inline = Executor { it.run() }
+    private val files = LearningFiles(app)
+
+    private fun projected(): MethodCard {
+        options(use = true)
+        val method = confirm(proposal())
+        val worker = HermesIndex(db, api)
+        var count = 0
+        while (worker.step { true }) check(++count < 8)
+        assertTrue(db.skillReady(method))
+        restart()
+        return method
+    }
+
+    private fun input() =
+        cueEvidence("这周能上线吗？", "discussion", "QA", "", "", emptyList(), 0L, PersonalContext()).input
+
+    private fun prepared(
+        scope: MeetingScope = this.scope,
+        role: String = "",
+        lang: String = "zh",
+        scene: String = "discussion",
+    ) = LiveSkills().apply { prepare(inline) { db.liveSkills(scope, scene, lang, role) { true } } }
+
+    private fun decision(
+        session: LiveSkills,
+        expected: MethodCard?,
+        inspect: (String) -> Unit,
+    ): SkillChoice? {
+        val fence = ContextFence()
+        val metrics = TurnMetrics(SystemClock.elapsedRealtime())
+        val input = input()
+        val choice = session.choose(input, metrics, true)
+        if (expected != null) {
+            assertNotNull(metrics.appendTo(obj("timings" to obj())).toString(), choice)
+            assertEquals(expected.id, choice!!.hit.id)
+            assertEquals(expected.revision, choice.hit.revision)
+            assertTrue(choice.hit.source.turn > 0)
+        } else assertNull(choice)
+        withAnswerStream(
+            listOf(if (expected == null) "REPLY|先核实上线条件。" else "REPLY|[M]"),
+            inspect,
+        ) { agent ->
+            val result = fence.decide(0, agent, input, "zh", metrics, emptyList(), choice)!!
+            assertEquals(TurnAction.REPLY, result.action)
+            assertEquals(expected?.action ?: "先核实上线条件。", result.sentence)
+            if (choice != null) {
+                val answer =
+                    CueEvidence.review(result.sentence, input, "zh", metrics, checkOnly = true)
+                assertEquals(expected!!.action, answer)
+                choice.checked(answer!!)
+            }
+        }
+        return choice
+    }
+
+    @Test
+    fun onlyApprovedCurrentOptionChangesTheLiveBody() {
+        val card = projected()
+        try {
+            val requests = mutableListOf<String>()
+            decision(LiveSkills().apply { prepare(inline) { null } }, null) { requests += it }
+            options(use = false)
+            val observing = prepared()
+            decision(observing, null) { requests += it }
+            val metrics = TurnMetrics(0)
+            assertNull(observing.choose(input(), metrics, true))
+            assertTrue(metrics.appendTo(obj("timings" to obj())).toString().contains("MATCH"))
+            assertEquals(requests[0], requests[1])
+            options(use = true)
+            val session = prepared()
+            val choice = decision(session, card) { requests += it }!!
+            assertEquals(3, requests.size)
+            assertTrue(requests.last().contains(card.action))
+            assertTrue(requests.last().contains(card.boundary))
+            for (term in
+                listOf(
+                    anchor,
+                    card.id,
+                    card.realm,
+                    choice.hit.source.doc,
+                    "SKILL.md",
+                    "Provenance",
+                    "周五上线",
+                    "谁负责回滚",
+                )) assertFalse(requests.last().contains(term))
+            val doc = db.start("Review", "zh", pinned = anchor, scene = "discussion")
+            val q = db.roomLine(doc, "这周能上线吗？")
+            db.recordInputs(doc, 1, emptyList(), card.action, method = choice, question = q)
+            val n =
+                db.rows("SELECT n FROM turns WHERE role='coach' AND meeting=?", doc) {
+                        it.getLong(0)
+                    }
+                    .single()
+            assertFalse(db.cueSkill(n)!!.getBoolean("played"))
+            choice.started { db.markSkillPlayed(it) }
+            assertTrue(db.cueSkill(n)!!.getBoolean("played"))
+            session.close()
+            assertFalse(choice.current())
+            restart()
+            assertEquals(card.id, db.cueSkill(n)!!.getString("id"))
+        } finally {
+            files.erase(db.learningOptions().profile, card.realm)
+        }
+    }
+
+    @Test
+    fun revokeBeforeCoachCommitLeavesRoomAndNoMethodTrace() {
+        val card = projected()
+        try {
+            val session = prepared()
+            val choice = decision(session, card) {}
+            val doc = db.start("Review", "zh", pinned = anchor, scene = "discussion")
+            val tasks = java.util.ArrayDeque<Runnable>()
+            val pipe =
+                CloudTranscript(
+                    db,
+                    doc,
+                    Executor { tasks.addLast(it) },
+                    inline,
+                    inline,
+                    { _, _ -> error("unused") },
+                    {},
+                )
+            pipe.appendRoom(
+                "这周能上线吗？",
+                null,
+                null,
+                { TurnAction.REPLY },
+                { fail("screen") },
+                liveTurn = 1,
+            ) { _, _, _ ->
+            }
+            pipe.coach(
+                1,
+                card.action,
+                listOf(InputSource("style", "restricted", 1)),
+                method = choice,
+            )
+            options(use = false)
+            session.close()
+            pipe.close()
+            while (tasks.isNotEmpty()) tasks.removeFirst().run()
+            restart()
+            assertEquals(
+                listOf("room"),
+                db.rows("SELECT role FROM turns WHERE meeting=?", doc) { it.getText(0) },
+            )
+            assertTrue(db.rows("SELECT 1 FROM tip_source WHERE meeting=?", doc) { true }.isEmpty())
+            assertTrue(db.rows("SELECT 1 FROM hermes_feedback") { true }.isEmpty())
+            assertFalse(choice!!.mayArchive())
+        } finally {
+            files.erase(db.learningOptions().profile, card.realm)
+        }
+    }
+
+    @Test
+    fun rejectOtherRoleScopeCorruptedFileAndRevokedSource() {
+        val card = projected()
+        try {
+            val other = makeAnchor()
+            for (session in
+                listOf(
+                    prepared(role = "Chair"),
+                    prepared(lang = "en"),
+                    prepared(scene = "speech"),
+                    prepared(scope.copy(pin = other)),
+                    prepared(scope.copy(pin = "")),
+                    prepared(scope.copy(project = "")),
+                )) assertNull(session.choose(input(), TurnMetrics(0), true))
+            val original = prepared()
+            val choice = original.choose(input(), TurnMetrics(0), true)!!
+            val entry =
+                db.rows("SELECT locator FROM hermes_projection WHERE object_id=?", card.id) {
+                        it.getText(0)
+                    }
+                    .single()
+            val dir = files.locate(db.learningOptions().profile, card.realm, entry)
+            val path = File(dir, "skills/tc-delivery-review/SKILL.md")
+            assertTrue(path.isFile)
+            path.appendText("untrusted")
+            assertNull(prepared().choose(input(), TurnMetrics(0), true))
+            path.writeText(card.skillText())
+            val fresh = prepared()
+            assertNotNull(fresh.choose(input(), TurnMetrics(0), true))
+            val proof = choice.hit.source
+            correct(proof.doc, proof.turn, "OTHER", proof.revision)
+            assertFalse(choice.current())
+            assertNull(fresh.choose(input(), TurnMetrics(0), true))
+            assertNull(prepared().choose(input(), TurnMetrics(0), true))
+        } finally {
+            files.erase(db.learningOptions().profile, card.realm)
+        }
+    }
+}

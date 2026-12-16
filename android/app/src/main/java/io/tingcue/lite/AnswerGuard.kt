@@ -224,6 +224,11 @@ internal object AnswerGuard {
         }
     }
 
+    private val deliveryClaim = Regex(
+        """(?:一定|肯定|可以|能|会|不能|无法|已经|已|不会|将|无需|保证|确认).{0,14}(?:交付|发布|上线|延期|就绪|完成)|(?:接口|依赖|剩余工作|回滚|上线|发布|交付).{0,12}(?:已|成功|失败|延期|完成|没问题|来不及|有风险|没落实|未确认)|\b(?:can|will|cannot|won't|can't|ready to|on track to|already|definitely) .{0,25}\b(?:ship|deliver|release|launch|ready|complete|delay)""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun unsafe(answer: String): Boolean =
         answer.length !in 2..200 ||
             answer.any { it.isISOControl() || it in "|[]" } ||
@@ -236,6 +241,10 @@ internal object AnswerGuard {
 
     fun accepts(answer: String, input: JSONObject, evidence: String, facts: AnswerFacts): Boolean {
         if (unsafe(answer) || empty(answer, input)) return false
+        // A suggested check is a question, never evidence for a delivery assertion.
+        if (input.has("deliveryCondition") && answer != input.optString("possibleWording") &&
+            deliveryClaim.containsMatchIn(answer) && !evidence.contains(answer.trimEnd('。', '.')))
+            return false
         val claimedDays = days(answer)
         if (claimedDays.isNotEmpty() && !days(evidence).containsAll(claimedDays)) return false
         if (!facts.supports(answer)) return false

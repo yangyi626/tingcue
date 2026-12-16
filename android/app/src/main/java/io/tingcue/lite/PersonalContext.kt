@@ -161,9 +161,12 @@ internal fun Library.recordInputs(
     sources: List<InputSource>,
     answer: String? = null,
     citation: Citation? = null,
+    method: SkillChoice? = null,
+    question: Long = 0L,
 ) =
     synchronized(this) {
         transaction {
+            if (method != null && (!method.mayArchive() || question <= 0L)) return@transaction
             for (source in sources) exec(
                 """INSERT OR IGNORE INTO tip_source SELECT id,?,?,?,? FROM meetings WHERE id=?""",
                 turn.toString(),
@@ -175,6 +178,7 @@ internal fun Library.recordInputs(
             if (answer != null) {
                 val n = line(meeting, "coach", answer)
                 if (citation != null) saveCitation(meeting, turn, n, citation)
+                method?.archive(this, n, question)
             }
         }
     }
@@ -321,10 +325,18 @@ internal fun ContextFence.decide(
     language: String,
     metrics: TurnMetrics,
     offered: List<PreparedVoice.Line>,
+    method: SkillChoice? = null,
 ): LiveDecision? {
     val result =
         request(epoch) { token ->
+            if (method != null && !method.attach(input))
+                return@request LiveDecision(TurnAction.NOTE, settled = true)
             LiveDecision.attempt(metrics) { agent.decide(input, language, metrics, offered, token) }
         }
-    return if (current(epoch)) result else LiveDecision(TurnAction.PARTIAL)
+    if (!current(epoch)) return LiveDecision(TurnAction.PARTIAL)
+    if (method != null && !method.current()) {
+        metrics.skill(SkillStep.REVOKED)
+        return LiveDecision(TurnAction.NOTE, settled = true)
+    }
+    return result
 }

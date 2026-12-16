@@ -437,7 +437,9 @@ internal constructor(private val credentials: Credentials, private val http: OkH
                                     TurnRouting.directions(task == "live", TurnRouting.quote(input))
                                 else "") +
                                 confirmed +
-                                (if (task == "live" && input.has("possibleWording"))
+                                (if (task == "live" && input.has("deliveryCondition"))
+                                    SkillChoice.GUIDANCE
+                                else if (task == "live" && input.has("possibleWording"))
                                     ReplyAudio.guidance
                                 else "") +
                                 prepared +

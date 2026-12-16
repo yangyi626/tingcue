@@ -166,6 +166,9 @@ internal fun Library.setLearningOptions(args: JSONObject) =
         learningOptions()
     }
 
+internal fun DeliveryScope.learningRealm(anchor: String, role: String, goal: DeliveryCheck) =
+    learningKey(anchor, role, project, scene, lang, goal.name)
+
 internal data class StudyPair(val sample: DeliverySample, val realm: String, val epoch: Long) {
     fun ticket() = learningKey(sample.ticket(), realm, epoch.toString())
 }
@@ -183,15 +186,7 @@ internal fun Library.studyPair(doc: String, n: Long, revision: Long): StudyPair?
                 Triple(it.getText(0), it.getText(1), it.getLong(2))
             }
             .singleOrNull() ?: return null
-    val realm =
-        learningKey(
-            data.first,
-            data.second,
-            pair.scope.project,
-            pair.scope.scene,
-            pair.scope.lang,
-            pair.check.name,
-        )
+    val realm = pair.scope.learningRealm(data.first, data.second, pair.check)
     return StudyPair(pair, realm, data.third)
 }
 

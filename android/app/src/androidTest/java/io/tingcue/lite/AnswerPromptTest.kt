@@ -12,7 +12,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /** Intercept every request before transport, including any unexpected fallback. */
-internal fun withAnswerStream(replies: List<String>, run: (Agent) -> Unit) {
+internal fun withAnswerStream(
+    replies: List<String>,
+    inspect: (String) -> Unit = {},
+    run: (Agent) -> Unit,
+) {
     val pending = ArrayDeque(replies)
     val ctx = InstrumentationRegistry.getInstrumentation().targetContext
     val key = Credentials(ctx, UUID.randomUUID().toString())
@@ -20,6 +24,9 @@ internal fun withAnswerStream(replies: List<String>, run: (Agent) -> Unit) {
         OkHttpClient.Builder()
             .addInterceptor { chain ->
                 check(pending.isNotEmpty()) { "unexpected model request" }
+                val body = okio.Buffer()
+                checkNotNull(chain.request().body).writeTo(body)
+                inspect(body.readUtf8())
                 val parts = pending.removeFirst().chunked(6)
                 val events = buildString {
                     for ((i, chunk) in parts.withIndex()) {
