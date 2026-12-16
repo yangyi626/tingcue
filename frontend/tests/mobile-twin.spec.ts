@@ -67,7 +67,7 @@ async function center(
         let value: unknown = [];
         if (method === "state")
           value = {
-            version: "0.2.36",
+            version: "0.2.37",
             personal: true,
             twinCenter: true,
             phase: "idle",
@@ -191,7 +191,7 @@ test("portrait has distinct evidence, versioned edits, review and persistent ind
   await expect(dialog.getByText("00:00:03")).toBeVisible();
   await expect(dialog).not.toContainText(/Probe|会话诊断|实验/);
   await dialog.getByText("关于 TingCue").click();
-  await expect(page.getByText("版本 0.2.36")).toBeVisible();
+  await expect(page.getByText("版本 0.2.37")).toBeVisible();
   await expect(page.getByRole("button", { name: /会话诊断/ })).toBeVisible();
   await page.keyboard.press("Escape");
   await dialog.getByText("数据与隐私").click();

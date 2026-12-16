@@ -9,8 +9,8 @@ android {
         applicationId = "io.tingcue.lite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 57
-        versionName = "0.2.36"
+        versionCode = 58
+        versionName = "0.2.37"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
