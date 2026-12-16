@@ -60,7 +60,7 @@ internal object CueEvidence {
 
     private val figure =
         Regex(
-            """(?<![0-9.])(?:[+-]?\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万亿]+(?:点[零一二三四五六七八九]+)?)\s*(?:[万亿](?:人|件|台|份|笔|次|张|吨|公里)|亿元|万元|元|万|亿|分钟|秒钟?|公里|千克|公斤|吨|件|张|%|％|天|个月|周|小时|套|人|名|位|家|台|份|笔|次|日|号|年|[Uu][Ss][Dd]\b|minutes?\b|seconds?\b|people\b|users?\b|days?\b|months?\b|weeks?\b|years?\b|units?\b|dollars?\b)"""
+            """(?<![0-9.])(?:[+-]?\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万亿]+(?:点[零一二三四五六七八九]+)?)\s*(?:[万亿]?(?:美元|欧元|英镑|日元|港元)|[万亿](?:人|件|台|份|笔|次|张|吨|公里)|亿元|万元|元|万|亿|分钟|秒钟?|公里|千克|公斤|吨|件|张|%|％|天|个月|周|小时|套|人|名|位|家|台|份|笔|次|日|号|年|[Uu][Ss][Dd]\b|minutes?\b|seconds?\b|people\b|users?\b|days?\b|months?\b|weeks?\b|years?\b|units?\b|dollars?\b)"""
         )
     private val contacts =
         Regex(
@@ -80,6 +80,7 @@ internal object CueEvidence {
                 .replace('〇', '零')
                 .replace('两', '二')
                 .replace('％', '%')
+                .replace('点', '.')
                 .replace(space, "")
         return numerals.replace(plain) { hit ->
             val n = hit.value
@@ -293,7 +294,7 @@ internal object CueEvidence {
             facts(if (dateQuestion) CalendarChange.withoutDates(sentence) else sentence)
         val people = contacts.findAll(sentence).map { it.value }.toList()
         val source = buildString {
-            appendLine(input.optString("question"))
+            appendLine(AnswerGuard.premise(input.optString("question")))
             appendLine(input.optString("previous"))
             val refs = input.optJSONArray("references")
             if (refs != null)
