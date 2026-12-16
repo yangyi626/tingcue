@@ -36,7 +36,9 @@ internal class RecordingWriter(
     private var offeredStart = 0L
     private val worker = thread(name = "TingCue-recording") { writeLoop() }
 
+    @Synchronized
     fun offer(pcm: ShortArray, count: Int): Boolean {
+        require(count in 0..pcm.size)
         if (closing || failed) return false
         var pos = 0
         while (pos < count) {
@@ -63,21 +65,53 @@ internal class RecordingWriter(
     @Volatile private var inputInterrupted = false
 
     fun finish(interrupted: Boolean = false) {
-        inputInterrupted = interrupted
-        closing = true
-        worker.join()
+        synchronized(this) {
+            if (!closing) {
+                inputInterrupted = interrupted
+                closing = true
+            }
+        }
+        // The session must not publish an archive while its last file is still open.
+        // Restore interruption on the caller once the writer has delivered its status.
+        var interruptedWhileDraining = false
+        while (worker.isAlive) {
+            try {
+                worker.join()
+            } catch (_: InterruptedException) {
+                interruptedWhileDraining = true
+            }
+        }
+        if (interruptedWhileDraining) Thread.currentThread().interrupt()
     }
 
     private fun writeLoop() {
+        var published = 0L
         var saved = 0L
         val tail = RecordingTail(directory)
+        // Library.segment is an idempotent local upsert keyed by (meeting, start).
+        // Keep only file coordinates on a DB error. Continue encoding, but expose only
+        // the contiguous indexed prefix. An interrupted session is rescanned on launch.
+        val unindexed = ArrayDeque<AudioPart>()
+        fun index() {
+            while (unindexed.isNotEmpty()) {
+                val part = unindexed.first()
+                try {
+                    seal(part)
+                } catch (_: Exception) {
+                    return
+                }
+                unindexed.removeFirst()
+                saved += part.count
+            }
+        }
         fun commit(segment: ShortArray, length: Int) {
-            tail.preserve(saved, segment, length)
-            val part = publish(directory, saved, segment, length)
-            tail.sealed(saved)
-            seal(part)
+            tail.preserve(published, segment, length, complete = true)
+            val part = publish(directory, published, segment, length)
+            tail.sealed(published)
+            published += length
+            unindexed.addLast(part)
+            index()
             RecordingWaveform.save(part, segment)
-            saved += length
         }
         try {
             check(directory.mkdirs() || directory.isDirectory)
@@ -85,9 +119,14 @@ internal class RecordingWriter(
                 val segment = queue.poll(80, TimeUnit.MILLISECONDS)
                 if (segment != null) commit(segment, segment.size)
                 else if ((closing || failed) && queue.isEmpty()) break
-                else prefix?.let { if (it.start == saved) tail.preserve(saved, it.data, it.size) }
+                else
+                    prefix?.let {
+                        if (it.start == published) tail.preserve(published, it.data, it.size)
+                    }
             }
             if (fill > 0) commit(current, fill)
+            index()
+            if (unindexed.isNotEmpty()) failed = true
         } catch (_: Exception) {
             failed = true
         } finally {
