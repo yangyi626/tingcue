@@ -2,6 +2,7 @@
 package io.tingcue.lite
 
 import android.os.SystemClock
+import java.security.MessageDigest
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.FutureTask
@@ -16,6 +17,7 @@ internal class EarlyTranscript(
     private val network: Executor,
     private val transcribe: (ByteArray, Generation) -> String,
 ) {
+    internal val load = TranscriptLoad.current(network)
     private var pending: Ticket? = null
     private var skipTurns = 0
 
@@ -87,6 +89,37 @@ internal class EarlyTranscript(
         @Volatile var started: Long? = null
         @Volatile var completed: Long? = null
         lateinit var job: FutureTask<String>
+        private var waveform: ByteArray? = null
+        private var claimed = false
+
+        // One decoder ticket can authorize at most one final turn. Do not deduplicate by
+        // wording or live turn number: a stop snapshot may contain several real segments.
+        @Synchronized
+        fun claim(): Boolean {
+            if (claimed) return false
+            claimed = true
+            return true
+        }
+
+        fun start(audio: ByteArray): Boolean {
+            // Network thread only. Never keep a second PCM buffer or persist a fingerprint.
+            val digest = MessageDigest.getInstance("SHA-256").digest(audio)
+            synchronized(this) {
+                if (token.cancelled) return false
+                waveform = digest
+                started = SystemClock.elapsedRealtime()
+                return true
+            }
+        }
+
+        // A cancellation can race the receipt. Missing transport evidence does not prove
+        // the upload was unsent. A new waveform, even one quiet sample, is a new revision.
+        fun ambiguousReplay(audio: ByteArray): Boolean =
+            token.cancelled &&
+                started != null &&
+                completed == null &&
+                audio.size / 2 == samples &&
+                MessageDigest.isEqual(waveform, MessageDigest.getInstance("SHA-256").digest(audio))
 
         // The final segment can arrive while this upload is still queued or running.
         // Let the worker finish that turn instead of blocking a second ASR worker on get().
@@ -129,8 +162,14 @@ internal class EarlyTranscript(
         }
 
         fun cancel() {
-            token.cancel()
+            synchronized(this) { token.cancel() }
             if (job.cancel(false)) (network as? ThreadPoolExecutor)?.remove(this)
+        }
+
+        fun expire() {
+            synchronized(this) { continuation = null }
+            token.cancel()
+            if (job.cancel(true)) (network as? ThreadPoolExecutor)?.remove(this)
         }
 
         fun canRetry(error: Exception, now: Long = SystemClock.elapsedRealtime()): Boolean =
@@ -226,6 +265,7 @@ internal class EarlyTranscript(
         )
             return
         // Leave queue slots for finalized speech during sustained congestion.
+        if (load?.behind(SystemClock.elapsedRealtime()) == true) return
         if (
             network is ThreadPoolExecutor &&
                 network.queue.remainingCapacity() <= 1 &&
@@ -242,8 +282,7 @@ internal class EarlyTranscript(
                 beforeVadRelease = held,
             )
         ticket.job = FutureTask {
-            if (ticket.token.cancelled) return@FutureTask ""
-            ticket.started = SystemClock.elapsedRealtime()
+            if (!ticket.start(pcm)) return@FutureTask ""
             transcribe(pcm, ticket.token).also { ticket.completed = SystemClock.elapsedRealtime() }
         }
         try {

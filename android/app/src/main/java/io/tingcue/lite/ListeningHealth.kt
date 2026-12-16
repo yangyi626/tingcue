@@ -13,6 +13,8 @@ internal data class QuietSpan(val sample: Long, val end: Long, val zero: Boolean
 /** One microphone writer, one decoder writer. No samples or utterances retained. */
 internal class ListeningHealth {
     @Volatile var clock: StartupClock.Evidence? = null
+    @Volatile var transcript: TranscriptLoad? = null
+    @Volatile private var maxDecoderLag = 0L
     @Volatile private var bufferedSamples = 0L
 
     fun buffered(count: Int) {
@@ -109,6 +111,7 @@ internal class ListeningHealth {
             longestReadAt = received
         }
         received = total
+        maxDecoderLag = maxOf(maxDecoderLag, total - decoded)
         zeroRun = silent
         if (silent > longestZero) {
             longestZero = silent
@@ -137,7 +140,7 @@ internal class ListeningHealth {
             zeroRun >= 3L * recordingRate -> "ZERO"
             openedAt >= 0 && awaitingInput ->
                 if (faintRun < 3L * recordingRate) "STARTING" else "FAINT"
-            received - decoded > 2L * recordingRate -> "BEHIND"
+            received - decoded > 2L * recordingRate || transcript?.behind(now) == true -> "BEHIND"
             voiceEnd >= 0 && decoded - voiceEnd < recordingRate -> "SPEECH"
             faintRun >= 3L * recordingRate -> "FAINT"
             else -> "LISTENING"
@@ -154,6 +157,9 @@ internal class ListeningHealth {
             "ignoredFaintTurns" to ignoredFaint,
             "lastSpeechMs" to voiceEnd.takeIf { it >= 0 }?.div(16),
             "decodedThroughMs" to decoded / 16,
+            "maxDecoderLagMs" to maxDecoderLag / 16,
+            "maxPendingTurns" to transcript?.peak,
+            "longestTranscriptWaitMs" to transcript?.longestMs,
             "longestZeroMs" to longestZero / 16,
             "longestZeroStartMs" to longestStart / 16,
             "faintPolicy" to longestPolicy?.name,

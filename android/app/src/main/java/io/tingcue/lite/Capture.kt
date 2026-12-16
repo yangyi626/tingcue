@@ -294,6 +294,11 @@ class Capture(
     internal val health = ListeningHealth()
     internal var cleaner: SpeechCleaner? = null
     internal var earlyTranscript: EarlyTranscript? = null
+        set(value) {
+            field = value
+            health.transcript = value?.load
+        }
+
     internal var isPlaying: () -> Boolean = { false }
     @Volatile private var stopped = false
     @Volatile private var mic: AudioRecord? = null
@@ -527,6 +532,7 @@ class Capture(
                 audio.reset()
                 return
             }
+            earlyTranscript?.load?.awaitCapacity()
             // VAD can miss a very soft ending. Never shorten its replay/evidence range
             // past a nonzero sample that was sent for recognition.
             val trim = if (continued) 0 else (silence - 3200).coerceIn(0, zeroTail)
