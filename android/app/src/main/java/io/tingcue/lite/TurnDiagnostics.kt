@@ -513,7 +513,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
                     "output" to route?.name,
                     "timings" to times,
                 )
-            )
+            ).also { it.put("latency", TurnLatency.describe(it)) }
         }
     }
 }

@@ -74,17 +74,10 @@ internal object PlayerBaseline {
         val submitted = rows.filter { it.optJSONObject("timings")?.ms("ttsSubmitMs") != null }
         val sources =
             submitted.groupBy { row ->
-                val times = row.getJSONObject("timings")
-                val local =
-                    listOf("bundledVoiceMs", "sessionVoiceMs", "preparedVoiceMs").count {
-                        times.ms(it) != null
-                    }
-                val calls = row.optJSONObject("requests")?.optInt("tts", 0)
-                val requested = times.ms("ttsRequestMs")
-                when {
-                    local == 0 && calls == 1 && requested != null -> "live"
-                    local == 1 && calls == 0 && requested == null -> "reused"
-                    else -> "unknown"
+                when (TurnLatency.source(row)) {
+                    "live" -> "live"
+                    "unknown" -> "unknown"
+                    else -> "reused"
                 }
             }
         return obj(
