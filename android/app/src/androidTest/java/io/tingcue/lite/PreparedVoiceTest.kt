@@ -394,6 +394,8 @@ class PreparedVoiceTest {
             listOf(
                 "访谈调整至周四。\n还要确认场地。",
                 "访谈改期了。",
+                "访谈最后定在周四。\n还要确认场地。",
+                "访谈改了时间。\n还要确认场地。",
                 "The interview was postponed to Thursday.\nThe room is booked.",
             )) {
             input.put("previous", previous)
@@ -403,6 +405,7 @@ class PreparedVoiceTest {
         val dates =
             listOf(
                 "十二月十六号" to "十二月十七号",
+                "03/12" to "12/03",
                 "2026-03-12" to "2026-12-03",
                 "周一" to "下周一",
                 "March 12" to "April 12",

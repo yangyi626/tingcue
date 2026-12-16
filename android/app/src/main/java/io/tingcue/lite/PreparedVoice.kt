@@ -477,7 +477,7 @@ internal class PreparedVoice {
 
         private val revision =
             Regex(
-                """改[成为到至期]|调整[为到至]|调至|延至|延后|顺延|纠正|更正|推迟|提前|作废|换成|变更|延期|\b(?:cancel\w*|chang\w*|moved|rescheduled|postponed|revised|no longer)\b""",
+                """改[成为到至期在]|改了?(?:时间|日期|日程)|调整[为到至]|[调挪移换][至到]|延至|延后|顺延|纠正|更正|推迟|提前|作废|换成|变更|延期|\b(?:cancel\w*|chang\w*|moved|rescheduled|postponed|revised|no longer)\b""",
                 RegexOption.IGNORE_CASE,
             )
         private val changed =
@@ -523,13 +523,14 @@ internal class PreparedVoice {
         fun offer(input: JSONObject, lines: List<Line>): List<Line> {
             input.remove("prepared")
             val question = input.getString("question")
+            val previous = input.optString("previous")
             if (
                 lines.isEmpty() ||
                     BudgetCheck.unknown in question ||
                     changed.containsMatchIn(question) ||
                     permission.containsMatchIn(question) ||
                     ReplyReview.hasVeto(question) ||
-                    changed.containsMatchIn(input.optString("previous"))
+                    changed.containsMatchIn(previous)
             )
                 return emptyList()
             if (
@@ -537,7 +538,7 @@ internal class PreparedVoice {
                     .containsMatchIn(question)
             )
                 return emptyList()
-            val prior = input.optString("previous").substringAfterLast('\n')
+            val prior = previous.substringAfterLast('\n')
             if (
                 conditional.containsMatchIn(question) ||
                     conditional.containsMatchIn(prior) ||
@@ -547,6 +548,9 @@ internal class PreparedVoice {
                 return emptyList()
             val required = quantities(question) + quantities(prior)
             val dates = calendar(question) + calendar(prior)
+            // An intervening line about another detail does not undo a reschedule.
+            // When dates disagree, let the ordinary reviewed answer resolve the context.
+            val contextDates = dates + calendar(previous.substringBeforeLast('\n', ""))
             val safe =
                 lines.filter { line ->
                     val known = quantities(line.quote)
@@ -555,7 +559,9 @@ internal class PreparedVoice {
                         standalone(line.answer) &&
                         (spokenDates.isEmpty() || !revision.containsMatchIn(line.source.text)) &&
                         calendar(line.quote).containsAll(spokenDates + dates) &&
-                        (spokenDates.isEmpty() || dates.isEmpty() || spokenDates == dates) &&
+                        (spokenDates.isEmpty() ||
+                            contextDates.isEmpty() ||
+                            spokenDates == contextDates) &&
                         known.containsAll(required) &&
                         known.containsAll(quantities(line.answer)) &&
                         qualified.findAll(line.quote).all { line.answer.contains(it.value, true) }

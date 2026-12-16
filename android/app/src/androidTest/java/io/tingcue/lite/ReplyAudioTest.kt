@@ -45,6 +45,33 @@ class ReplyAudioTest {
     private fun context(text: String = question) = obj("scene" to "discussion", "question" to text)
 
     @Test
+    fun publicCacheEvictsTheLeastRecentlyUsedBytes() {
+        val entries = JSONArray()
+        val large = ByteArray(480000) { 17 }
+        for (text in listOf("第一句。", "第二句。", "第三句。")) {
+            val key =
+                MessageDigest.getInstance("SHA-256")
+                    .digest(text.toByteArray() + byteArrayOf(0) + large)
+                    .joinToString("") { "%02x".format(it) }
+            entries.put(obj("text" to text, "id" to "fixture", "lang" to "zh", "key" to key))
+        }
+        var reads = 0
+        val library = ReplyAudio { file ->
+            if (file == "manifest.json") entries.toString().toByteArray()
+            else {
+                reads++
+                large.copyOf()
+            }
+        }
+        for (text in listOf("第一句。", "第二句。", "第一句。", "第三句。", "第一句。")) assertNotNull(
+            library.audio(text)
+        )
+        assertEquals(3, reads)
+        assertNotNull(library.audio("第二句。"))
+        assertEquals(4, reads)
+    }
+
+    @Test
     fun verifiedClipsAreReusedWithoutAliasingOrCachingFailures() {
         val hash =
             MessageDigest.getInstance("SHA-256")
