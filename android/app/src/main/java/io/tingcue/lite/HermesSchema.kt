@@ -148,6 +148,7 @@ internal fun Library.createHermesSchema(version: Long) {
         PRIMARY KEY(item,revision), FOREIGN KEY(item,revision) REFERENCES experience(id,revision)
         ON DELETE CASCADE)"""
     )
+    createHermesFeedback()
     // A process death may leave a temporary reviewer home. Invalidate its whole generation,
     // then erase the directory before rebuilding any still-authorized fragments.
     exec(

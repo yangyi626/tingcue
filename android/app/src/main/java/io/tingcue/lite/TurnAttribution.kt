@@ -88,7 +88,10 @@ internal fun Library.invalidatePersonalSource(meeting: String, keepCommitments: 
 internal fun Library.speakers(meeting: String) =
     jsonList(
         readRows(
-            """SELECT t.n,t.body,coalesce(a.identity,'UNKNOWN'),coalesce(a.revision,0),coalesce(a.origin,'legacy')
+            """SELECT t.n,t.body,coalesce(a.identity,'UNKNOWN'),coalesce(a.revision,0),coalesce(a.origin,'legacy'),
+       coalesce(t.start_sample,-1), coalesce(a.quality,'uncertain'),
+       EXISTS(SELECT 1 FROM turns h WHERE h.meeting=t.meeting AND h.role='coach' AND h.n<t.n),
+       EXISTS(SELECT 1 FROM recording_gaps g WHERE g.meeting=t.meeting)
        FROM turns t LEFT JOIN turn_attribution a ON a.n=t.n WHERE t.meeting=? AND t.role='room' ORDER BY t.n""",
             meeting,
         ) {
@@ -98,6 +101,10 @@ internal fun Library.speakers(meeting: String) =
                 "identity" to it.getText(2),
                 "revision" to it.getLong(3),
                 "origin" to it.getText(4),
+                "start" to it.getLong(5),
+                "clear" to (it.getText(6)=="clear"),
+                "assisted" to (it.getLong(7)==1L),
+                "gap" to (it.getLong(8)==1L),
             )
         }
     )
@@ -153,6 +160,7 @@ internal fun Library.correctSpeaker(args: JSONObject): Boolean =
                 require(text.length in 1..4000) { "LIMIT" }
                 exec("UPDATE turns SET body=? WHERE n=?", text, n)
             }
+            exec("DELETE FROM hermes_feedback WHERE turn IN (SELECT turn FROM hermes_cue WHERE question=?)", n)
             invalidatePersonalSource(meeting, keepCommitments = true)
             exec(
                 """INSERT INTO turn_attribution VALUES(?,?,'manual',?,'clear')

@@ -120,6 +120,8 @@ class MainActivity : Activity() {
             val opened =
                 runCatching {
                         interrupted = tc.eraseJournal.pending()
+                        if (interrupted==null && tc.hasHermes)
+                            tc.learningStored = tc.library.openStudy(tc.learningPort!=null)
                         if (interrupted == null && tc.styleConsent > 0)
                             tc.library.clearCandidates(tc.styleConsent)
                     }
@@ -159,6 +161,7 @@ class MainActivity : Activity() {
                 tc.owner
                 tc.meeting.pruneDiagnostics()
                 tc.retryArchive()
+                if(tc.learningStored || tc.learningPort!=null) tc.resumeStyles()
             }
         }
     }
@@ -210,6 +213,8 @@ class MainActivity : Activity() {
             "diagnosticHistory" to true,
             "styleReview" to true,
             "deliveryLab" to tc.deliveryLab,
+            "learningLab" to (tc.learningPort!=null),
+            "learningStored" to tc.learningStored,
             "imageImport" to true,
             "cloudOcr" to true,
             "scan" to tc.fileImport?.status(),
@@ -296,6 +301,7 @@ class MainActivity : Activity() {
     // Drop pending playback and snapshots synchronously, before io can be queued behind other work.
     private fun editContext(id: Int, revoke: String? = null, job: () -> Any?) {
         tc.contextFence.begin()
+        tc.interruptReview()
         tc.preparedVoice.clear()
         tc.meeting.reloadPreferences()
         if (revoke == "paused") tc.owner.matcher.clear()
@@ -413,6 +419,19 @@ class MainActivity : Activity() {
                                 if (queued) tc.main.post { tc.resumeStyles() }
                                 queued
                             }
+                        }
+                        "hermes.board", "hermes.preview", "hermes.queue",
+                        "hermes.search", "hermes.rebuild", "hermes.mirror" ->
+                            background(id) { tc.hermesCall(method,args) }
+                        "hermes.review", "hermes.feedback", "hermes.options",
+                        "hermes.withdraw", "hermes.reset" -> {
+                            val revoke = when(method) {
+                                "hermes.feedback" -> args.optString("rating")=="wrong"
+                                "hermes.review" -> args.optString("action") in setOf("forget","pause")
+                                else -> true
+                            }
+                            if(revoke) editContext(id) { tc.hermesCall(method,args) }
+                            else background(id) { tc.hermesCall(method,args) }
                         }
                         "experience.list", "experience.preview", "experience.queue",
                         "experience.trail", "experience.choices", "experience.feedback",
@@ -1302,6 +1321,7 @@ class MainActivity : Activity() {
             "BUSY"
         }
         tc.erasing = true
+        tc.interruptReview()
         tc.reviews.reset()
         cancelRefinement()
         playback.stop()
@@ -1338,6 +1358,7 @@ class MainActivity : Activity() {
                 if (accepted && scope == "all") return@post
                 tc.erasing = false
                 if (accepted) tc.documentRevision++
+                if (accepted && tc.hasHermes) tc.resumeStyles()
                 result.fold({ reply(id, true) }, { reply(id, error = tc.errorCode(it)) })
                 tc.update()
             }

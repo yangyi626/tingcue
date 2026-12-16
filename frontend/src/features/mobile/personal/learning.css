@@ -1,0 +1,358 @@
+.mobileApp .studyEntry {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid #dde6f9;
+  border-radius: 19px;
+  padding: 13px 16px;
+  width: 100%;
+  text-align: left;
+  line-height: 1.5;
+  color: var(--ink);
+  background: linear-gradient(108deg, #fff 58%, #f4f8ff);
+}
+.studyEntry span:not(.studyIcon) {
+  display: grid;
+  gap: 1px;
+}
+.studyEntry small,
+.studyEntry > svg,
+.studyContext small {
+  color: var(--muted);
+}
+.studyIcon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  color: var(--blue);
+  border-radius: 13px;
+  background: #eaf1ff;
+}
+.studyContext {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  background: #f3f6ff;
+  border-radius: 12px;
+}
+.studyContext p {
+  color: #8a4f11;
+}
+.mobileApp .studyFull {
+  width: min(100%, 620px);
+  border-radius: 0;
+  height: 100dvh;
+}
+.mobileApp .studyFull > .sheetBody {
+  padding: 0 16px calc(26px + env(safe-area-inset-bottom));
+  height: 100%;
+  max-height: 100%;
+  background: #f4f7fc;
+  scroll-padding: 84px 0 36px;
+}
+.mobileApp .studyFull > .sheetBody > .sheetHead {
+  margin: 0 -16px;
+  padding: 14px 18px;
+  border-bottom: 1px solid #e7ecf7;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #fff;
+}
+.studyFull > .sheetBody > .sheetHead h2 {
+  font-size: 1.22rem;
+  line-height: 1.35;
+}
+.mobileApp .studySheet :is(button, input) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.mobileApp .studySheet button {
+  height: auto;
+  min-height: 44px;
+  font-size: 0.91rem;
+}
+.studySheet .studyStack,
+.studySheet .studyPaper,
+.studySheet .studyLead,
+.mobileApp button.studyCard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  text-align: left;
+  min-width: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-size: 0.96rem;
+}
+.studySheet .studyStack {
+  align-content: start;
+}
+.studySheet .studyStack :is(h3, small, p, dl, strong, ol, dd, fieldset) {
+  margin: 0;
+  min-width: 0;
+}
+.studySheet .studyStack h3,
+.studySheet .studyStack strong {
+  font-size: 1.02rem;
+  line-height: 1.54;
+  letter-spacing: 0;
+}
+.studySheet .studyStack small,
+.studyMeta,
+.studyHint,
+.studySheet .studySteps {
+  font-size: 0.865rem;
+  line-height: 1.6;
+  color: #536781;
+}
+.studyMeta,
+.studyActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.studyMeta > :first-child {
+  color: #274eac;
+}
+.studyMeta span {
+  min-width: 0;
+}
+.studyActions > button {
+  flex: 1 1 auto;
+}
+.studyActions > button:is(.stagePrimary, .stageSecondary) {
+  flex: 1 1 122px;
+  width: auto;
+  padding: 10px 12px;
+}
+.studySheet .studyPaper,
+.studySheet .studyLead,
+.mobileApp button.studyCard {
+  border: 1px solid #e5ebf5;
+  background: #fff;
+  border-radius: 18px;
+  gap: 9px;
+  padding: 16px;
+  width: 100%;
+}
+.mobileApp button.studyCard {
+  box-shadow: 0 2px 6px #1d4a9906;
+}
+.mobileApp button.studyCard:active {
+  background: #ebf2ff;
+}
+.studyCard small {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.studyCard svg {
+  flex-shrink: 0;
+  color: var(--blue);
+}
+.studySheet .studyLead {
+  background:
+    radial-gradient(ellipse at 100% 0%, #dce5ff, transparent 70%),
+    linear-gradient(160deg, #fff, #eef5ff);
+  border-color: #d7e4fb;
+  padding: 18px;
+}
+.studySheet .studyLead h3 {
+  font-size: 1.21rem;
+  letter-spacing: -0.015em;
+}
+.studyLead p {
+  color: #3d5276;
+  font-size: 0.93rem;
+}
+.studyLead .studyActions {
+  border-top: 1px solid #d9e4f5;
+  margin-bottom: -8px;
+  padding-top: 5px;
+}
+.studyOld {
+  display: grid;
+  gap: 2px;
+  color: #546985;
+  font-size: 0.93rem;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #d5e2fb;
+}
+.studyOld > span {
+  font-size: 0.79rem;
+}
+.mobileApp button.studyLink,
+.mobileApp button.studyDanger {
+  padding: 6px 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: #2153cc;
+  line-height: 1.4;
+}
+.mobileApp button.studyDanger {
+  color: #b42f43;
+}
+.studySteps {
+  padding-inline-start: 1.28em;
+}
+.studySteps li {
+  padding: 0.35em 0;
+}
+.studySteps li::marker {
+  font-weight: 700;
+  color: #2456cc;
+}
+.studyPaper .studyDialogue {
+  display: grid;
+  gap: 7px;
+}
+.studyDialogue > div {
+  display: grid;
+  gap: 4px;
+  background: #f5f7fb;
+  border-radius: 12px;
+  padding: 11px 13px;
+}
+.studyDialogue dt {
+  font-size: 0.81rem;
+  color: #52647e;
+  font-weight: 600;
+}
+.studyDialogue > div + div {
+  background: #eef4ff;
+}
+.studyDialogue > div + div dt {
+  color: #2654b5;
+}
+.studyDialogue dd {
+  font-size: 0.96rem;
+}
+.studyEdit label,
+.studyToggles label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 1rem;
+  color: var(--ink);
+}
+.mobileApp .studyEdit input[type="radio"] {
+  accent-color: var(--blue);
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  margin: 0;
+}
+.studyEdit legend {
+  font-weight: 650;
+}
+.studyToggles > div + div,
+.studyPrevious {
+  border-top: 1px solid #e3eaf5;
+  padding-top: 9px;
+}
+.studyToggles small {
+  display: block;
+  padding-bottom: 4px;
+}
+.studySheet .studyPrevious,
+.mobileApp button.studyResult {
+  display: grid;
+  gap: 5px;
+  text-align: left;
+  font-size: 0.95rem;
+}
+.studyPrevious {
+  margin-top: 9px;
+}
+.studyPaper summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 8px 0;
+  min-height: 44px;
+}
+.studyNotice,
+.studyWarning {
+  padding: 12px 14px;
+  font-size: 0.9rem;
+  color: #075c4a;
+  background: #e0f6ee;
+  border-radius: 12px;
+}
+.studyWarning {
+  background: #fff3dc;
+  color: #844216;
+}
+.tcTip .tcChoices {
+  flex-wrap: wrap;
+}
+.tcTip .tcChoices button {
+  flex: 1 1 55px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 670px) and (min-height: 580px) {
+  .mobileApp .studyFull {
+    inset: 0;
+    margin: auto;
+    border-radius: 24px;
+    height: min(88dvh, 850px);
+  }
+}
+/* This sheet already uses a 44px native button, including its touch target. */
+.mobileApp .tcSheet.studySheet > .sheetBody > .sheetHead > .sheetClose::after {
+  inset: 0;
+}
+.studySheet .studyMeta time {
+  color: #526781;
+  font: inherit;
+}
+.studySheet .studyFooter:empty {
+  display: none;
+}
+@media (min-height: 590px) {
+  .studySheet .studyFooter {
+    position: sticky;
+    bottom: 0;
+    padding: 12px 0;
+    box-shadow: 0 -10px 12px #f4f7fc;
+    background: #f4f7fc;
+  }
+  .studyFull:has(.studyFooter) > .sheetBody {
+    scroll-padding-block-end: 26dvh;
+  }
+}
+.mobileApp .tcSheet.studySheet :is(.stagePrimary, .stageSecondary) {
+  min-height: 46px;
+  font-size: 0.92rem;
+}
+@media (min-height: 590px) {
+  .mobileApp
+    .studyFull
+    > .sheetBody:has(> .studyStack > .studyFooter:not(:empty)) {
+    padding-bottom: 0;
+  }
+  .studySheet .studyFooter {
+    margin-inline: -16px;
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+    border-top: 1px solid #e1e8f5;
+    background: #fff;
+  }
+  .studyFooter > button:is(.stagePrimary, .stageSecondary) {
+    flex-basis: 7.5rem;
+  }
+}

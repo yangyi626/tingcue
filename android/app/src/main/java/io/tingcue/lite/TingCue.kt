@@ -97,7 +97,8 @@ open class TingCue : Application() {
     private val nativeReviews by lazy {
         learningPort?.let { HermesReviews(library, it, ::connected, agent::review) }
     }
-    private val nativeIndex by lazy { HermesIndex(library, learningPort) }
+    @Volatile internal var learningStored = false
+    internal val nativeIndex by lazy { HermesIndex(library, learningPort) }
     @Volatile private var reviewInFlight: HermesReviews? = null
     internal fun interruptReview() { reviewInFlight?.cancel() }
     private var styleBusy = false
@@ -267,6 +268,12 @@ open class TingCue : Application() {
                 "LIMIT",
                 "STALE",
                 "BUSY",
+                "NO_CONSENT",
+                "UNSAFE_CONTENT",
+                "CLEANUP_PENDING",
+                "BUDGET",
+                "INDEX_UNAVAILABLE",
+                "CAPACITY",
                 "NO_SPACE",
                 "noKey",
                 "keyDenied",

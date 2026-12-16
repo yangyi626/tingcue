@@ -1,5 +1,7 @@
 import { PersonalCheck } from "./PersonalCheck";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -25,7 +27,13 @@ import { MemoryList } from "./MemoryList";
 import "./personal.css";
 import { TwinCenter } from "./TwinCenter";
 
+import type { StudyLink } from "./learning";
+const LearningPanel = lazy(async () => ({
+  default: (await import("./LearningPanel")).LearningPanel,
+}));
+
 type Props = {
+  openStudySource: StudyLink;
   s: MobileState;
   l: (zh: string, en: string) => string;
   fail: (code: string) => void;
@@ -36,6 +44,7 @@ type Props = {
 };
 
 export function MePage({
+  openStudySource,
   s,
   l,
   fail,
@@ -277,7 +286,30 @@ export function MePage({
   return (
     <div className="mobileStack me">
       {center ? (
-        <TwinCenter {...{ s, l, profile, identity, show, panel, intro }} />
+        <TwinCenter
+          {...{ s, l, profile, identity, show, panel }}
+          intro={
+            <>
+              {intro}
+              {(s.learningLab || s.learningStored) && (
+                <Suspense fallback={null}>
+                  <LearningPanel
+                    s={s}
+                    l={l}
+                    openSource={openStudySource}
+                    pause={(enabled) =>
+                      change("personal.consent", { feature: "paused", enabled })
+                    }
+                    toggling={busy || !profile}
+                    profileError={
+                      problem ? errorText(new Error(problem), l) : ""
+                    }
+                  />
+                </Suspense>
+              )}
+            </>
+          }
+        />
       ) : (
         <section className="meHero">
           <button

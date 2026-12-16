@@ -48,6 +48,7 @@ internal class ExperienceMigrationTest : DeliveryFixture() {
                         "hermes_preference",
                         "review_input",
                         "skill_revision",
+                        "hermes_cue",
                         "hermes_feedback",
                         "skill_proof",
                         "skill_draft",

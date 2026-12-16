@@ -79,6 +79,7 @@ internal class SourceDeletion(
                 .put(
                     "pending",
                     count("SELECT count(*) FROM style_candidates WHERE doc=?") +
+                        count("SELECT count(*) FROM skill_proof p JOIN learning_job j ON p.job=j.id WHERE j.doc=?") +
                         count(
                             "SELECT count(*) FROM memory_source s JOIN personal_memory m ON s.item=m.id WHERE s.doc=? AND m.status='pending' AND $losesSupport"
                         ),
@@ -95,7 +96,7 @@ internal class SourceDeletion(
                 .put(
                     "learning",
                     count(
-                        "SELECT count(*) FROM learning_job WHERE doc=? AND stage IN ('queued','sending')"
+                        "SELECT count(*) FROM learning_job WHERE doc=? AND stage IN ('queued','authorized','sending')"
                     ) +
                         count(
                             "SELECT count(*) FROM meeting_style WHERE meeting=? AND claimed=0 AND source_turn IS NOT NULL"

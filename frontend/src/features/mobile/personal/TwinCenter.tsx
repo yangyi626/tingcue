@@ -11,6 +11,7 @@ import {
   type Snapshot,
   type Tip,
 } from "./centerData";
+import { study } from "./learning";
 import "./twinCenter.css";
 
 type Props = {
@@ -184,17 +185,30 @@ export function TwinCenter({
       lock(false);
     }
   }
-  async function rate(tip: Tip, rating: Tip["rating"], adopted: boolean) {
+  async function rate(
+    tip: Tip,
+    rating: Tip["rating"] | NonNullable<Tip["skill"]>["rating"],
+    adopted: boolean,
+  ) {
     if (busy) return;
     report("");
     lock(true);
     try {
-      const next = await native<Tip[]>("personal.rateCue", {
-        turn: tip.turn,
-        meeting: tip.meeting,
-        rating,
-        adopted,
-      });
+      const next = tip.skill
+        ? await study<Tip[]>("feedback", tip.skill.version, {
+            turn: tip.turn,
+            meeting: tip.meeting,
+            id: tip.skill.id,
+            revision: tip.skill.revision,
+            rating,
+            adopted,
+          })
+        : await native<Tip[]>("personal.rateCue", {
+            turn: tip.turn,
+            meeting: tip.meeting,
+            rating,
+            adopted,
+          });
       set((previous) => previous && { ...previous, tips: next });
     } catch (e) {
       report((e as Error).message);
@@ -215,6 +229,18 @@ export function TwinCenter({
   );
   const arrow = <Icon name="right" size={14} />;
   function tipCard(tip: Tip) {
+    const rating = tip.skill?.rating ?? tip.rating;
+    const choices = tip.skill
+      ? (["helpful", "repeated", "wrong", "intrusive"] as const)
+      : (["helpful", "known", "irrelevant"] as const);
+    const captions = {
+      helpful: l("有帮助", "Helpful"),
+      known: l("已了解", "Knew it"),
+      irrelevant: l("不适用", "Not relevant"),
+      repeated: l("重复", "Repetitive"),
+      wrong: l("错误", "Wrong"),
+      intrusive: l("打扰", "Intrusive"),
+    };
     return (
       <article key={tip.turn} className="tcBox tcTip">
         <div className="tcLine">
@@ -231,29 +257,44 @@ export function TwinCenter({
           <button
             aria-pressed={tip.adopted}
             disabled={busy}
-            onClick={() => void rate(tip, tip.rating, !tip.adopted)}
+            onClick={() => void rate(tip, rating, !tip.adopted)}
           >
             {tip.adopted ? l("已采用", "Used") : l("标记采用", "Mark used")}
           </button>
         </div>
+        {tip.skill && (
+          <small>
+            {l("当时的问题", "Question")} · {tip.skill.question}
+          </small>
+        )}
         <p>{tip.text}</p>
+        {tip.skill && (
+          <small>
+            {tip.skill.played
+              ? l("已播报", "Played")
+              : l("未记录播报", "No playback recorded")}{" "}
+            · {l("方法", "Method")} v{tip.skill.revision} · {tip.skill.method}
+          </small>
+        )}
+        {tip.skill && rating === "wrong" && (
+          <small>
+            {l(
+              "该版本已停用。撤回评价不会自动恢复使用。",
+              "This version is off. Withdrawing the rating won't resume it.",
+            )}
+          </small>
+        )}
         <div className="tcChoices">
-          {(["helpful", "known", "irrelevant"] as const).map((value, i) => (
+          {choices.map((value) => (
             <button
               key={value}
               disabled={busy}
-              aria-pressed={tip.rating === value}
+              aria-pressed={rating === value}
               onClick={() =>
-                void rate(tip, tip.rating === value ? "" : value, tip.adopted)
+                void rate(tip, rating === value ? "" : value, tip.adopted)
               }
             >
-              {
-                [
-                  l("有帮助", "Helpful"),
-                  l("已了解", "Knew it"),
-                  l("不适用", "Not relevant"),
-                ][i]
-              }
+              {captions[value]}
             </button>
           ))}
         </div>

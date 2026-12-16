@@ -16,6 +16,8 @@ export interface MobileState {
   twinCenter?: boolean;
   styleReview?: boolean;
   deliveryLab?: boolean;
+  learningLab?: boolean;
+  learningStored?: boolean;
   sourceDeletion?: boolean;
   diagnosticHistory?: boolean;
   imageImport?: boolean;

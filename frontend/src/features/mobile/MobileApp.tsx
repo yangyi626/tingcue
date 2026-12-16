@@ -1475,6 +1475,12 @@ export function MobileApp() {
 
         {page === "settings" && (
           <MePage
+            openStudySource={(quote) =>
+              void open(quote.doc, 0, 0, false, {
+                link: { id: quote.doc, updated: quote.version },
+                task: { sourceTurn: quote.n, sourceRevision: quote.revision },
+              })
+            }
             s={s}
             l={l}
             fail={fail}
@@ -1763,6 +1769,7 @@ export function MobileApp() {
                   playAt={(ms) => recordingPlayer.current?.playAt(ms)}
                   l={l}
                   deliveryLab={s.deliveryLab}
+                  learningLab={s.learningLab && idle}
                   canLearn={!!s.styleOptIn && s.key && idle}
                   paused={!!reader.personalPaused}
                   refresh={() => open(reader.id)}

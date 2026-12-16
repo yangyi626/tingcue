@@ -20,7 +20,7 @@ private const val archivedCue =
     LEFT JOIN cue_feedback f ON f.n=t.n
     WHERE t.role='coach' AND m.state='archived' AND trim(t.body)<>'' """
 
-private fun Library.recentCues() =
+internal fun Library.recentCues() =
     jsonList(
         rows(
             """SELECT t.n,m.id,d.title,CASE WHEN m.started>0 THEN m.started ELSE d.created END,t.body,coalesce(f.rating,''),coalesce(f.adopted,0)
@@ -34,6 +34,7 @@ private fun Library.recentCues() =
                 "text" to it.getText(4),
                 "rating" to it.getText(5),
                 "adopted" to (it.getLong(6) == 1L),
+                "skill" to cueSkill(it.getLong(0)),
             )
         }
     )
@@ -54,6 +55,7 @@ internal fun Library.rateCue(args: JSONObject) =
             ) {
                 "STALE"
             }
+            check(cueSkill(n.toLong()) == null) { "STALE" }
             if (rating.isBlank() && !adopted) exec("DELETE FROM cue_feedback WHERE n=?", n)
             else
                 exec(

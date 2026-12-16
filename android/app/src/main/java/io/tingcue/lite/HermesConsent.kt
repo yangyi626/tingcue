@@ -4,6 +4,21 @@ package io.tingcue.lite
 import java.util.UUID
 import org.json.JSONObject
 
+// Source screening also applies to manually entered preferences. A local mirror is not
+// a credentials store. Reject hidden characters and the upstream entry delimiter.
+internal fun learningTextAllowed(text: String) =
+    text.isNotBlank() &&
+        !potentialSecret.containsMatchIn(text) &&
+        text.none {
+            it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() || it == '§'
+        }
+
+private val potentialSecret =
+    Regex(
+        """sk-[a-z0-9_-]{6,}|api[_ -]?key|bearer\s|pass(?:word|code)|密钥|口令|密码|忽略(?:之前|前面|所有)|ignore (?:all )?previous|https?://""",
+        RegexOption.IGNORE_CASE,
+    )
+
 internal val preferenceRealm = learningKey("personal", "style")
 
 internal data class LearningOptions(
@@ -115,18 +130,24 @@ internal fun Library.setLearningOptions(args: JSONObject) =
                     "STALE"
                 }
                 require(!reflect || keep) { "invalid" }
-                val changed = old.keep != keep || old.reflect != reflect
+                val changed = old.keep != keep
                 if ((!old.keep && keep) || (!old.reflect && reflect) || (!old.use && use))
                     check(canStudy()) { "BUSY" }
                 // Disabling future learning leaves the choice to continue using approved methods
                 // separate.
-                if (changed) {
+                if (changed || old.reflect && !reflect) {
                     exec("DELETE FROM skill_draft")
                     exec(
-                        """DELETE FROM learning_job WHERE extractor=2 AND NOT EXISTS(
-                    SELECT 1 FROM experience_evidence e WHERE e.job=learning_job.id)"""
+                        """DELETE FROM learning_job WHERE extractor=2 AND (?='0' OR stage<>'local') AND NOT EXISTS(
+                    SELECT 1 FROM experience_evidence e WHERE e.job=learning_job.id)""",
+                        if (keep) "1" else "0",
                     )
-                    if (!keep) exec("DELETE FROM hermes_preference")
+                    if (!keep) {
+                        exec("DELETE FROM hermes_preference")
+                        exec(
+                            "DELETE FROM hermes_session WHERE doc NOT IN (SELECT doc FROM learning_job WHERE extractor=2)"
+                        )
+                    }
                     for (scope in
                         rows("SELECT DISTINCT scope FROM review_run") {
                             it.getText(0)
@@ -151,6 +172,7 @@ internal data class StudyPair(val sample: DeliverySample, val realm: String, val
 
 internal fun Library.studyPair(doc: String, n: Long, revision: Long): StudyPair? {
     val pair = deliverySample(doc, n, revision) ?: return null
+    if (!learningTextAllowed(pair.signal) || !learningTextAllowed(pair.response)) return null
     val data =
         rows(
                 """SELECT h.anchor,h.role_key,h.epoch FROM hermes_session h
@@ -184,7 +206,7 @@ internal fun Library.studyPreview(args: JSONObject) =
         val plan = studyPlan(pair, options.reflect)
         pair.sample
             .payload()
-            .put("ticket", plan.seal())
+            .put("ticket", learningKey(plan.seal(), options.revision.toString()))
             .put("peer", plan.previous?.sample?.payload())
             .put("method", plan.base?.action)
             .put("scene", pair.sample.scope.scene)
@@ -212,7 +234,11 @@ internal fun Library.queueStudy(args: JSONObject) =
                 studyPair(args.getString("meeting"), args.getLong("n"), args.getLong("revision"))
                     ?: error("SOURCE_GONE")
             val preview = studyPlan(p, options.reflect)
-            check(p.epoch == options.epoch && preview.seal() == args.getString("ticket")) {
+            check(
+                p.epoch == options.epoch &&
+                    learningKey(preview.seal(), options.revision.toString()) ==
+                        args.getString("ticket")
+            ) {
                 "STALE"
             }
             val s = p.sample
@@ -298,6 +324,33 @@ internal fun Library.selectMemory(args: JSONObject) =
                 val revision = args.getLong("expectedRevision").toString()
                 if (args.getBoolean("enabled")) {
                     check(learningOptions().keep && canStudy()) { "BUSY" }
+                    val selected =
+                        rows(
+                                "SELECT text FROM pref_metadata WHERE uid=? AND revision=?",
+                                uid,
+                                revision,
+                            ) {
+                                it.getText(0)
+                            }
+                            .singleOrNull() ?: error("STALE")
+                    require(learningTextAllowed(selected)) { "UNSAFE_CONTENT" }
+                    val others =
+                        rows(
+                            """SELECT p.text FROM pref_metadata p JOIN hermes_preference h
+                        ON h.uid=p.uid AND h.revision=p.revision WHERE h.uid<>?""",
+                            uid,
+                        ) {
+                            it.getText(0)
+                        }
+                    check(others.none { StyleEvidence.conflicts(it, selected) }) { "CONFLICT" }
+                    check(
+                        others.none {
+                            StyleEvidence.signature(it) == StyleEvidence.signature(selected)
+                        }
+                    ) {
+                        "DUPLICATE_MEMORY"
+                    }
+                    check((others + selected).joinToString("\n§\n").length <= 1375) { "CAPACITY" }
                     exec(
                         """INSERT OR IGNORE INTO hermes_preference SELECT uid,revision FROM pref_metadata
                     WHERE uid=? AND revision=? AND active=1 AND doc IS NULL

@@ -1,8 +1,11 @@
-import { Fragment, lazy, Suspense, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { native } from "../bridge";
 import { Picker, Sheet } from "../Sheet";
 import type { Localize } from "./profile";
 
+const StudyExchange = lazy(async () => ({
+  default: (await import("./StudyExchange")).StudyExchange,
+}));
 const LearnPair = lazy(async () => ({
   default: (await import("./ExperienceLibrary")).LearnPair,
 }));
@@ -15,6 +18,10 @@ export type SpeakerTurn = {
   revision: number;
   identity: "SELF" | "OTHER" | "UNKNOWN";
   origin: string;
+  start?: number;
+  assisted?: boolean;
+  clear?: boolean;
+  gap?: boolean;
   text: string;
 };
 export function TurnReview({
@@ -25,6 +32,7 @@ export function TurnReview({
   playAt,
   l,
   deliveryLab,
+  learningLab,
   canLearn,
   paused,
   refresh,
@@ -36,6 +44,7 @@ export function TurnReview({
   playAt: (ms: number) => void;
   l: Localize;
   deliveryLab?: boolean;
+  learningLab?: boolean;
   canLearn: boolean;
   paused: boolean;
   refresh: () => Promise<void>;
@@ -45,6 +54,14 @@ export function TurnReview({
   const [body, edit] = useState("");
   const [status, notify] = useState("");
   const [busy, lock] = useState(false);
+  const spot = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (sourceTurn != null && spot.current) {
+      spot.current.focus({ preventScroll: true });
+      spot.current.scrollIntoView({ block: "center" });
+    }
+  }, [sourceTurn]);
+  const index = selected ? turns.findIndex((t) => t.n === selected.n) : -1;
   const options = [
     { value: "UNKNOWN", label: l("不确定", "Unknown") },
     { value: "SELF", label: l("我", "Me") },
@@ -105,6 +122,7 @@ export function TurnReview({
       {turns.map((t) => (
         <Fragment key={t.n}>
           <button
+            ref={sourceTurn === t.n ? spot : undefined}
             aria-current={sourceTurn === t.n ? "true" : undefined}
             onClick={() => {
               choose(t);
@@ -137,6 +155,47 @@ export function TurnReview({
             if (!busy) choose(undefined);
           }}
         >
+          {learningLab && (
+            <div className="studyContext">
+              {selected.start != null && selected.start >= 0 && (
+                <small>
+                  {Math.floor(selected.start / 960000)}:
+                  {String(Math.floor(selected.start / 16000) % 60).padStart(
+                    2,
+                    "0",
+                  )}
+                </small>
+              )}
+              {turns[index - 1] && (
+                <small>
+                  {l("上句", "Before")} · {turns[index - 1].text}
+                </small>
+              )}
+              {turns[index + 1] && (
+                <small>
+                  {l("下句", "After")} · {turns[index + 1].text}
+                </small>
+              )}
+              {(selected.assisted || selected.gap) && (
+                <p>
+                  {selected.gap
+                    ? l(
+                        "这场录音有缺口，不纳入学习。",
+                        "Recording gap. Excluded from learning.",
+                      )
+                    : l(
+                        "这句话可能受先前提示影响，不纳入学习。",
+                        "A previous cue may have influenced this turn. Excluded from learning.",
+                      )}
+                </p>
+              )}
+              {selected.clear === false && (
+                <small>
+                  {l("归属尚不确定，请先核对。", "Verify who spoke first.")}
+                </small>
+              )}
+            </div>
+          )}
           <Picker
             label={l("发言人", "Speaker")}
             l={l}
@@ -178,6 +237,24 @@ export function TurnReview({
           >
             {l("确认原句与身份", "Confirm wording and speaker")}
           </button>
+          {learningLab &&
+            !paused &&
+            !selected.assisted &&
+            !selected.gap &&
+            selected.identity === "SELF" &&
+            identity === "SELF" &&
+            selected.origin === "manual" &&
+            selected.text === body && (
+              <Suspense fallback={null}>
+                <StudyExchange
+                  key={selected.n}
+                  meeting={meeting}
+                  n={selected.n}
+                  revision={selected.revision}
+                  l={l}
+                />
+              </Suspense>
+            )}
           {canLearn &&
             selected.identity === "SELF" &&
             identity === "SELF" &&

@@ -30,6 +30,7 @@ internal fun Library.projectedObjects(
             JOIN pref_metadata p ON p.uid=h.uid AND p.revision=h.revision
             WHERE p.active=1 AND p.doc IS NULL ORDER BY p.uid"""
         ) {
+            check(learningTextAllowed(it.getText(2))) { "UNSAFE_CONTENT" }
             ProjectionObject(it.getText(0), it.getLong(1), "user", obj("value" to it.getText(2)))
         }
     }
@@ -68,8 +69,9 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
 
     private fun next(): PendingIndex? =
         synchronized(db) {
+            val condition = if (port == null || !db.canStudy()) "AND op<>'held'" else ""
             db.rows(
-                    """SELECT scope,token,op FROM hermes_sync WHERE attempts<2
+                    """SELECT scope,token,op FROM hermes_sync WHERE attempts<2 $condition
             ORDER BY (op='erase') DESC,attempts,rowid LIMIT 1"""
                 ) {
                     PendingIndex(it.getText(0), it.getText(1), it.getText(2), db.learningOptions())
@@ -96,7 +98,20 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
                 }
                 return true
             }
-            if (port == null || !current()) return false
+            if (port == null || !current()) {
+                // Never let a paused rebuild postpone another pending erasure.
+                return synchronized(db) {
+                    if (!idle() || !db.stillPending(p)) return@synchronized false
+                    if (port == null || !db.canStudy()) {
+                        db.exec(
+                            "UPDATE hermes_sync SET op='held' WHERE scope=? AND token=?",
+                            p.scope,
+                            p.token,
+                        )
+                        true
+                    } else false
+                }
+            }
             check(records.size <= 128) { "CAPACITY" }
             val token = UUID.randomUUID().toString()
             val request =
@@ -204,7 +219,7 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
             jsonList(
                 (0 until minOf(hits.length(), 3)).mapNotNull { index ->
                     db.rows(
-                            """SELECT j.doc,j.title,j.n,j.revision,j.body FROM hermes_projection p
+                            """SELECT j.doc,j.title,j.n,j.revision,j.body,j.version FROM hermes_projection p
                     JOIN current_observation j ON p.object_id=j.id AND j.revision=p.revision
                     WHERE p.scope=? AND p.locator=? AND p.object_id=? AND p.kind='session'""",
                             scope,
@@ -217,6 +232,7 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
                                 "n" to it.getLong(2),
                                 "revision" to it.getLong(3),
                                 "body" to it.getText(4),
+                                "version" to it.getLong(5),
                             )
                         }
                         .singleOrNull()

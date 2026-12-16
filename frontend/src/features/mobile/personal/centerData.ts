@@ -22,6 +22,15 @@ export type Tip = {
   text: string;
   rating: "" | "helpful" | "known" | "irrelevant";
   adopted: boolean;
+  skill?: {
+    id: string;
+    revision: number;
+    version: number;
+    question: string;
+    method: string;
+    played: boolean;
+    rating: "" | "helpful" | "repeated" | "intrusive" | "wrong";
+  };
 };
 
 export type Snapshot = { items: Insight[]; tips: Tip[] };

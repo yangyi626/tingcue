@@ -5,6 +5,9 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -14,6 +17,48 @@ internal class HermesStorageTest : DeliveryFixture() {
     private val scope = learningKey("qa", "project")
 
     private fun token() = UUID.randomUUID().toString()
+
+    @Test
+    fun concurrentQueriesCannotSeeRolledBackPermissionOrShareNativeStatement() {
+        val executor = Executors.newFixedThreadPool(3)
+        val reading = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        val staged = CountDownLatch(1)
+        try {
+            val writer =
+                executor.submit<Boolean> {
+                    runCatching {
+                            db.transaction {
+                                db.exec("UPDATE hermes_settings SET keep=1")
+                                staged.countDown()
+                                check(release.await(5, TimeUnit.SECONDS))
+                                error("interrupt")
+                            }
+                        }
+                        .exceptionOrNull()
+                        ?.message == "interrupt"
+                }
+            assertTrue(staged.await(3, TimeUnit.SECONDS))
+            val readers =
+                (1..2).map {
+                    executor.submit<Boolean> {
+                        reading.countDown()
+                        (1..100).none { db.learningOptions().keep }
+                    }
+                }
+            assertTrue(reading.await(3, TimeUnit.SECONDS))
+            assertFalse(
+                db.readRows("SELECT keep FROM hermes_settings") { it.getLong(0) != 0L }.single()
+            )
+            release.countDown()
+            assertTrue(writer.get(3, TimeUnit.SECONDS))
+            readers.forEach { assertTrue(it.get(5, TimeUnit.SECONDS)) }
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+            executor.awaitTermination(3, TimeUnit.SECONDS)
+        }
+    }
 
     @Test
     fun optInIsNeverInferredFromTheOldSchema() {
@@ -45,6 +90,7 @@ internal class HermesStorageTest : DeliveryFixture() {
                     "hermes_preference",
                     "review_input",
                     "skill_revision",
+                    "hermes_cue",
                     "hermes_feedback",
                     "skill_proof",
                     "skill_draft",

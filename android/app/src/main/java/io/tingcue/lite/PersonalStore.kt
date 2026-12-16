@@ -239,6 +239,7 @@ internal class PersonalStore(
                         // A pause can split a meeting. Never replay its paused turns as
                         // learning input when the user resumes or an offline archive retries.
                         // Prior completed jobs keep their own authorization.
+                        if (feature == "paused" && enabled) library.pauseStudy()
                         if (feature == "paused" && enabled)
                             library.exec(
                                 """DELETE FROM meeting_style WHERE meeting IN (
@@ -366,7 +367,7 @@ internal class EraseTickets(
                             ),
                         "candidates" to
                             count("style_candidates") +
-                                count("experience WHERE current=1 AND status='pending'") +
+                                count("experience WHERE current=1 AND status='pending'") + count("skill_draft") +
                                 count("personal_memory WHERE status='pending' AND origin='derived'"),
                     )
                 } else
@@ -381,7 +382,7 @@ internal class EraseTickets(
                                 count("experience WHERE current=1 AND status<>'pending'"),
                         "candidates" to
                             count("style_candidates") +
-                                count("experience WHERE current=1 AND status='pending'") +
+                                count("experience WHERE current=1 AND status='pending'") + count("skill_draft") +
                                 count("personal_memory WHERE status='pending'"),
                         "recordings" to library.rows(recordingCountSql) { it.getLong(0) }.single(),
                     )

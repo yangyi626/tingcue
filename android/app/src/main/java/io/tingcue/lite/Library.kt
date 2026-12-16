@@ -90,6 +90,10 @@ class Library(context: Context, name: String = "tingcue.db") {
         params.forEachIndexed { i, v -> s.bindText(i + 1, v) }
     }
 
+    // The bundled driver shares one non-serialized writer handle. Hold its monitor
+    // through the entire transaction, including reads from extension functions.
+    // WAL queries on the dedicated reader retain their separate lock.
+    @Synchronized
     internal fun exec(sql: String, vararg args: String) {
         db.prepare(sql).use {
             bind(it, args)
@@ -97,6 +101,7 @@ class Library(context: Context, name: String = "tingcue.db") {
         }
     }
 
+    @Synchronized
     internal fun <T> rows(sql: String, vararg args: String, read: (SQLiteStatement) -> T): List<T> =
         query(db, sql, args, read)
 
@@ -117,6 +122,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             buildList { while (s.step()) add(read(s)) }
         }
 
+    @Synchronized
     internal fun <T> transaction(block: () -> T): T {
         exec("BEGIN IMMEDIATE")
         try {
@@ -1227,6 +1233,7 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     // Compare the exact sentence that could leave the device. A longer coach
     // turn or room transcript can wrap it in greetings and other sentences.
+    @Synchronized
     internal fun eligibleTurns(id: String, observe: (Long, String) -> Unit): Boolean {
         val window = StyleEvidence.Window()
         val coach = rows("SELECT n,body FROM turns WHERE meeting=? AND role='coach'", id) {
