@@ -17,7 +17,7 @@ internal class HermesReviewBudgetTest : StudyFixture() {
     var onSend: () -> Unit = {}
     var fail = false
 
-    fun pass(): Boolean {
+    fun pass(connection: () -> Boolean = { online }): Boolean {
         val fake =
             object : LearningPort {
                 override fun execute(
@@ -40,7 +40,7 @@ internal class HermesReviewBudgetTest : StudyFixture() {
         return HermesReviews(
                 db,
                 fake,
-                { online },
+                connection,
                 { _, _, check ->
                     require(check())
                     sent++
@@ -162,6 +162,38 @@ internal class HermesReviewBudgetTest : StudyFixture() {
         assertTrue(pass())
         assertEquals(3, sent)
         assertEquals("cancelled", stage())
+    }
+
+    @Test
+    fun checkingConnectivityCannotReopenAJobTakenByAnotherWorker() {
+        options()
+        queue()
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val selected = java.util.concurrent.CountDownLatch(1)
+        val resume = java.util.concurrent.CountDownLatch(1)
+        try {
+            val delayed =
+                executor.submit<Boolean> {
+                    pass {
+                        selected.countDown()
+                        check(resume.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        true
+                    }
+                }
+            assertTrue(selected.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(pass())
+            resume.countDown()
+            delayed.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(1, sent)
+            assertEquals("none", stage())
+            assertEquals(
+                1L,
+                db.rows("SELECT requests FROM review_budget") { it.getLong(0) }.single(),
+            )
+        } finally {
+            resume.countDown()
+            executor.shutdownNow()
+        }
     }
 
     @Test

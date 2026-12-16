@@ -4,9 +4,12 @@ package io.tingcue.lite
 import android.os.SystemClock
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 internal const val REVIEW_LIMIT_MS = 45_000L
+// Reserve time for the IPC polling interval, cancellation, cleanup and outcome commit.
+private const val REVIEW_TEARDOWN_MS = 500L
 internal const val DAILY_TASKS = 5
 internal const val DAILY_CALLS = 15
 internal const val CALLS_PER_REVIEW = 3
@@ -126,17 +129,31 @@ internal class HermesReviews(
 
     @Synchronized
     fun step(idle: () -> Boolean): Boolean {
+        val deadline = clock() + REVIEW_LIMIT_MS - REVIEW_TEARDOWN_MS
         val now = wall()
         if (!idle()) return false
         val t = synchronized(db) { db.nextReview(now) } ?: return false
         val day = localDay(now)
         val connected = runCatching { online() }.getOrDefault(false)
         val token = Generation()
-        val deadline = clock() + REVIEW_LIMIT_MS
         val task =
             synchronized(db) {
                 if (!idle() || db.learningOptions() != t.options) return false
                 db.transaction {
+                    // Connectivity is checked outside the lock. A different worker may have
+                    // already completed, cancelled or deferred this selection in the meantime.
+                    val claimable =
+                        db.rows(
+                                """SELECT 1 FROM learning_job j JOIN review_run r ON r.job=j.id
+                        WHERE j.id=? AND j.extractor=2 AND j.stage='queued' AND r.stage='queued'
+                        AND r.request_count=0 AND j.wake<=? AND $READY_PAIR""",
+                                t.job,
+                                now.toString(),
+                            ) {
+                                true
+                            }
+                            .isNotEmpty()
+                    if (!claimable) return@transaction null
                     if (!connected) {
                         db.exec(
                             """UPDATE learning_job SET wake=?,attempts=attempts+1 WHERE id=? AND stage='queued'""",
@@ -191,23 +208,23 @@ internal class HermesReviews(
                 }
             } ?: return true
         active = token
-        var issued = 0
-        var unknown = false
-        var budget = false
-        fun window() = idle() && !token.cancelled && clock() < deadline
+        val unknown = AtomicBoolean()
+        val budget = AtomicBoolean()
+        fun window(): Boolean {
+            if (!idle() || clock() >= deadline) token.cancel()
+            return !token.cancelled
+        }
         fun current() = window() && synchronized(db) { db.stillAuthorized(t) }
         fun exchange(raw: String): String {
-            if (unknown || budget || !current()) return ""
+            if (budget.get() || !current() || !unknown.compareAndSet(false, true)) return ""
             val body = JSONObject(raw)
             check(body.getString("model") == "deepseek-flash" && !body.getBoolean("stream"))
             val reserved =
                 synchronized(db) { db.transaction { window() && db.reserveSend(t, day, wall()) } }
             if (!reserved) {
-                budget = true
+                if (current()) budget.set(true)
                 return ""
             }
-            issued++
-            unknown = true
             if (!current()) return ""
             val reply = send(body, token, ::current)
             val usage = reply.optJSONObject("usage")
@@ -222,51 +239,52 @@ internal class HermesReviews(
                 }
             val value = reply.toString()
             if (!current() || value.length > 65536) return ""
-            unknown = false
+            unknown.set(false)
             return value
         }
         val result =
             try {
                 api.execute(t.options.profile, t.pair.realm, "review", task, ::current, ::exchange)
             } catch (_: Exception) {
+                token.cancel()
                 null
-            } finally {
-                active = null
             }
-        synchronized(db) {
-            db.transaction {
-                if (
-                    db.rows(
-                            "SELECT 1 FROM review_run WHERE job=? AND stage IN ('authorized','sending')",
-                            t.job,
-                        ) {
-                            true
-                        }
-                        .isEmpty()
-                )
-                    return@transaction
-                val value = result?.optString("value").orEmpty()
-                when {
-                    budget -> db.setReviewStage(t.job, "budget", "BUDGET")
-                    !current() ||
-                        unknown ||
-                        result == null ||
-                        result.optString("stage") == "unknown" ->
-                        db.setReviewStage(
-                            t.job,
-                            if (issued > 0) "unknown" else "cancelled",
-                            if (clock() >= deadline) "TIMEOUT" else "INTERRUPTED",
-                        )
-                    issued == 0 || result.optString("stage") != "complete" ->
-                        db.setReviewStage(t.job, "rejected", "SCHEMA")
-                    value == "NONE" -> db.setReviewStage(t.job, "none")
-                    !t.pair.sample.validResult(value) ->
-                        db.setReviewStage(t.job, "rejected", "EVIDENCE")
-                    else -> db.finishObservation(t, result, value)
+        try {
+            synchronized(db) {
+                db.transaction {
+                    val issued =
+                        db.rows(
+                                "SELECT request_count FROM review_run WHERE job=? AND stage IN ('authorized','sending')",
+                                t.job,
+                            ) {
+                                it.getLong(0)
+                            }
+                            .singleOrNull() ?: return@transaction
+                    val value = result?.optString("value").orEmpty()
+                    when {
+                        budget.get() -> db.setReviewStage(t.job, "budget", "BUDGET")
+                        !current() ||
+                            unknown.get() ||
+                            result == null ||
+                            result.optString("stage") == "unknown" ->
+                            db.setReviewStage(
+                                t.job,
+                                if (issued > 0) "unknown" else "cancelled",
+                                if (clock() >= deadline) "TIMEOUT" else "INTERRUPTED",
+                            )
+                        issued == 0L || result.optString("stage") != "complete" ->
+                            db.setReviewStage(t.job, "rejected", "SCHEMA")
+                        value == "NONE" -> db.setReviewStage(t.job, "none")
+                        !t.pair.sample.validResult(value) ->
+                            db.setReviewStage(t.job, "rejected", "EVIDENCE")
+                        else -> db.finishObservation(t, result, value)
+                    }
                 }
             }
+        } finally {
+            active = null
+            token.cancel()
         }
-        token.cancel()
         return true
     }
 }
