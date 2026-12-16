@@ -12,6 +12,61 @@ class LongTranscriptTest {
     private val inline = Executor { it.run() }
 
     @Test
+    fun reversedStopCallbacksKeepTheSecondCorrectionOnItsOwnRow() {
+        val name = "qa-stop-turns-" + UUID.randomUUID() + ".db"
+        val db = Library(ctx, name)
+        try {
+            val id = db.start("", "zh")
+            val pending = ArrayDeque<Runnable>()
+            val rows = mutableListOf<org.json.JSONObject>()
+            var archives = 0
+            val transcript =
+                CloudTranscript(
+                    db,
+                    id,
+                    inline,
+                    Executor { pending.add(it) },
+                    inline,
+                    { audio, _ -> "停止前第${audio.first()}段" },
+                    { archives++ },
+                )
+            assertEquals(0, nextSpeechTurn(0, "idle"))
+            assertEquals(2, nextSpeechTurn(nextSpeechTurn(0, "active"), "ending"))
+            var turn = 0
+            for (n in 1..2) {
+                turn = nextSpeechTurn(turn, "ending")
+                val captured = turn
+                val start = (n - 1) * 16000L
+                transcript.appendRoom(
+                    "",
+                    byteArrayOf(n.toByte(), 0),
+                    start until start + 16000L,
+                    { TurnAction.NOTE },
+                    { fail("unavailable") },
+                    liveTurn = captured,
+                ) { text, _, _ ->
+                    rows.add(obj("turn" to captured, "role" to "room", "text" to text))
+                }
+            }
+            transcript.close()
+            pending.removeLast().run()
+            assertEquals(0, archives)
+            pending.removeFirst().run()
+            assertEquals(1, archives)
+            assertEquals(listOf(2, 1), rows.map { it.getInt("turn") })
+            rows.sortBy { it.getInt("turn") }
+            val saved = db.savedTurns(id, 0).getJSONArray("lines")
+            assertEquals(2, saved.length())
+            assertEquals(16000L, saved.getJSONObject(1).getLong("start"))
+            transcript.refreshLine(rows, saved.getJSONObject(1).getLong("n"), "第二段修订")
+            assertEquals(listOf("停止前第1段", "第二段修订"), rows.map { it.getString("text") })
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun delayedLastTurnClosesOnceAfterOrderedWritesAndSurvivesReopen() {
         val name = "qa-long-" + UUID.randomUUID() + ".db"
         var db = Library(ctx, name)

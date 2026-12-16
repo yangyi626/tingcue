@@ -42,6 +42,11 @@ internal fun readyProfile(
     return available.orEmpty()
 }
 
+// Stop drains captured frames asynchronously. Every announced segment still
+// needs its own identity for ordered history and subsequent row corrections.
+internal fun nextSpeechTurn(current: Int, phase: String): Int =
+    if (phase == "active" || phase == "ending") current + 1 else current
+
 class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     private companion object {
         const val staleAfterMs = 6000L
@@ -1349,9 +1354,10 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     }
 
     internal fun onSpeechOnset() {
+        val previous = turn
+        turn = nextSpeechTurn(previous, phase)
         if (phase != "active") return
-        if (requests[turn]?.endedAt == 0L) cancelRequest(turn)
-        turn++
+        if (requests[previous]?.endedAt == 0L) cancelRequest(previous)
         app.update()
     }
 
