@@ -65,7 +65,7 @@ def _remove(path):
         shutil.rmtree(path)
 
 
-def prepare(archive, directory):
+def prepare(apk, directory):
     from tc_release import ARCHIVE, TREE
 
     # Never import cached bytecode from a previous job. Files in this directory contain code
@@ -80,14 +80,20 @@ def prepare(archive, directory):
         if child.name.startswith(".install-"):
             _remove(child)
     if not _matches(runtime, TREE):
-        with open(str(archive), "rb") as stream:
-            if _digest(stream) != ARCHIVE:
-                raise ValueError("Incorrect learning runtime")
         _remove(runtime)
         with tempfile.TemporaryDirectory(prefix=".install-", dir=base) as temp:
             new = Path(temp) / "runtime"
-            with zipfile.ZipFile(str(archive)) as payload:
-                payload.extractall(new)
+            # An anonymous seekable file avoids both a full in-memory copy and a persistent
+            # archive on cancellation. Any interrupted extraction is reaped above.
+            with tempfile.TemporaryFile(dir=temp) as archive:
+                with zipfile.ZipFile(str(apk)) as package:
+                    with package.open("assets/hermes-runtime.zip") as asset:
+                        shutil.copyfileobj(asset, archive, length=128 * 1024)
+                archive.seek(0)
+                if _digest(archive) != ARCHIVE:
+                    raise ValueError("Incorrect learning runtime")
+                with zipfile.ZipFile(archive) as payload:
+                    payload.extractall(new)
             if not _matches(new, TREE):
                 raise ValueError("Incomplete learning runtime")
             for library in new.rglob("*.so"):

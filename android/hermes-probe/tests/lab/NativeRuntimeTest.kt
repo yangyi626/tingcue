@@ -64,7 +64,29 @@ class NativeRuntimeTest {
             source.writeBytes(
                 expected.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
             )
+            val caches = {
+                app.cacheDir.listFiles()!!.filter { it.name.startsWith("hermes-runtime-") }.toSet()
+            }
+            val prior = caches()
+            var interrupted = false
+            val cancelled = runCatching {
+                app.learningPort.execute(
+                    profile,
+                    scope,
+                    "search",
+                    obj("token" to token),
+                    {
+                        if (root.listFiles()?.any { it.name.startsWith(".install-") } == true)
+                            interrupted = true
+                        !interrupted
+                    },
+                )
+            }
+            assertTrue(interrupted && cancelled.isFailure)
+            assertEquals(prior, caches())
             reopen()
+            assertEquals(prior, caches())
+            assertFalse(root.listFiles()!!.any { it.name.startsWith(".install-") })
             assertFalse(runtime.walkTopDown().any { it.extension == "pyc" })
         } finally {
             files.erase(profile, scope)

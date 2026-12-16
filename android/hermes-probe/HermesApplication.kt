@@ -61,15 +61,24 @@ class HermesApplication : TingCue() {
                     File(cached, "deps").isDirectory
             )
                 return@synchronized cached
-            val zip = File.createTempFile("hermes-runtime-", ".zip", cacheDir)
+            // The disposable process can be killed during any instruction. It reads the signed
+            // APK on a cold install only. Never leave a per-job archive in the shared cache.
+            val zip =
+                if (learning) null else File.createTempFile("hermes-runtime-", ".zip", cacheDir)
             try {
-                assets.open("hermes-runtime.zip").use { input ->
-                    zip.outputStream().use { output -> input.copyTo(output) }
+                if (zip != null) {
+                    assets.open("hermes-runtime.zip").use { input ->
+                        zip.outputStream().use { output -> input.copyTo(output) }
+                    }
                 }
                 val path =
                     Python.getInstance()
                         .getModule(if (learning) "tc_engine" else "style")
-                        .callAttr("prepare", zip.absolutePath, base.absolutePath)
+                        .callAttr(
+                            "prepare",
+                            zip?.absolutePath ?: applicationInfo.sourceDir,
+                            base.absolutePath,
+                        )
                         .toString()
                 File(path).also { dir ->
                     check(
@@ -82,7 +91,7 @@ class HermesApplication : TingCue() {
                     installed = dir
                 }
             } finally {
-                zip.delete()
+                zip?.delete()
             }
         }
 
