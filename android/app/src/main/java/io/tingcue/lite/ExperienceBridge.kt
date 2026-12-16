@@ -3,7 +3,7 @@ package io.tingcue.lite
 
 import org.json.JSONObject
 
-private fun Library.describeCard(c: MethodCard): JSONObject {
+internal fun Library.describeCard(c: MethodCard): JSONObject {
     val evidence =
         rows(
             """SELECT j.doc,j.version,j.title,j.n,j.revision,j.signal,j.body,j.role,j.started,
@@ -60,7 +60,7 @@ internal fun Library.deliveryBoard() =
         val jobs =
             rows(
                 """SELECT id,title,stage,project FROM current_observation j
-        WHERE stage<>'ignored' AND NOT EXISTS(SELECT 1 FROM experience_evidence WHERE job=j.id)
+        WHERE extractor=1 AND stage<>'ignored' AND NOT EXISTS(SELECT 1 FROM experience_evidence WHERE job=j.id)
         ORDER BY n DESC"""
             ) {
                 obj(
@@ -71,7 +71,7 @@ internal fun Library.deliveryBoard() =
                 )
             }
         obj(
-            "cards" to jsonList(cards("current=1").map { describeCard(it) }),
+            "cards" to jsonList(cards("current=1 AND realm=''").map { describeCard(it) }),
             "jobs" to jsonList(jobs),
         )
     }
@@ -95,7 +95,7 @@ internal fun TingCue.experienceCall(method: String, args: JSONObject): Any {
             synchronized(library) {
                 check(args.getBoolean("confirmed")) { "STALE" }
                 library.exec(
-                    """DELETE FROM learning_job WHERE id=? AND stage=?
+                    """DELETE FROM learning_job WHERE id=? AND extractor=1 AND stage=?
                 AND NOT EXISTS(SELECT 1 FROM experience_evidence WHERE job=learning_job.id)""",
                     args.getString("id"),
                     args.getString("stage"),

@@ -137,6 +137,17 @@ internal fun Library.createHermesSchema(version: Long) {
         INSERT OR REPLACE INTO hermes_sync(scope,token,op) VALUES('$preferenceRealm',lower(hex(randomblob(16))),'refresh');
         END"""
     )
+    exec(
+        """CREATE TABLE IF NOT EXISTS review_input(
+        job TEXT PRIMARY KEY REFERENCES review_run(job) ON DELETE CASCADE,
+        peer TEXT REFERENCES review_run(job) ON DELETE CASCADE, seal TEXT NOT NULL)"""
+    )
+    exec(
+        """CREATE TABLE IF NOT EXISTS skill_revision(
+        item TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL, owner TEXT NOT NULL,
+        PRIMARY KEY(item,revision), FOREIGN KEY(item,revision) REFERENCES experience(id,revision)
+        ON DELETE CASCADE)"""
+    )
     // A process death may leave a temporary reviewer home. Invalidate its whole generation,
     // then erase the directory before rebuilding any still-authorized fragments.
     exec(

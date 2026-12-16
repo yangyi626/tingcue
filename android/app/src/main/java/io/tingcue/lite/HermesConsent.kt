@@ -181,9 +181,14 @@ internal fun Library.studyPreview(args: JSONObject) =
             studyPair(args.getString("meeting"), args.getLong("n"), args.getLong("revision"))
                 ?: error("SOURCE_GONE")
         check(pair.epoch == options.epoch) { "SOURCE_GONE" }
+        val plan = studyPlan(pair, options.reflect)
         pair.sample
             .payload()
-            .put("ticket", pair.ticket())
+            .put("ticket", plan.seal())
+            .put("peer", plan.previous?.sample?.payload())
+            .put("method", plan.base?.action)
+            .put("scene", pair.sample.scope.scene)
+            .put("lang", pair.sample.scope.lang)
             .put("project", pair.sample.scope.project)
             .put("goal", pair.sample.check.name)
             .put("reflect", options.reflect)
@@ -206,7 +211,10 @@ internal fun Library.queueStudy(args: JSONObject) =
             val p =
                 studyPair(args.getString("meeting"), args.getLong("n"), args.getLong("revision"))
                     ?: error("SOURCE_GONE")
-            check(p.epoch == options.epoch && p.ticket() == args.getString("ticket")) { "STALE" }
+            val preview = studyPlan(p, options.reflect)
+            check(p.epoch == options.epoch && preview.seal() == args.getString("ticket")) {
+                "STALE"
+            }
             val s = p.sample
             val existing =
                 rows(
@@ -226,15 +234,20 @@ internal fun Library.queueStudy(args: JSONObject) =
                     !reflect ||
                         existing[1] != s.doc ||
                         existing[2] != s.turn.toString() ||
-                        existing[3] != "local"
+                        existing[3] !in setOf("local", "budget", "offline", "cancelled")
                 )
                     return@transaction false
-                exec("UPDATE learning_job SET stage='queued' WHERE id=?", existing[0])
                 exec(
-                    "UPDATE review_run SET stage='queued',base_revision=? WHERE job=?",
+                    "UPDATE learning_job SET stage='queued',attempts=0,wake=0 WHERE id=?",
+                    existing[0],
+                )
+                exec(
+                    "UPDATE review_run SET stage='queued',reason='',base_revision=? WHERE job=? AND request_count=0",
                     revision.toString(),
                     existing[0],
                 )
+                check(rows("SELECT changes()") { it.getLong(0) }.single() == 1L) { "STALE" }
+                bindPlan(existing[0], preview)
                 return@transaction true
             }
             val id = UUID.randomUUID().toString()
@@ -262,6 +275,14 @@ internal fun Library.queueStudy(args: JSONObject) =
                 revision.toString(),
                 state,
             )
+            if (reflect) bindPlan(id, preview)
+            blockContradiction(p, id)
+            if (s.counter)
+                exec(
+                    "UPDATE review_run SET base_revision=? WHERE job=?",
+                    (currentSkill(p.realm)?.revision ?: 0L).toString(),
+                    id,
+                )
             scheduleProjection(p.realm)
             true
         }

@@ -43,6 +43,8 @@ internal class HermesStorageTest : DeliveryFixture() {
             for (table in
                 listOf(
                     "hermes_preference",
+                    "review_input",
+                    "skill_revision",
                     "hermes_feedback",
                     "skill_proof",
                     "skill_draft",

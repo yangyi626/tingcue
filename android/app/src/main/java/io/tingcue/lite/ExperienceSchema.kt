@@ -113,7 +113,7 @@ internal fun Library.eraseExperiences() {
 internal fun Library.revokeExperiments(before: Long) {
     experienceEpoch.incrementAndGet()
     exec(
-        """DELETE FROM experience WHERE id IN (SELECT id FROM experience WHERE consent<?
+        """DELETE FROM experience WHERE id IN (SELECT id FROM experience WHERE realm='' AND consent<?
         AND status IN ('pending','conflict') AND current=1 AND id NOT IN
         (SELECT id FROM experience WHERE status='active'))""",
         before.toString(),

@@ -16,6 +16,7 @@ internal data class NativeTask(
     val pair: StudyPair,
     val options: LearningOptions,
     val base: Long,
+    val plan: StudyPlan,
 )
 
 internal fun Library.setReviewStage(id: String, stage: String, reason: String = "") {
@@ -23,10 +24,17 @@ internal fun Library.setReviewStage(id: String, stage: String, reason: String = 
     exec("UPDATE learning_job SET stage=? WHERE id=?", stage, id)
 }
 
+// A second approved pair can be queued while the first one is in flight. Never pay
+// for the paired review until its exact, previewed supporting observation is verified.
+private const val READY_PAIR =
+    """NOT EXISTS (SELECT 1 FROM review_input input
+    JOIN review_run prior ON prior.job=input.peer WHERE input.job=j.id
+    AND prior.stage IN ('queued','authorized','sending'))"""
+
 internal fun Library.reviewWake() =
     synchronized(this) {
         rows(
-                "SELECT min(wake) FROM learning_job WHERE extractor=2 AND stage='queued' HAVING count(*)>0"
+                "SELECT min(wake) FROM learning_job j WHERE extractor=2 AND stage='queued' AND $READY_PAIR HAVING count(*)>0"
             ) {
                 it.getLong(0)
             }
@@ -40,7 +48,7 @@ private fun Library.nextReview(now: Long): NativeTask? {
         rows(
                 """SELECT j.id,j.doc,j.n,j.revision,r.scope,r.base_revision FROM learning_job j
         JOIN review_run r ON r.job=j.id WHERE j.extractor=2 AND j.stage='queued' AND r.stage='queued'
-        AND j.wake<=? AND r.request_count=0 ORDER BY j.wake,j.rowid LIMIT 1""",
+        AND j.wake<=? AND r.request_count=0 AND $READY_PAIR ORDER BY j.wake,j.rowid LIMIT 1""",
                 now.toString(),
             ) {
                 List(6) { i -> it.getText(i) }
@@ -51,7 +59,12 @@ private fun Library.nextReview(now: Long): NativeTask? {
         exec("DELETE FROM learning_job WHERE id=?", row[0])
         return null
     }
-    return NativeTask(row[0], pair, o, row[5].toLong())
+    val plan = boundPlan(row[0], pair)
+    if (plan == null) {
+        setReviewStage(row[0], "cancelled", "STALE")
+        return null
+    }
+    return NativeTask(row[0], pair, o, row[5].toLong(), plan)
 }
 
 private fun Library.stillAuthorized(t: NativeTask): Boolean {
@@ -68,6 +81,7 @@ private fun Library.stillAuthorized(t: NativeTask): Boolean {
         }
         .isNotEmpty() &&
         studyPair(s.doc, s.turn, s.revision) == t.pair &&
+        boundPlan(t.job, t.pair) == t.plan &&
         (cards("current=1 AND realm=?", t.pair.realm).singleOrNull()?.revision ?: 0L) == t.base
 }
 
@@ -173,7 +187,7 @@ internal class HermesReviews(
                         return@transaction null
                     }
                     db.exec("UPDATE review_run SET started=? WHERE job=?", now.toString(), t.job)
-                    obj("sample" to t.pair.sample.payload())
+                    t.plan.request()
                 }
             } ?: return true
         active = token
@@ -248,14 +262,7 @@ internal class HermesReviews(
                     value == "NONE" -> db.setReviewStage(t.job, "none")
                     !t.pair.sample.validResult(value) ->
                         db.setReviewStage(t.job, "rejected", "EVIDENCE")
-                    else -> {
-                        db.setReviewStage(t.job, "observed")
-                        db.exec(
-                            "UPDATE review_run SET digest=? WHERE job=?",
-                            learningKey(value),
-                            t.job,
-                        )
-                    }
+                    else -> db.finishObservation(t, result, value)
                 }
             }
         }

@@ -159,7 +159,7 @@ internal fun Library.reviewDelivery(args: JSONObject, consent: Long) =
         transaction {
             styleOperation(args) {
                 val card =
-                    cards("current=1 AND id=?", args.getString("id")).singleOrNull()
+                    cards("current=1 AND realm='' AND id=?", args.getString("id")).singleOrNull()
                         ?: error("STALE")
                 check(card.revision == args.getLong("expectedRevision")) { "STALE" }
                 val action = args.getString("action")
@@ -183,7 +183,7 @@ internal fun Library.reviewDelivery(args: JSONObject, consent: Long) =
                         val jobs =
                             rows(
                                 """SELECT job FROM experience_evidence WHERE item=?
-                                UNION SELECT id FROM current_observation WHERE project=? AND scene=? AND lang=? AND goal=?""",
+                                UNION SELECT id FROM current_observation WHERE extractor=1 AND project=? AND scene=? AND lang=? AND goal=?""",
                                 card.id,
                                 card.scope.project,
                                 card.scope.scene,

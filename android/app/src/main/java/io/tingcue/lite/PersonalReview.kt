@@ -29,7 +29,7 @@ private val feedback =
 /** Only later manually checked statements can substantiate a result. No text is copied. */
 private fun Library.resultCards(doc: String, n: Long, revision: Long) =
     cards(
-            """current=1 AND status='active'
+            """current=1 AND realm='' AND status='active'
     AND (expires=0 OR expires>?) AND EXISTS(
        SELECT 1 FROM turns t JOIN turn_attribution a ON a.n=t.n AND a.origin='manual'
        AND a.quality='clear' AND a.identity='SELF' AND a.revision=?
@@ -80,7 +80,7 @@ internal fun Library.recordMethodEvent(
         transaction {
             val card =
                 cards(
-                        "current=1 AND status='active' AND id=? AND revision=?",
+                        "current=1 AND realm='' AND status='active' AND id=? AND revision=?",
                         id,
                         revision.toString(),
                     )

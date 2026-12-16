@@ -104,7 +104,7 @@ internal fun Library.twinCenter(consent: Long, lab: Boolean) =
         if (lab) {
             for (card in
                 cards(
-                    "current=1 AND status IN ('pending','active','paused') AND (expires=0 OR expires>?)",
+                    "current=1 AND realm='' AND status IN ('pending','active','paused') AND (expires=0 OR expires>?)",
                     System.currentTimeMillis().toString(),
                 )) {
                 if (card.status == "pending" && (consent < 0 || card.consent != consent)) continue

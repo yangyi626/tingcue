@@ -51,6 +51,9 @@ internal fun Library.projectedObjects(
                     obj("id" to it.getText(0), "other" to it.getText(2), "self" to it.getText(3)),
                 )
             }
+    val card = currentSkill(scope)
+    if (card != null && card.status == "active" && validSkill(card))
+        records += ProjectionObject(card.id, card.revision, "skill", card.file(skillOwner(card)))
     return records
 }
 
@@ -105,8 +108,11 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
                         ),
                     "sessions" to jsonList(records.filter { it.kind == "session" }.map { it.data }),
                 )
+            val skill = records.singleOrNull { it.kind == "skill" }?.data
+            if (skill != null) request.put("skill", skill)
             check(request.toString().length <= 65536) { "CAPACITY" }
             val reply = port.execute(p.options.profile, p.scope, "publish", request, ::current)
+            if (skill != null) check(reply.getString("skill") == skill.getString("digest"))
             val digest = reply.getString("memory")
             check(digest.matches(Regex("[a-f0-9]{64}")))
             synchronized(db) {
@@ -122,7 +128,7 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
                         item.id,
                         item.version.toString(),
                         token,
-                        digest,
+                        if (item.kind == "skill") item.data.getString("digest") else digest,
                         p.options.epoch.toString(),
                     )
                     db.exec("DELETE FROM hermes_sync WHERE scope=? AND token=?", p.scope, p.token)

@@ -113,7 +113,7 @@ internal fun Library.prepareDelivery(
                 val now = System.currentTimeMillis()
                 val hits =
                     cards(
-                            """current=1 AND status='active' AND project=? AND scene=? AND lang=?
+                            """current=1 AND realm='' AND status='active' AND project=? AND scene=? AND lang=?
             AND (expires=0 OR expires>?)""",
                             scope.project,
                             scope.scene,

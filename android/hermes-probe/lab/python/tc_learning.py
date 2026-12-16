@@ -53,9 +53,16 @@ def run(runtime, directory, operation, payload, relay):
         if operation in ("publish", "search"):
             write = operation == "publish"
             result = {"memory": _profile(home, request, write), "hits": _sessions(home, request, write)}
+            if write and "skill" in request:
+                from tc_skill import publish
+                result["skill"] = publish(home, request["skill"])
         elif operation == "review":
-            from tc_review import Review
-            result = Review(relay, request["sample"]).run(home)
+            if "peer" in request:
+                from tc_skill import SkillReview
+                result = SkillReview(relay, request).run(home)
+            else:
+                from tc_review import Review
+                result = Review(relay, request["sample"]).run(home)
         else:
             raise ValueError("Unsupported operation")
     return json.dumps(result, ensure_ascii=False)
