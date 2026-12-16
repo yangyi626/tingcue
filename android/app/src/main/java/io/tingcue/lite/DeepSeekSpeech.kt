@@ -71,10 +71,10 @@ internal class DeepSeekSpeech(
         val openings = ThreadPoolExecutor(0, 1, 20L, TimeUnit.SECONDS, SynchronousQueue())
     }
 
-    // A cancelled socket can stay in read() for a while. Give its replacement a lane,
-    // but keep one output owner and at most one pending (latest) cue.
+    // Two consecutive socket reads can outlive cancellation. Keep room for the
+    // current cue, with one output owner and at most one pending (latest) cue.
     private val playback =
-        ThreadPoolExecutor(2, 2, 20L, TimeUnit.SECONDS, ArrayBlockingQueue(1)).apply {
+        ThreadPoolExecutor(3, 3, 20L, TimeUnit.SECONDS, ArrayBlockingQueue(1)).apply {
             allowCoreThreadTimeOut(true)
         }
     @Volatile private var generation = 0L

@@ -311,15 +311,69 @@ class VoiceDeadlineTest {
     }
 
     @Test
+    fun twoCancelledReadsCannotSerializeTheNextApprovedCue() {
+        val entered = List(2) { CountDownLatch(1) }
+        val release = CountDownLatch(1)
+        val stale = AtomicInteger()
+        val starts = AtomicInteger()
+        val done = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val session = SessionVoice()
+        val voice =
+            DeepSeekSpeech(attrs) { text, _ ->
+                calls.incrementAndGet()
+                if (text == "fresh") audio()
+                else
+                    stalledAfter(2) {
+                        entered[text.toInt()].countDown()
+                        release.await(5, TimeUnit.SECONDS)
+                    }
+            }
+        try {
+            for (i in entered.indices) {
+                voice.speak(i.toString(), { stale.incrementAndGet() }, session = session) {
+                    stale.incrementAndGet()
+                }
+                assertTrue(entered[i].await(1, TimeUnit.SECONDS))
+            }
+            val started = CountDownLatch(1)
+            voice.speak(
+                "fresh",
+                {
+                    starts.incrementAndGet()
+                    started.countDown()
+                },
+                session = session,
+                expiresAt = SystemClock.elapsedRealtime() + 1500,
+            ) {
+                if (it == null) done.countDown()
+            }
+            assertTrue("two old reads held the approved cue", started.await(1, TimeUnit.SECONDS))
+            release.countDown()
+            assertTrue(done.await(3, TimeUnit.SECONDS))
+            assertEquals(0, stale.get())
+            assertEquals(1, starts.get())
+            assertEquals(3, calls.get())
+            assertNotNull(session.find("fresh"))
+            assertTrue(entered.indices.all { session.find(it.toString()) == null })
+        } finally {
+            release.countDown()
+            voice.stop()
+            session.close()
+        }
+    }
+
+    @Test
     fun supersededQueuedCuesNeverOpenTheirOwnStream() {
-        val blocked = CountDownLatch(2)
+        val slots = List(3) { CountDownLatch(1) }
         val release = CountDownLatch(1)
         val stale = AtomicInteger()
         val done = CountDownLatch(1)
         val voice =
             DeepSeekSpeech(attrs) { text, _ ->
-                if (text == "blocking") {
-                    blocked.countDown()
+                val slot = text.toIntOrNull()
+                if (slot != null) {
+                    slots[slot].countDown()
                     release.await(4, TimeUnit.SECONDS)
                 } else if (text != "winner") stale.incrementAndGet()
                 audio()
@@ -327,12 +381,10 @@ class VoiceDeadlineTest {
         try {
             fun obsolete(text: String) =
                 voice.speak(text, { stale.incrementAndGet() }) { stale.incrementAndGet() }
-            obsolete("blocking")
-            val until = SystemClock.elapsedRealtime() + 1000
-            while (blocked.count == 2L && SystemClock.elapsedRealtime() < until) Thread.sleep(2)
-            assertEquals(1L, blocked.count)
-            obsolete("blocking")
-            assertTrue(blocked.await(1, TimeUnit.SECONDS))
+            for (i in slots.indices) {
+                obsolete(i.toString())
+                assertTrue(slots[i].await(1, TimeUnit.SECONDS))
+            }
             repeat(12) { obsolete("removed") }
             voice.speak("winner", {}) { if (it == null) done.countDown() }
             release.countDown()
