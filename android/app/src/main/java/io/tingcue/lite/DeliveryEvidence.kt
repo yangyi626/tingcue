@@ -19,7 +19,7 @@ internal enum class DeliveryCheck(val terms: Regex, val zh: String, val en: Stri
         "Who will verify the rollback criteria?",
     ),
     REMAINING(
-        Regex("剩余工作|剩下的工作|还有哪些工作|remaining work|work is left", RegexOption.IGNORE_CASE),
+        Regex("剩余工作|还剩哪些关键工作|剩下的工作|还有哪些工作|remaining work|work is left", RegexOption.IGNORE_CASE),
         "还剩哪些关键工作？",
         "What critical work remains?",
     );
