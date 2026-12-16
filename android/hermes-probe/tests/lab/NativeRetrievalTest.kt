@@ -34,7 +34,9 @@ class NativeRetrievalTest {
             }
         try {
             process(scope, "publish", obj("token" to token, "sessions" to pairs))
-            val result = process(scope, "search", query)
+            val seals = org.json.JSONObject()
+            for (input in inputs) seals.put(input.getString("id"), sessionDigest(input))
+            val result = process(scope, "search", query.put("expectedSessions", seals))
             val hits = result.getJSONArray("hits")
             var score = 0
             assertEquals(30, hits.length())
@@ -50,6 +52,7 @@ class NativeRetrievalTest {
             }
             assertTrue("native retrieval score $score", score >= 27)
             process(other, "publish", obj("token" to token))
+            query.remove("expectedSessions")
             val none = process(other, "search", query).getJSONArray("hits")
             assertTrue(inputs.indices.all { none.getJSONArray(it).length() == 0 })
             files.erase(profile, scope)

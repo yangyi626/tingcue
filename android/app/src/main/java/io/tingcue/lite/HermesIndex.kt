@@ -12,6 +12,17 @@ internal data class ProjectionObject(
     val data: JSONObject,
 )
 
+internal fun sessionDigest(pair: JSONObject) =
+    learningKey("session", pair.getString("id"), pair.getString("other"), pair.getString("self"))
+
+private fun ProjectionObject.digest() =
+    when (kind) {
+        "skill" -> data.getString("digest")
+        "session" -> sessionDigest(data)
+        "user" -> learningKey("user", id, data.getString("value"))
+        else -> error("UNSUPPORTED")
+    }
+
 private data class PendingIndex(
     val scope: String,
     val token: String,
@@ -128,12 +139,16 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
             check(request.toString().length <= 65536) { "CAPACITY" }
             val reply = port.execute(p.options.profile, p.scope, "publish", request, ::current)
             if (skill != null) check(reply.getString("skill") == skill.getString("digest"))
-            val digest = reply.getString("memory")
-            check(digest.matches(Regex("[a-f0-9]{64}")))
+            val profileText =
+                records
+                    .filter { it.kind == "user" }
+                    .joinToString("\n") { it.data.getString("value") }
+            check(reply.getString("memory") == skillHash(profileText))
+            val digests = records.map { it.digest() }
             synchronized(db) {
                 if (!current()) return true
                 db.transaction {
-                    for (item in records) db.exec(
+                    for ((idx, item) in records.withIndex()) db.exec(
                         """INSERT INTO hermes_projection
                         (profile,scope,kind,object_id,revision,locator,digest,consent)
                         VALUES(?,?,?,?,?,?,?,?)""",
@@ -143,7 +158,7 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
                         item.id,
                         item.version.toString(),
                         token,
-                        if (item.kind == "skill") item.data.getString("digest") else digest,
+                        digests[idx],
                         p.options.epoch.toString(),
                     )
                     db.exec("DELETE FROM hermes_sync WHERE scope=? AND token=?", p.scope, p.token)
@@ -199,13 +214,35 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
                             .isNotEmpty()
                 }
         val api = port ?: error("UNSUPPORTED")
+        val expected =
+            synchronized(db) {
+                check(current()) { "STALE" }
+                val digests = JSONObject()
+                db.rows(
+                    """SELECT object_id,digest FROM hermes_projection
+                WHERE profile=? AND scope=? AND locator=? AND consent=? AND kind='session'""",
+                    o.profile,
+                    scope,
+                    token,
+                    o.epoch.toString(),
+                ) {
+                    digests.put(it.getText(0), it.getText(1))
+                    Unit
+                }
+                check(digests.has(job)) { "SOURCE_GONE" }
+                digests
+            }
         val hits =
             try {
                 api.execute(
                         o.profile,
                         scope,
                         "search",
-                        obj("token" to token, "queries" to jsonList(listOf(query))),
+                        obj(
+                            "token" to token,
+                            "queries" to jsonList(listOf(query)),
+                            "expectedSessions" to expected,
+                        ),
                         ::current,
                     )
                     .getJSONArray("hits")

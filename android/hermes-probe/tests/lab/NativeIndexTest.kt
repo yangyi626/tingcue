@@ -95,6 +95,65 @@ internal class NativeIndexTest : StudyFixture() {
     }
 
     @Test
+    fun rejectReadableButSubstitutedSessionsAndRebuildOnlyTheirProject() {
+        options()
+        val left = record()
+        val right = record(pin = makeAnchor())
+        assertTrue(approve(left, false))
+        val first = scopes().single()
+        assertTrue(approve(right, false))
+        val second = scopes().single { it != first }
+        val (id, unrelated) = jobs()
+        val profile = db.learningOptions().profile
+        val files = LearningFiles(app)
+        try {
+            drain()
+            val original = current(first)
+            val independent = current(second)
+            val token = java.util.UUID.randomUUID().toString()
+            val substitute = obj("id" to id, "other" to "周五上线。", "self" to "谁负责回滚和监控？")
+            api.execute(
+                profile,
+                first,
+                "publish",
+                obj("token" to token, "sessions" to jsonList(listOf(substitute))),
+                { true },
+            )
+            // Simulate a readable, well-formed SQLite snapshot with the right id but stale text.
+            val alternate = files.locate(profile, first, token)
+            assertTrue(original.renameTo(File(original.parentFile, "replaced")))
+            assertTrue(alternate.renameTo(original))
+            assertEquals(
+                "INDEX_UNAVAILABLE",
+                runCatching { index().search(id, "监控") { true } }.exceptionOrNull()?.message,
+            )
+            assertEquals(1, db.rows("SELECT 1 FROM hermes_sync WHERE scope=?", first) { true }.size)
+            assertEquals(independent, current(second))
+            restart()
+            drain()
+            assertFalse(original.exists())
+            assertFalse(File(original.parentFile, "replaced").exists())
+            assertEquals(0, index().search(id, "监控") { true }.length())
+            assertEquals(
+                left.getString("meeting"),
+                index().search(id, "回滚") { true }.getJSONObject(0).getString("doc"),
+            )
+            db.delete(left.getString("meeting"))
+            restart()
+            assertTrue(runCatching { index().search(id, "回滚") { true } }.isFailure)
+            drain()
+            assertEquals(independent, current(second))
+            assertEquals(
+                right.getString("meeting"),
+                index().search(unrelated, "回滚") { true }.getJSONObject(0).getString("doc"),
+            )
+        } finally {
+            files.erase(profile, first)
+            files.erase(profile, second)
+        }
+    }
+
+    @Test
     fun locatePairRejectDamagedIndexAndForget() {
         options()
         val row = record()

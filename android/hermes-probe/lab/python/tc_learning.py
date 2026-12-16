@@ -68,6 +68,15 @@ def run(runtime, directory, operation, payload, relay):
     return json.dumps(result, ensure_ascii=False)
 
 
+def _session_digest(sid, other, own):
+    # Same unambiguous UTF-8 length prefixes as LearningKey in the Android authority.
+    digest = hashlib.sha256()
+    for field in ("session", sid, other, own):
+        raw = field.encode()
+        digest.update(str(len(raw)).encode() + b":" + raw)
+    return digest.hexdigest()
+
+
 def _sessions(home, request, write):
     """One physical database per scope. Only opaque references return over IPC."""
     import re
@@ -86,9 +95,13 @@ def _sessions(home, request, write):
                 tokens.append(part)
         return list(dict.fromkeys("tc" + hashlib.sha256(t.encode()).hexdigest()[:20] for t in tokens))
 
+    def terms_for(other, own):
+        return " ".join(keys(own + " " + other))
+
     sessions = request.get("sessions", [])
+    expected = {} if write else request.get("expectedSessions", {})
     queries = request.get("queries", [])
-    if len(queries) > 30 or len(sessions) > 128:
+    if len(queries) > 30 or len(sessions) > 128 or len(expected) > 128:
         raise ValueError("Limit exceeded")
     if not write and not (home / "state.db").is_file():
         raise ValueError("Missing session database")
@@ -96,16 +109,26 @@ def _sessions(home, request, write):
         if write:
             for pair in sessions:
                 sid = pair["id"]
-                if str(uuid.UUID(sid)) != sid:
+                if str(uuid.UUID(sid)) != sid or sid in expected:
                     raise ValueError("Invalid reference")
+                expected[sid] = _session_digest(sid, pair["other"], pair["self"])
                 db.create_session(sid, "tingcue")
                 # Respect speaker identity. The preceding statement is context only.
                 db.append_message(sid, "assistant", pair["other"])
                 db.append_message(sid, "user", pair["self"])
-                db.append_message(sid, "user", " ".join(keys(pair["self"]+" "+pair["other"])))
+                db.append_message(sid, "user", terms_for(pair["other"], pair["self"]))
                 db.end_session(sid, "finished")
-                if len(db.get_messages(sid)) != 3:
-                    raise ValueError("Incomplete session")
+        # A readable SQLite file may still be a stale or substituted projection. Validate all
+        # permitted pairs, the role order and the derived search terms before invoking the tool.
+        if db.session_count(include_archived=True) != len(expected):
+            raise ValueError("Unexpected session count")
+        for sid, digest in expected.items():
+            rows = db.get_messages(sid, include_inactive=True, limit=4)
+            if [r["role"] for r in rows] != ["assistant", "user", "user"]:
+                raise ValueError("Invalid speaker order")
+            other, own, terms = [r["content"] for r in rows]
+            if digest != _session_digest(sid, other, own) or terms != terms_for(other, own):
+                raise ValueError("Invalid session contents")
         results = []
         for query in queries:
             if not isinstance(query, str) or len(query) > 120:
