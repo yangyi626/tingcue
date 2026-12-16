@@ -208,6 +208,7 @@ class MainActivity : Activity() {
             "sourceDeletion" to true,
             "diagnosticHistory" to true,
             "styleReview" to true,
+            "deliveryLab" to tc.deliveryLab,
             "imageImport" to true,
             "cloudOcr" to true,
             "scan" to tc.fileImport?.status(),
@@ -412,6 +413,9 @@ class MainActivity : Activity() {
                                 queued
                             }
                         }
+                        "experience.list", "experience.preview", "experience.queue",
+                        "experience.review", "experience.cancel" ->
+                            background(id) { tc.experienceCall(method, args) }
                         "memory.list" -> background(id) { tc.library.memories() }
                         "memory.apply" ->
                             editContext(id) {

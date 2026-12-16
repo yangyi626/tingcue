@@ -5,6 +5,7 @@ import { RecordingAction, ReviewDefaults, useReviews } from "./RecordingReview";
 import { MobileLibrary } from "./MobileLibrary";
 import { TaskEditor, TaskRow, TasksPage, useTasks, type Task } from "./Tasks";
 import { TipSources, liveLink, type PassageLink } from "./TipSources";
+import { ExperienceLibrary } from "./personal/ExperienceLibrary";
 import { TurnReview } from "./personal/TurnReview";
 import { MePage } from "./personal/MePage";
 import { listeningLabel } from "./Diagnostics";
@@ -474,7 +475,7 @@ export function MobileApp() {
     length = 0,
     autoPlay = false,
     target?: {
-      task?: Task;
+      task?: Pick<Task, "sourceTurn" | "sourceRevision">;
       link?: PassageLink;
       returnTo?: string;
       startMs?: number;
@@ -1391,28 +1392,45 @@ export function MobileApp() {
           />
         )}
         {page === "library" && (
-          <MobileLibrary
-            jobs={reviews}
-            sourceDeletion={!!s.sourceDeletion}
-            hub={!!s.knowledgeHub}
-            imageImport={!!s.imageImport}
-            cloudOcr={!!s.cloudOcr}
-            scan={s.scan}
-            hasKey={s.key}
-            tasks={tasks.items}
-            docs={docs}
-            pinnedId={s.pinned}
-            working={s.working}
-            pending={pending}
-            l={l}
-            fail={fail}
-            open={open}
-            select={(id) => {
-              prefs({ pinned: s.pinned === id ? "" : id });
-              if (s.pinned !== id) nav("session");
-            }}
-            idle={s.phase === "idle"}
-          />
+          <>
+            {s.deliveryLab && (
+              <ExperienceLibrary
+                l={l}
+                revision={s.revision}
+                open={(proof) =>
+                  void open(proof.doc, 0, 0, false, {
+                    link: { id: proof.doc, updated: proof.version },
+                    task: {
+                      sourceTurn: proof.n,
+                      sourceRevision: proof.revision,
+                    },
+                  })
+                }
+              />
+            )}
+            <MobileLibrary
+              jobs={reviews}
+              sourceDeletion={!!s.sourceDeletion}
+              hub={!!s.knowledgeHub}
+              imageImport={!!s.imageImport}
+              cloudOcr={!!s.cloudOcr}
+              scan={s.scan}
+              hasKey={s.key}
+              tasks={tasks.items}
+              docs={docs}
+              pinnedId={s.pinned}
+              working={s.working}
+              pending={pending}
+              l={l}
+              fail={fail}
+              open={open}
+              select={(id) => {
+                prefs({ pinned: s.pinned === id ? "" : id });
+                if (s.pinned !== id) nav("session");
+              }}
+              idle={s.phase === "idle"}
+            />
+          </>
         )}
 
         {page === "settings" && (
@@ -1704,6 +1722,7 @@ export function MobileApp() {
                   }
                   playAt={(ms) => recordingPlayer.current?.playAt(ms)}
                   l={l}
+                  deliveryLab={s.deliveryLab}
                   canLearn={!!s.styleOptIn && s.key && idle}
                   paused={!!reader.personalPaused}
                   refresh={() => open(reader.id)}

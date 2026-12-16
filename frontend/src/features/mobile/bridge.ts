@@ -14,6 +14,7 @@ export interface MobileState {
   preview?: boolean;
   personal?: boolean;
   styleReview?: boolean;
+  deliveryLab?: boolean;
   sourceDeletion?: boolean;
   diagnosticHistory?: boolean;
   imageImport?: boolean;

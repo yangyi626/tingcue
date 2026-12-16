@@ -1,0 +1,81 @@
+.mobileApp .methodEntry {
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  justify-content: space-between;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 12px 16px;
+  color: #16366a;
+  background: #eef4ff;
+  border: 1px solid #dbe7fc;
+  border-radius: 15px;
+}
+.methodEntry span,
+.methodCard small {
+  color: #48618a;
+  font-size: 0.88em;
+}
+.methodCard,
+.deliveryPair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 16px 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.methodCard + .methodCard {
+  border-top: 1px solid var(--line);
+}
+.methodCard :is(h3, p),
+.deliveryPair p {
+  margin: 0;
+}
+.methodCard p {
+  font-size: 0.95em;
+  color: #475672;
+}
+.methodCard summary {
+  cursor: pointer;
+  min-height: 44px;
+  padding: 10px 0;
+  color: #2055a7;
+}
+.methodEdge {
+  border-left: 2px solid #b2ccfb;
+  padding: 0 0 10px 14px;
+  margin-left: 4px;
+}
+.methodActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mobileApp .methodCard button,
+.mobileApp .deliveryPair button {
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  max-width: 100%;
+}
+.mobileApp .methodCard button:not(.stagePrimary),
+.mobileApp .methods input,
+.methods textarea {
+  background: #eff5ff;
+  color: #20477f;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #dde9fd;
+}
+.methods input,
+.methods textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  font: inherit;
+  min-height: 44px;
+}

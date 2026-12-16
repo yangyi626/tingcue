@@ -1,3 +1,4 @@
+import { LearnPair } from "./ExperienceLibrary";
 import { Fragment, useState } from "react";
 import { native } from "../bridge";
 import { Picker, Sheet } from "../Sheet";
@@ -17,6 +18,7 @@ export function TurnReview({
   replay,
   playAt,
   l,
+  deliveryLab,
   canLearn,
   paused,
   refresh,
@@ -27,6 +29,7 @@ export function TurnReview({
   replay?: { start: number };
   playAt: (ms: number) => void;
   l: Localize;
+  deliveryLab?: boolean;
   canLearn: boolean;
   paused: boolean;
   refresh: () => Promise<void>;
@@ -196,6 +199,15 @@ export function TurnReview({
                 >
                   {l("分析这句习惯", "Analyze this statement")}
                 </button>
+                {deliveryLab && (
+                  <LearnPair
+                    key={selected.n}
+                    meeting={meeting}
+                    n={selected.n}
+                    revision={selected.revision}
+                    l={l}
+                  />
+                )}
               </>
             ))}
           {status && <p role="status">{status}</p>}
