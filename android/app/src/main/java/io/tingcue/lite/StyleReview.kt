@@ -51,7 +51,7 @@ internal data class StyleSource(
     val title: String,
     val sample: String,
 ) {
-    fun describe() = obj("title" to title, "sample" to sample)
+    fun describe() = obj("title" to title, "sample" to sample, "doc" to doc)
 }
 
 internal data class StyleGroup(

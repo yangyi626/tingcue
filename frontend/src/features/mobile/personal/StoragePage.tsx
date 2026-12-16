@@ -158,8 +158,8 @@ export function StoragePage({
             <p>
               {preview.memories}{" "}
               {l(
-                "条记忆与偏好，另含声纹、头像、个人资料及发言人标注。",
-                "memories and preferences plus voice profile, photo, personal fields and speaker labels.",
+                "条记忆与偏好，另含声纹、头像、个人资料、发言人标注及提示反馈。",
+                "memories and preferences plus voice profile, photo, personal fields, speaker labels and cue feedback.",
               )}
             </p>
           )}

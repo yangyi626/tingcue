@@ -95,13 +95,14 @@ internal fun Library.memories() =
                         "sources",
                         jsonList(
                             rows(
-                                """SELECT title,body,n FROM current_memory_source WHERE item=? ORDER BY n DESC""",
+                                """SELECT title,body,n,doc FROM current_memory_source WHERE item=? ORDER BY n DESC""",
                                 item.getString("id"),
                             ) {
                                 obj(
                                     "title" to it.getText(0),
                                     "sample" to it.getText(1),
                                     "turn" to it.getLong(2),
+                                    "doc" to it.getText(3),
                                 )
                             }
                         ),
@@ -109,6 +110,21 @@ internal fun Library.memories() =
                 }
         )
     }
+
+internal fun Library.canConfirmMemory(id: String, consent: Long?): Boolean {
+    val epoch = consent?.toString().orEmpty()
+    return rows(
+            """SELECT count(DISTINCT ms.doc) FROM current_memory_source ms
+        JOIN decision_signal ds ON ds.doc=ms.doc AND ds.n=ms.n
+        WHERE ms.item=? AND (?='' OR ds.consent=?)""",
+            id,
+            epoch,
+            epoch,
+        ) {
+            it.getLong(0)
+        }
+        .single() >= 2
+}
 
 internal fun Library.applyMemory(args: JSONObject, consent: Long? = null) =
     synchronized(this) {
@@ -184,22 +200,7 @@ internal fun Library.applyMemory(args: JSONObject, consent: Long? = null) =
                         )
                         require(body.length in 1..180 && project.length <= 120) { "LIMIT" }
                         if (action == "accept") {
-                            check(
-                                status == "pending" &&
-                                    rows(
-                                            """SELECT count(DISTINCT ms.doc) FROM current_memory_source ms
-                                    JOIN decision_signal ds ON ds.doc=ms.doc AND ds.n=ms.n
-                                    WHERE ms.item=? AND (?='' OR ds.consent=?)""",
-                                            id,
-                                            consent?.toString().orEmpty(),
-                                            consent?.toString().orEmpty(),
-                                        ) {
-                                            it.getLong(0)
-                                        }
-                                        .single() >= 2
-                            ) {
-                                "STALE"
-                            }
+                            check(status == "pending" && canConfirmMemory(id, consent)) { "STALE" }
                         } else if (action == "detach") {
                             require(
                                 old != null &&

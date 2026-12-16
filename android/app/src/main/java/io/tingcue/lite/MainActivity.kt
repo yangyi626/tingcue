@@ -205,6 +205,7 @@ class MainActivity : Activity() {
         return obj(
             "version" to appVersion,
             "personal" to true,
+            "twinCenter" to true,
             "sourceDeletion" to true,
             "diagnosticHistory" to true,
             "styleReview" to true,
@@ -474,6 +475,14 @@ class MainActivity : Activity() {
                             }
                         }
                         "personal.get" -> background(id) { tc.personal.get() }
+                        "personal.center" ->
+                            background(id) {
+                                tc.library.twinCenter(
+                                    if (tc.styleOptIn) tc.styleConsent else -1L,
+                                    tc.deliveryLab,
+                                )
+                            }
+                        "personal.rateCue" -> background(id) { tc.library.rateCue(args) }
                         "personal.stats" -> background(id) { tc.library.usage() }
                         "personal.storage" ->
                             background(id) {

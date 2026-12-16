@@ -23,6 +23,7 @@ import {
 import { LearningHistory } from "./LearningHistory";
 import { MemoryList } from "./MemoryList";
 import "./personal.css";
+import { TwinCenter } from "./TwinCenter";
 
 type Props = {
   s: MobileState;
@@ -148,7 +149,9 @@ export function MePage({
       .finally(() => lock(false));
   }
   const idle = s.phase === "idle";
+  const center = s.twinCenter && s.personal;
   const titles: Record<string, string> = {
+    settings: l("系统设置", "Settings"),
     memory: l("长期记忆", "Long-term memory"),
     history: l("学习记录", "Learning history"),
     owner: l("声纹管理", "Voice profile"),
@@ -182,76 +185,8 @@ export function MePage({
       </button>
     );
   }
-  return (
-    <div className="mobileStack me">
-      <section className="meHero">
-        <button
-          ref={identity}
-          className="meIdentity"
-          disabled={!profile}
-          onClick={() => show("profile")}
-        >
-          <span className="meAvatar" aria-hidden="true">
-            {profile?.avatar ? (
-              <img src={profile.avatar} alt="" />
-            ) : profile?.fields.nickname ? (
-              Array.from(profile.fields.nickname)[0]
-            ) : (
-              <Icon name="person" size={28} />
-            )}
-          </span>
-          <span>
-            <strong>{profile?.fields.nickname || l("我", "Me")}</strong>
-            <small>
-              {profile
-                ? l("个人画像", "Personal profile")
-                : l("本机档案", "On this device")}
-            </small>
-          </span>
-          {profile && <Icon name="right" />}
-        </button>
-        {stats && (
-          <>
-            <div className="meStats">
-              <span>
-                <strong>{stats.meetings}</strong>
-                {l("会议次数", "Meetings")}
-              </span>
-              <span>
-                <strong>{duration(stats.ms)}</strong>
-                {l("聆听时长", "Listening")}
-              </span>
-              <span>
-                <strong>{stats.tips}</strong>
-                {l("AI 提示", "AI tips")}
-              </span>
-            </div>
-            <small className="meSince">
-              {l("本机统计始于 ", "On device since ")}
-              {new Date(stats.since).toLocaleDateString(s.ui)}
-              {stats.interrupted > 0 &&
-                l(
-                  ` · ${stats.interrupted} 场曾中断`,
-                  ` · ${stats.interrupted} interrupted`,
-                )}
-            </small>
-          </>
-        )}
-        {stats === null && (
-          <small>{l("统计暂不可用", "Statistics unavailable")}</small>
-        )}
-      </section>
-      {!s.personal && (
-        <small>
-          {l(
-            "当前环境不支持个人档案和硬件录入。",
-            "Profiles and voice enrollment are unavailable here.",
-          )}
-        </small>
-      )}
-      {problem && !panel && (
-        <p role="alert">{errorText(new Error(problem), l)}</p>
-      )}
+  const intro = (
+    <>
       {profile && !profile.welcomed && (
         <section className="mobileCard meIntro">
           <h2>{l("让提示更适合你", "Make suggestions yours")}</h2>
@@ -271,42 +206,55 @@ export function MePage({
           </div>
         </section>
       )}
-      <section className="mobileCard meGroup meTwin">
-        <h2>{l("我的数字分身", "My digital twin")}</h2>
-        {s.owner &&
+    </>
+  );
+  const usage = (
+    <>
+      {stats && (
+        <>
+          <div className="meStats">
+            <span>
+              <strong>{stats.meetings}</strong>
+              {l("会议次数", "Meetings")}
+            </span>
+            <span>
+              <strong>{duration(stats.ms)}</strong>
+              {l("聆听时长", "Listening")}
+            </span>
+            <span>
+              <strong>{stats.tips}</strong>
+              {l("AI 提示", "AI tips")}
+            </span>
+          </div>
+          <small className="meSince">
+            {l("本机统计始于 ", "On device since ")}
+            {new Date(stats.since).toLocaleDateString(s.ui)}
+            {stats.interrupted > 0 &&
+              l(
+                ` · ${stats.interrupted} 场曾中断`,
+                ` · ${stats.interrupted} interrupted`,
+              )}
+          </small>
+        </>
+      )}
+      {stats === null && (
+        <small>{l("统计暂不可用", "Statistics unavailable")}</small>
+      )}
+    </>
+  );
+  const settings = (
+    <>
+      <section className="mobileCard meGroup">
+        {!center && <h2>{titles.settings}</h2>}
+        {center &&
+          s.owner &&
           row(
             "owner",
             "session",
             ownerFailed ? l("暂不可用", "Unavailable") : ownerLabel(owner, l),
             !owner,
           )}
-        {row(
-          "style",
-          "reply",
-          profile?.flags.paused
-            ? l("已暂停", "Paused")
-            : !s.styleOptIn
-              ? l("手动管理", "Manual")
-              : !s.key
-                ? l("缺少密钥", "Key required")
-                : summary?.style
-                  ? pending(summary.style)
-                  : summary?.queued
-                    ? l("等待分析", "Queued")
-                    : l("会后学习已开", "Learning on"),
-        )}
-        {profile &&
-          row(
-            "memory",
-            "library",
-            s.styleOptIn && summary?.memory
-              ? pending(summary.memory)
-              : undefined,
-          )}
-        {profile && row("history", "clock")}
-      </section>
-      <section className="mobileCard meGroup">
-        <h2>{l("系统设置", "Settings")}</h2>
+
         {row("model", "settings", s.key ? "DeepSeek" : l("未配置", "Not set"))}
         {row("voice", "phones")}
         <Picker
@@ -337,6 +285,103 @@ export function MePage({
           TingCue {s.version} · {s.hermes ? "Hermes Probe" : "Lite"}
         </small>
       )}
+    </>
+  );
+  return (
+    <div className="mobileStack me">
+      {center ? (
+        <TwinCenter {...{ s, l, profile, identity, show, panel, intro }} />
+      ) : (
+        <section className="meHero">
+          <button
+            ref={identity}
+            className="meIdentity"
+            disabled={!profile}
+            onClick={() => show("profile")}
+          >
+            <span className="meAvatar" aria-hidden="true">
+              {profile?.avatar ? (
+                <img src={profile.avatar} alt="" />
+              ) : profile?.fields.nickname ? (
+                Array.from(profile.fields.nickname)[0]
+              ) : (
+                <Icon name="person" size={28} />
+              )}
+            </span>
+            <span>
+              <strong>{profile?.fields.nickname || l("我", "Me")}</strong>
+              <small>
+                {profile
+                  ? l("个人画像", "Personal profile")
+                  : l("本机档案", "On this device")}
+              </small>
+            </span>
+            {profile && <Icon name="right" />}
+          </button>
+          {usage}
+        </section>
+      )}
+      {!s.personal && (
+        <small>
+          {l(
+            "当前环境不支持个人档案和硬件录入。",
+            "Profiles and voice enrollment are unavailable here.",
+          )}
+        </small>
+      )}
+      {problem && !panel && (
+        <p role="alert">{errorText(new Error(problem), l)}</p>
+      )}
+      {!center && intro}
+      {!center && (
+        <section className="mobileCard meGroup meTwin">
+          <h2>{l("我的数字分身", "My digital twin")}</h2>
+          {s.owner &&
+            row(
+              "owner",
+              "session",
+              ownerFailed ? l("暂不可用", "Unavailable") : ownerLabel(owner, l),
+              !owner,
+            )}
+          {row(
+            "style",
+            "reply",
+            profile?.flags.paused
+              ? l("已暂停", "Paused")
+              : !s.styleOptIn
+                ? l("手动管理", "Manual")
+                : !s.key
+                  ? l("缺少密钥", "Key required")
+                  : summary?.style
+                    ? pending(summary.style)
+                    : summary?.queued
+                      ? l("等待分析", "Queued")
+                      : l("会后学习已开", "Learning on"),
+          )}
+          {profile &&
+            row(
+              "memory",
+              "library",
+              s.styleOptIn && summary?.memory
+                ? pending(summary.memory)
+                : undefined,
+            )}
+          {profile && row("history", "clock")}
+        </section>
+      )}
+      {!center
+        ? settings
+        : path.includes("settings") && (
+            <Sheet
+              variant="mePanel"
+              title={titles.settings}
+              back={l("返回", "Back")}
+              close={() => show("")}
+            >
+              <div className="meHero">{usage}</div>
+              {settings}
+            </Sheet>
+          )}
       {panel === "profile" && profile && (
         <ProfileEditor
           profile={profile}
@@ -384,6 +429,7 @@ export function MePage({
         </Sheet>
       )}
       {panel &&
+        panel !== "settings" &&
         panel !== "profile" &&
         panel !== "owner" &&
         panel !== "memory" &&
@@ -400,6 +446,17 @@ export function MePage({
             )}
             {panel === "privacy" && profile && (
               <>
+                {center && (
+                  <div className="meGroup">
+                    {row(
+                      "style",
+                      "reply",
+                      s.styleOptIn
+                        ? l("会后学习已开启", "Learning on")
+                        : l("管理会后学习", "Learning settings"),
+                    )}
+                  </div>
+                )}
                 <PersonalCheck
                   l={l}
                   label={l(

@@ -17,6 +17,7 @@ internal val profileKeys = listOf("occupation", "role", "duties", "goals", "limi
 // Use the Library writer and its transaction/lock. No second connection may race a
 // migration, source deletion, profile update or consent change.
 internal fun Library.createPersonalTables() {
+    createCueFeedback()
     exec(
         """CREATE TABLE IF NOT EXISTS erase_job(
         id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,epoch INTEGER NOT NULL,step TEXT NOT NULL)"""
@@ -407,6 +408,7 @@ internal fun Library.eraseUserProfile() =
     synchronized(this) {
         transaction {
             eraseExperiences()
+            exec("DELETE FROM cue_feedback")
             for (table in
                 listOf(
                     "pref_metadata",

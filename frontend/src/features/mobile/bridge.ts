@@ -13,6 +13,7 @@ export interface MobileState {
   version?: string;
   preview?: boolean;
   personal?: boolean;
+  twinCenter?: boolean;
   styleReview?: boolean;
   deliveryLab?: boolean;
   sourceDeletion?: boolean;

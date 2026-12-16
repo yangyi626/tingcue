@@ -37,8 +37,8 @@ const errors: Record<string, [string, string]> = {
   ],
   diagnosticsSaved: ["已保存诊断文件。", "Diagnostics saved."],
   noKey: [
-    "请在「我的 → 模型配置」中配置 DeepSeek API Key。",
-    "Set your DeepSeek API key under Me → Model.",
+    "请在「我的 → 系统设置 → 模型配置」中配置 DeepSeek API Key。",
+    "Set your DeepSeek API key under Me → Settings → Model.",
   ],
   operationFailed: [
     "操作失败，请检查网络或文件后重试。",
@@ -146,8 +146,8 @@ const errors: Record<string, [string, string]> = {
     "Speech connection interrupted. Check your network and try again.",
   ],
   keyDenied: [
-    "密钥或权限无效，请检查「我的 → 模型配置」。",
-    "Check your key and access under Me → Model.",
+    "密钥或权限无效，请检查「我的 → 系统设置 → 模型配置」。",
+    "Check your key and access under Me → Settings → Model.",
   ],
   voiceFailed: [
     "语音合成失败或传输中断，请重试。",
@@ -246,7 +246,7 @@ function cueNotice(state: MobileState, l: PickText) {
         case "keyDenied":
           return l(
             "未播出，请在「我的」检查模型密钥",
-            "No playback. Check the key in Me → Model.",
+            "No playback. Check the key in Me → Settings → Model.",
           );
         case "voiceNetwork":
           return l(
@@ -656,73 +656,75 @@ export function MobileApp() {
 
   return (
     <div className="mobileApp" data-phase={s.phase} data-tab={page} lang={s.ui}>
-      <header className="mobileHead">
-        <div className="mobileBrand">
-          {page === "session" ? (
-            <>
-              <span className="appLogo">
-                <Icon name="session" size={23} />
-              </span>
-              <strong>TingCue</strong>
-            </>
-          ) : page === "prep" ? (
-            <>
+      {!(page === "settings" && s.twinCenter && s.personal && idle) && (
+        <header className="mobileHead">
+          <div className="mobileBrand">
+            {page === "session" ? (
+              <>
+                <span className="appLogo">
+                  <Icon name="session" size={23} />
+                </span>
+                <strong>TingCue</strong>
+              </>
+            ) : page === "prep" ? (
+              <>
+                <button
+                  type="button"
+                  aria-label={l("返回聆听", "Back to listening")}
+                  className="titleBack"
+                  onClick={() => nav("session")}
+                >
+                  <Icon name="left" />
+                </button>
+                <strong>{l("会前准备", "Preparation")}</strong>
+              </>
+            ) : (
+              <strong>{tabs.find((tab) => tab.id === page)?.label}</strong>
+            )}
+            {!idle && (
               <button
+                className="liveBadge"
                 type="button"
-                aria-label={l("返回聆听", "Back to listening")}
-                className="titleBack"
                 onClick={() => nav("session")}
               >
-                <Icon name="left" />
+                <i />
+                {s.recordOnly ? l("纯录音", "Recorder") : t(s.phase)}
               </button>
-              <strong>{l("会前准备", "Preparation")}</strong>
-            </>
-          ) : (
-            <strong>{tabs.find((tab) => tab.id === page)?.label}</strong>
-          )}
-          {!idle && (
-            <button
-              className="liveBadge"
-              type="button"
-              onClick={() => nav("session")}
-            >
-              <i />
-              {s.recordOnly ? l("纯录音", "Recorder") : t(s.phase)}
-            </button>
-          )}
-        </div>
-        <div className="headActions">
-          {page === "tasks" && (
-            <button
-              className="titleAdd"
-              aria-label={l("添加待办", "Add task")}
-              onClick={() => tasks.add()}
-            >
-              <Icon name="plus" size={22} />
-            </button>
-          )}
-          {page === "session" && idle && !recordingOnly && (
-            <MeetingOptions
-              personalOptions={personalOptions}
-              configure={(next) => {
-                if (
-                  next.skipPersonal &&
-                  !personalOptions.skipPersonal &&
-                  (preparing || preparation || s.prepId || s.voiceDraftId)
-                ) {
-                  prep(undefined);
-                  void voiceDraft(true);
-                }
-                configure(next);
-              }}
-              current={s}
-              docs={docs}
-              l={l}
-              save={prefs}
-            />
-          )}
-        </div>
-      </header>
+            )}
+          </div>
+          <div className="headActions">
+            {page === "tasks" && (
+              <button
+                className="titleAdd"
+                aria-label={l("添加待办", "Add task")}
+                onClick={() => tasks.add()}
+              >
+                <Icon name="plus" size={22} />
+              </button>
+            )}
+            {page === "session" && idle && !recordingOnly && (
+              <MeetingOptions
+                personalOptions={personalOptions}
+                configure={(next) => {
+                  if (
+                    next.skipPersonal &&
+                    !personalOptions.skipPersonal &&
+                    (preparing || preparation || s.prepId || s.voiceDraftId)
+                  ) {
+                    prep(undefined);
+                    void voiceDraft(true);
+                  }
+                  configure(next);
+                }}
+                current={s}
+                docs={docs}
+                l={l}
+                save={prefs}
+              />
+            )}
+          </div>
+        </header>
+      )}
 
       <main className="mobileMain">
         {s.preview && (
