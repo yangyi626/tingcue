@@ -80,6 +80,12 @@ internal class TurnMetrics(
 ) {
     private val times = mutableMapOf<TurnStep, Long>()
     private var profileCount: Int? = null
+    private var shadowMatch = false
+
+    @Synchronized
+    fun markDeliveryMatch() {
+        shadowMatch = true
+    }
 
     @Synchronized
     fun profile(count: Int?) {
@@ -210,6 +216,7 @@ internal class TurnMetrics(
             failures.put(stage.field, failure.first)
             timings.put(stage.field + "FailedMs", failure.second)
         }
+        if (shadowMatch) row.put("deliveryShadowMatch", true)
         profileCount?.let {
             if (it < 0) row.put("profileUnavailable", true) else row.put("profileCount", it)
         }

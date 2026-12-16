@@ -137,12 +137,14 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     private var turn = 0
     private var history = mutableListOf<JSONObject>()
     private var sessionRefs = listOf<Source>()
-    private var sessionScope: Future<MeetingScope>? = null
+    @Volatile private var sessionScope: Future<MeetingScope>? = null
+    private var shadow: Future<DeliveryShadow?>? = null
     @Volatile private var profile: java.util.concurrent.Future<PersonalContext>? = null
     private var skipProfile = false
     private var roleOverride = ""
 
     internal fun reloadPreferences() {
+        dropShadow()
         resetVoice()
         if (phase == "idle") return
         val scene = app.scene
@@ -214,6 +216,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     }
 
     internal fun invalidateSource(id: String) {
+        dropShadow()
         resetVoice()
         app.preparedVoice.clear()
         diagnostics?.let { if (it.quoteStatus != null) it.quoteStatus = ConnectionWarmup.CANCELLED }
@@ -674,6 +677,17 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             }
         sessionScope = initialized
         reloadPreferences()
+        // A lab-only observation. Never put method text into CueContext or synthesized audio.
+        if (app.deliveryLab && !skipPersonal && consent != null) {
+            shadow = app.io.submit<DeliveryShadow?> {
+                val scope = initialized.get()
+                val requested = DeliveryScope(scope.project, sceneAtStart, lang)
+                DeliveryShadow.prepare(app.library, requested) {
+                    sessionScope === initialized &&
+                        app.contextFence.current(epoch) && !app.contextFence.blocked
+                }
+            }
+        }
         val voices = VoiceContext()
         val log = TurnDiagnostics(true, keepAudio)
         val floor =
@@ -1607,6 +1621,12 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         val offers = if (changed == null) request.prepared else emptyList()
         val clip = app.preparedVoice.match(approved, offers)
         val metrics = diagnostics?.get(turnId)?.metrics
+        val trial = shadow
+        if (trial?.isDone == true && !request.sessionOnly && changed == null && metrics != null) {
+            runCatching {
+                trial.get(0, TimeUnit.MILLISECONDS)?.observe(request.question, metrics)
+            }
+        }
         latestRefs = request.refs
         latestCitation = if (changed == null) request.citation else null
         delay = null
@@ -1694,6 +1714,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         if (phase == "idle" || phase == "ending") return
         endReason = reason
         phase = "ending"
+        dropShadow()
         if (recordOnly) {
             capture?.stop()
             app.update()
@@ -1713,6 +1734,11 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         if (capture == null) cleanup() else app.update()
     }
 
+    private fun dropShadow() {
+        shadow?.cancel(false)
+        shadow = null
+    }
+
     private fun cancelWarmup() {
         preflight?.cancel() ?: return
         diagnostics?.connectionWarmup = ConnectionWarmup.CANCELLED
@@ -1720,6 +1746,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     }
 
     private fun cleanup(inputInterrupted: Boolean = false) {
+        dropShadow()
         cancelWarmup()
         phase = "ending"
         resetVoice()

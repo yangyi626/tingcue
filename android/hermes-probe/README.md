@@ -18,6 +18,16 @@ Automatic extraction requires verified user speech in a meeting started after op
 
 Review the original transcript in Me → Speaking style. Drafts default to the source meeting’s scenario and cue language, falling back to the current settings for legacy drafts. Both are editable before confirmation. The statement may belong to another speaker.
 
+## 交付评审实验 · Delivery review lab
+
+普通版和默认 Hermes 包关闭此实验。仅在隔离测试设备上向下文的 `stage.py` 传入 `--delivery-lab`。实验包和默认 Hermes 包使用相同包名，安装可能覆盖现有版本。请用虚构资料和离线替身验证。
+
+在会议记录中手动核对他人的交付计划和本人紧接着的追问。会后学习开启后，每对发言仍需预览和单独授权。实际提交会将这两句文字发往 DeepSeek，可能计费。同项目、场景和语言下，至少两场独立会议的证据才可形成经验候选。在「我的经验」核对来源后可确认、暂停或忘记。
+
+实验包在启用会后学习、允许个人资料且本场未跳过个人化时，后台准备已确认经验。对常规助手已批准回答的显式问句，本机检查是否匹配默认适用条件的经验。命中只在诊断中标记 `deliveryShadowMatch`，不把经验卡加入模型输入或播报。没有标记也可能表示快照未就绪、来源失效或该轮未参与。此实验不启用主动提醒。
+
+The optional `--delivery-lab` build shares the default Hermes package ID. Use an isolated device. Each pair of manually verified turns requires separate approval before online analysis, which may incur charges. Review methods supported by at least two independent meetings. The live check records only a local match flag for eligible approved questions. It does not send methods to the model, change replies or play proactive reminders.
+
 ## 在开发机重建
 
 本次构建环境为 Apple Silicon、JDK 17、Gradle 8.11.1、Android SDK 35、NDK 27.3.13750724 和带 `aarch64-linux-android` target 的 Rust。先按 TingCue Android 工程准备前端 dist、语音资产和 AAR，按 `backend/integrations/hermes/setup.sh` 以 CPython 3.12 初始化上游子模块和 Python 依赖。

@@ -4,6 +4,10 @@ package io.tingcue.lite
 import java.util.UUID
 import org.json.JSONObject
 
+internal fun deliveryBoundary(lang: String) =
+    if (lang == "zh") "已确认、承诺撤回或不影响交付时不问。"
+    else "Skip if settled, withdrawn or unrelated to delivery."
+
 internal data class MethodCard(
     val id: String,
     val revision: Long,
@@ -103,8 +107,7 @@ internal fun Library.combineDelivery(s: DeliverySample, consent: Long) {
                 s.check.question(lang),
                 if (zh) "至少两场交付评审中，我在听到交付计划后追问了这一项。"
                 else "I asked about this after a delivery plan in at least two reviews.",
-                if (zh) "已确认、承诺撤回或不影响交付时不问。"
-                else "Skip if settled, withdrawn or unrelated to delivery.",
+                deliveryBoundary(lang),
             )
     publish(
         next.copy(revision = next.revision + 1, status = if (conflict) "conflict" else "pending"),
