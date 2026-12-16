@@ -11,6 +11,7 @@ import android.os.SystemClock
 internal class MicPump(
     private val now: () -> Long = SystemClock::elapsedRealtime,
     private val sleep: (Long) -> Unit = Thread::sleep,
+    private val stagedSamples: () -> Int = { 0 },
 ) {
     fun run(
         stopped: () -> Boolean,
@@ -32,12 +33,27 @@ internal class MicPump(
             used = 0
             return reset
         }
+        fun poll(target: ShortArray, offset: Int): Int =
+            try {
+                read(target, offset)
+            } catch (failure: RuntimeException) {
+                // Some compatibility drivers throw on an asynchronous stop. These samples
+                // were returned by a previous successful read and still belong to the writer.
+                if (failure is IllegalStateException) AudioRecord.ERROR
+                else {
+                    flush()
+                    if (!stopped()) cut()
+                    throw failure
+                }
+            }
         while (true) {
             // One nonblocking read, never a loop waiting for more audio after stop.
             // A delayed reader can have more than one block queued in AudioRecord.
             if (stopped()) {
-                val snapshot = ShortArray(bufferSamples)
-                val size = read(snapshot, 0)
+                // A previous zero-run probe has already removed its samples from
+                // the driver. Leave room for those AND the full hardware ring.
+                val snapshot = ShortArray(bufferSamples + stagedSamples())
+                val size = poll(snapshot, 0)
                 check(size <= snapshot.size)
                 val at = now()
                 var i = 0
@@ -53,7 +69,7 @@ internal class MicPump(
                 }
                 break
             }
-            val n = read(block, used)
+            val n = poll(block, used)
             val at = now()
             if (n > 0) {
                 check(n <= block.size - used)
@@ -70,6 +86,7 @@ internal class MicPump(
                     continue
                 }
                 cut()
+                if (stopped()) continue
                 reopen(InputRecovery.DIGITAL_SILENCE)
                 lastSample = now()
                 continue
@@ -122,6 +139,8 @@ internal class QueuedInput(private val source: (ShortArray, Int) -> Int) {
     private var next = 0
     private var end = 0
 
+    fun stagedSamples() = (end - next).coerceAtLeast(0)
+
     private var checkedStart = -1L
 
     fun checkQueue(zeroStart: Long, count: (Int) -> Unit): Boolean {
@@ -130,7 +149,13 @@ internal class QueuedInput(private val source: (ShortArray, Int) -> Int) {
         if (checkedStart == zeroStart) return false
         checkedStart = zeroStart
         next = 0
-        end = source(samples, 0)
+        end =
+            try {
+                source(samples, 0)
+            } catch (_: IllegalStateException) {
+                // Return the error on the next poll, after the frame triggering the probe.
+                AudioRecord.ERROR
+            }
         check(end <= samples.size)
         if (end > 0) count(end)
         return end != 0
@@ -146,10 +171,16 @@ internal class QueuedInput(private val source: (ShortArray, Int) -> Int) {
         val n = minOf(end - next, target.size - offset)
         samples.copyInto(target, offset, next, next + n)
         next += n
-        if (target.size == MicPump.bufferSamples && offset + n < target.size) {
+        if (target.size >= MicPump.bufferSamples && offset + n < target.size) {
             // Stop already requested. Preserve staged data even if the HAL
             // declines a last read after an asynchronous stop.
-            return n + source(target, offset + n).coerceAtLeast(0)
+            val extra =
+                try {
+                    source(target, offset + n).coerceAtLeast(0)
+                } catch (_: IllegalStateException) {
+                    0
+                }
+            return n + extra
         }
         return n
     }

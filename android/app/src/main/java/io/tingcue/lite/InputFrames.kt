@@ -9,9 +9,13 @@ internal data class Frame(val data: ShortArray, val size: Int, val at: Long, val
 /** Queue operations only under the lock. No I/O or ASR is done with the lock held. */
 internal class InputFrames(
     private val retain: ((ShortArray, Int) -> Unit)?,
-    private val capacity: Int = 750,
+    capacity: Int = 750,
+    private val maxFrames: Int = 3 * 60 * 25,
 ) {
-    // 30 seconds at 40 ms/read, under 1 MiB. Keep the newest frames on sustained overload.
+    // Preallocate 30 s of references, not audio. A delayed decoder may catch up without
+    // losing speech or a reopen boundary. At three minutes (~5.8 MB PCM) the decoder
+    // has effectively failed. Surface the overload and let it drain the entire prefix.
+    // Never wait on the mic thread or spool unretained audio to disk.
     private val frames = ArrayDeque<Frame>(capacity)
     private val lock = ReentrantLock()
     private val available = lock.newCondition()
@@ -30,9 +34,9 @@ internal class InputFrames(
         val frame = Frame(data, size, at, nextOffset)
         nextOffset += size
         lock.withLock {
-            if (frames.size == capacity) frames.removeFirst()
             frames.addLast(frame)
             available.signal()
+            check(frames.size <= maxFrames) { "recordingFailed" }
         }
     }
 

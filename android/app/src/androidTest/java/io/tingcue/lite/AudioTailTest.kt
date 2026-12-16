@@ -1122,13 +1122,14 @@ class AudioTailTest {
     fun slowDecoderNeverStopsAudioOrShiftsNextUtterance() {
         val total = mutableListOf<Int>()
         val pcm = question()
-        val input = ShortArray(32 * recordingRate) + pcm
+        val input = pcm + ShortArray(32 * recordingRate) + pcm
         val frames = InputFrames({ _, n -> total.add(n) })
         push(frames, input)
         assertEquals(input.size, total.sum())
         Capture(ctx, events).decodeFrames { frames.next { true } }
-        assertEquals(((input.size + 639) / 640 - 750) * 640L, gaps.single())
-        assertTrue(uploads.single().size >= 2 * recordingRate * 3)
+        assertTrue("Decoder backlog lost samples: $gaps", gaps.isEmpty())
+        assertEquals(2, uploads.size)
+        assertTrue(uploads.all { it.size >= 2 * recordingRate * 3 })
     }
 
     @Test

@@ -383,7 +383,7 @@ class Capture(
                 val input = QueuedInput { data, offset ->
                     r.read(data, offset, data.size - offset, AudioRecord.READ_NON_BLOCKING)
                 }
-                MicPump()
+                MicPump(stagedSamples = input::stagedSamples)
                     .run(
                         stopped = { stopped },
                         read = input::read,
@@ -420,8 +420,10 @@ class Capture(
                             // publishing the first real block so even its onset is in order.
                             if (watchdog.total == n.toLong() && !stopped) events.ready()
                             if (watchdog.checkpointDue(n)) events.checkpoint(watchdog.total)
-                            if (frames == null) checkNotNull(retain)(data, n)
-                            else frames.push(data, n, at)
+                            if (frames == null) {
+                                checkNotNull(retain)(data, n)
+                                health.frame(watchdog.total, n, false)
+                            } else frames.push(data, n, at)
                             restart
                         },
                         cut = {
