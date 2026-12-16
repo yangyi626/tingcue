@@ -19,16 +19,18 @@ class LearningProcessTest {
         val token = UUID.randomUUID().toString()
         val request = obj("token" to token)
         val pids = mutableSetOf<Int>()
+        val marker = "QA give a short answer " + UUID.randomUUID().toString().take(8)
+        fun entries(realm: String): Int {
+            val user = java.io.File(files.locate(profile, realm, token), "memories/USER.md")
+            return if (user.isFile) user.readLines().count { it.contains(marker) } else 0
+        }
         try {
             val published =
                 port.execute(
                     profile,
                     scope,
                     "publish",
-                    obj(
-                        "token" to token,
-                        "preferences" to jsonList(listOf("QA first give the conclusion")),
-                    ),
+                    obj("token" to token, "preferences" to jsonList(listOf(marker))),
                     { true },
                 )
             val reopened = port.execute(profile, scope, "search", request, { true })
@@ -38,6 +40,18 @@ class LearningProcessTest {
             for (row in listOf(published, reopened, second)) pids.add(row.getInt("pid"))
             assertEquals(3, pids.size)
             assertFalse(android.os.Process.myPid() in pids)
+            assertEquals(skillHash(marker), reopened.getString("memory"))
+            assertEquals(1, entries(scope))
+            assertEquals(0, entries(other))
+            ins.sendStatus(
+                2,
+                android.os.Bundle().apply {
+                    putString(
+                        "stream",
+                        "NATIVE_HOME main=${android.os.Process.myPid()} workers=${pids.joinToString(",")} first=${scope.take(10)} entries=1 second=${other.take(10)} otherEntries=0",
+                    )
+                },
+            )
             assertTrue(
                 runCatching { port.execute(profile, scope, "publish", request, { false }) }
                     .isFailure

@@ -9,6 +9,60 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeRetrievalTest {
+    // Self-contained, synthetic regression cases. Sealed evaluation inputs stay on the test
+    // machine. A requested evaluation must fail rather than silently switch to these examples.
+    private fun sources(): JSONArray {
+        val ins = InstrumentationRegistry.getInstrumentation()
+        val checksum = InstrumentationRegistry.getArguments().getString("sourceHash")
+        if (checksum != null) {
+            check(android.os.Build.HARDWARE in listOf("goldfish", "ranchu"))
+            val file = java.io.File(ins.targetContext.cacheDir, "qa-study-sources.json")
+            check(checksum.matches(Regex("[a-f0-9]{64}")) && file.length() in 1..65536)
+            val content = file.readText()
+            check(skillHash(content) == checksum)
+            return JSONArray(content)
+        }
+        val projects = listOf("海棠", "云杉", "竹影", "金桂", "石榴", "玉兰", "木棉", "白杨", "红枫", "梧桐")
+        val features =
+            listOf(
+                "payments",
+                "exports",
+                "audit",
+                "receipts",
+                "invoices",
+                "alerts",
+                "login",
+                "refunds",
+                "orders",
+                "recovery",
+            )
+        val data = JSONArray()
+        for (i in 0 until 30) {
+            val j = i % 10
+            val query =
+                when (i / 10) {
+                    0 -> projects[j] + "验收"
+                    1 -> features[j].uppercase() + " rollout"
+                    else -> features[j] + "迁移"
+                }
+            val prompt =
+                when (i / 10) {
+                    0 -> "${query}有哪些外部依赖？"
+                    1 -> "Who will confirm the rollback plan for the ${query.lowercase()}?"
+                    else -> "${query}还有哪些剩余工作？"
+                }
+            data.put(
+                obj(
+                    "id" to UUID(0L, i + 1L).toString(),
+                    "query" to query,
+                    "other" to if (i in 10..19) "We ship this week." else "本周发布。",
+                    "self" to prompt,
+                )
+            )
+        }
+        return data
+    }
+
     @Test
     fun thirtyFixedQuestionsAcrossFreshHermesProcesses() {
         val ins = InstrumentationRegistry.getInstrumentation()
@@ -18,10 +72,8 @@ class NativeRetrievalTest {
         val profile = UUID.randomUUID().toString()
         val scope = learningKey("retrieval")
         val other = learningKey("same-name")
-        val pairs =
-            JSONArray(
-                ins.context.assets.open("sources.json").bufferedReader().use { it.readText() }
-            )
+        val pairs = sources()
+        assertEquals(30, pairs.length())
         val token = UUID.randomUUID().toString()
         val inputs = List(pairs.length()) { pairs.getJSONObject(it) }
         val query =
@@ -51,10 +103,23 @@ class NativeRetrievalTest {
                 ins.sendStatus(2, Bundle().apply { putString("source_rank", "$i,$rank") })
             }
             assertTrue("native retrieval score $score", score >= 27)
-            process(other, "publish", obj("token" to token))
-            query.remove("expectedSessions")
-            val none = process(other, "search", query).getJSONArray("hits")
-            assertTrue(inputs.indices.all { none.getJSONArray(it).length() == 0 })
+            // The same words also exist under a separate project. Verify positive isolation
+            // against another hit, so an unintentionally empty index cannot pass this check.
+            val otherId = UUID.randomUUID().toString()
+            val distractor = org.json.JSONObject(inputs.first().toString()).put("id", otherId)
+            process(
+                other,
+                "publish",
+                obj("token" to token, "sessions" to JSONArray().put(distractor)),
+            )
+            query.put("expectedSessions", obj(otherId to sessionDigest(distractor)))
+            val separate = process(other, "search", query).getJSONArray("hits")
+            assertEquals(otherId, separate.getJSONArray(0).getString(0))
+            for (index in inputs.indices) {
+                val ids = separate.getJSONArray(index)
+                for (k in 0 until ids.length()) assertEquals(otherId, ids.getString(k))
+            }
+            query.put("expectedSessions", seals)
             files.erase(profile, scope)
             assertTrue(runCatching { process(scope, "search", query) }.isFailure)
             assertEquals(0, calls)

@@ -36,7 +36,9 @@ internal class NativeSkillTest : ReviewFixture() {
             calls += body
             stages.getOrElse(index) { answer(reply) }
         }
+        val start = android.os.SystemClock.elapsedRealtime()
         assertTrue(worker.step { true })
+        val elapsed = android.os.SystemClock.elapsedRealtime() - start
         assertEquals("observed", states().last())
         assertEquals(stages.size + 1, calls.size)
         for (call in calls) {
@@ -46,6 +48,23 @@ internal class NativeSkillTest : ReviewFixture() {
             assertFalse(call.toString().contains(turn.getString("meeting")))
         }
         if (stages.isNotEmpty()) assertTrue(calls.first().has("tools"))
+        val row =
+            db.rows("SELECT request_count FROM review_run ORDER BY rowid DESC LIMIT 1") {
+                    it.getLong(0)
+                }
+                .single()
+        assertEquals(calls.size.toLong(), row)
+        val count = db.rows("SELECT count(*) FROM review_run") { it.getLong(0) }.single()
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            .sendStatus(
+                2,
+                android.os.Bundle().apply {
+                    putString(
+                        "stream",
+                        "NATIVE_REVIEW seq=$count sends=$row elapsedMs=$elapsed toolTurns=${stages.size} result=observed",
+                    )
+                },
+            )
     }
 
     private fun pending() = db.rows("SELECT id FROM skill_draft") { it.getText(0) }
@@ -123,6 +142,19 @@ internal class NativeSkillTest : ReviewFixture() {
                 6L,
                 db.rows("SELECT requests FROM review_budget") { it.getLong(0) }.single(),
             )
+            val firstDigest = skillHash(text)
+            val secondDigest = skillHash(changed.readText())
+            assertNotEquals(firstDigest, secondDigest)
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+                .sendStatus(
+                    2,
+                    android.os.Bundle().apply {
+                        putString(
+                            "stream",
+                            "NATIVE_SKILL versions=1,2 proofCount=${initial.proofs.size} v1=$firstDigest v2=$secondDigest approved=2",
+                        )
+                    },
+                )
             val reject = record("谁负责确认回滚条件？")
             assertTrue(approve(reject))
             assertTrue(experiment { write(0, "edit") }.step { true })
