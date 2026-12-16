@@ -279,4 +279,31 @@ class CaptureDrainTest {
             }
         }
     }
+
+    @Test
+    fun highLevelNoiseAfterAReopenCannotConfirmSpeechOrCauseAnotherRestart() {
+        val input = InputWatchdog()
+        val health = ListeningHealth()
+        health.opened(0)
+        val returns = mutableListOf<Long>()
+        val signal = ReopenSignal { _, wait -> returns.add(wait) }
+        signal.opened(0)
+        fun emit(block: ShortArray) {
+            val at = (input.total + block.size) / 16
+            val original = block.copyOf()
+            assertFalse(input.shouldRestart(block, block.size, at) { false })
+            assertArrayEquals(original, block)
+            health.read(input.total, input.silentSamples, at, input.nearSilent, input.overloaded)
+            signal.read(input.total, block.size, input.nearSilent || input.overloaded, at)
+        }
+        repeat(50) { emit(ShortArray(640) { if (it % 2 == 0) 26800 else -26800 }) }
+        assertTrue(returns.isEmpty())
+        assertEquals(2000L, health.metrics().getLong("overloadedMs"))
+        assertTrue(health.metrics().isNull("firstLevelMs"))
+        // Equally loud low-frequency audio is not sufficient evidence of corruption.
+        repeat(3) { emit(ShortArray(640) { if (it % 64 < 32) 26800 else -26800 }) }
+        assertEquals(listOf(2120L), returns)
+        assertEquals(2040L, health.metrics().getLong("firstLevelMs"))
+        assertEquals(2000L, health.metrics().getLong("overloadedMs"))
+    }
 }

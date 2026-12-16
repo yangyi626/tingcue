@@ -76,6 +76,26 @@ class ContinuityTests(unittest.TestCase):
 
 
 class LongContinuityTests(unittest.TestCase):
+    def test_full_scale_noise_with_matching_pauses_is_not_intact_speech(self):
+        from ingress import compare_repetitions
+        speech = [3500 + ((i // 5) % 6) * 1700 for i in range(95)]
+        distorted = [26500 + i % 2 for i in range(95)]
+        question = b"".join(struct.pack("<h", x) * 640 for x in speech)
+        levels = [0] * 25
+        clips = []
+        for i in range(12):
+            start = len(levels) * 40
+            clips.append(dict(sentFrom=start, sentUntil=start+3800))
+            levels += (distorted if i == 7 else speech) + [0] * 30
+        data = dict(input=levels, decoded=levels, clips=clips,
+                    parts=[750*640, 750*640, 25*640], decodedSamples=[750*640, 750*640, 25*640])
+        failed = [r for r in compare_repetitions(question, data, 12) if not r["passed"]]
+        self.assertEqual([("input", 8), ("decoded", 8)], [(r["stage"],r["turn"]) for r in failed])
+        for row in failed:
+            self.assertTrue(row["aligned"])
+            self.assertEqual(row["lostInputMs"], 0)
+            self.assertLess(row["levelCorrelation"], 0.8)
+
     def test_slow_clock_drift_and_codec_priming_cannot_hide_a_missing_slot(self):
         from ingress import compare_repetitions
         loops = 60

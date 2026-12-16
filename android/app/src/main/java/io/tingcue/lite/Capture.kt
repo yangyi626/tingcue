@@ -134,6 +134,9 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
     var nearSilent = false
         private set
 
+    var overloaded = false
+        private set
+
     fun shouldRestart(
         frame: ShortArray,
         count: Int,
@@ -144,7 +147,18 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
     ): Boolean {
         interruptions.read(frame, count)
         var peak = 0
-        for (i in 0 until count) peak = maxOf(peak, kotlin.math.abs(frame[i].toInt()))
+        var energy = 0L
+        var crossings = 0
+        for (i in 0 until count) {
+            val sample = frame[i].toInt()
+            peak = maxOf(peak, kotlin.math.abs(sample))
+            energy += sample.toLong() * sample
+            if (i > 0 && (sample xor frame[i - 1].toInt()) < 0) crossings++
+        }
+        // Some virtual inputs resume with near-full-scale, rapidly alternating
+        // samples. A loud corrupt stream is not proof of a successful recovery.
+        // Never change, discard or restart on this heuristic.
+        overloaded = count >= 320 && energy >= 24000L * 24000 * count && crossings * 4 >= count
         // Diagnostic only. Quiet real speech still takes the unmodified audio path.
         nearSilent = peak <= inputFloor
         total += count
@@ -413,12 +427,18 @@ class Capture(
                                         (Build.VERSION.SDK_INT >= 29 &&
                                             r.activeRecordingConfiguration == null)
                                 }
-                            signal.read(watchdog.total, n, watchdog.nearSilent, at)
+                            signal.read(
+                                watchdog.total,
+                                n,
+                                watchdog.nearSilent || watchdog.overloaded,
+                                at,
+                            )
                             health.read(
                                 watchdog.total,
                                 watchdog.silentSamples,
                                 at,
                                 watchdog.nearSilent,
+                                watchdog.overloaded,
                                 inspect,
                             )
                             // STATE_RECORDING can precede usable reads. Post readiness before

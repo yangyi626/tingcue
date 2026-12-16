@@ -101,6 +101,7 @@ def compare_repetitions(question, data, loops):
     long_run = loops > 8 and "decodedSamples" in data
     playback = data["decoded"]
     if long_run:
+        reference = energy(question)
         playback, data["codecDelayMs"] = _recording_clock(data)
     # Apply the same guest clock to input and playback. A long run can drift
     # across seconds. Move the next window by at most one 40 ms frame per
@@ -125,6 +126,20 @@ def compare_repetitions(question, data, loops):
             ok = (check["aligned"] and -200 <= check["lagMs"] <= 1560 and
                   check["lostInputMs"] == 0 and check["lostDecoderMs"] == 0)
             if long_run:
+                # A saturated noise burst with the same pauses can pass a log-energy
+                # check. Also require the original within-speech amplitude pattern.
+                shape = None
+                if check["aligned"]:
+                    at = check["lagMs"] // 40
+                    matched = values[at:at + len(reference)]
+                    if len(matched) == len(reference):
+                        x, y = statistics.mean(reference), statistics.mean(matched)
+                        scale = math.sqrt(sum((a-x)**2 for a in reference) *
+                                          sum((b-y)**2 for b in matched))
+                        if scale:
+                            shape = sum((a-x)*(b-y) for a,b in zip(reference, matched)) / scale
+                check["levelCorrelation"] = round(shape, 3) if shape is not None else None
+                ok = ok and shape is not None and shape >= 0.8
                 check["clockOffsetMs"] = offsets[i] * 40
                 if stage == "input" and i + 1 < loops:
                     correction = (check["lagMs"] - 600) // 40 if ok else 0

@@ -61,6 +61,8 @@ internal class ListeningHealth {
     @Volatile private var lastFrameAt = -1L
     @Volatile private var zeroRuns = 0
     @Volatile private var readStalls = 0
+    @Volatile private var overloadedSamples = 0L
+    @Volatile private var firstOverload = -1L
     @Volatile private var zeroRun = 0L
     @Volatile private var longestZero = 0L
     @Volatile private var longestStart = 0L
@@ -84,8 +86,13 @@ internal class ListeningHealth {
         silent: Long,
         now: Long,
         nearSilent: Boolean = false,
+        overloaded: Boolean = false,
         inspect: (() -> InputPolicy)? = null,
     ) {
+        if (overloaded) {
+            if (firstOverload < 0) firstOverload = received
+            overloadedSamples += total - received
+        }
         faintRun = if (nearSilent || silent > 0L) faintRun + total - received else 0L
         if (faintRun == 0L) policy = null
         if (faintRun >= 3L * recordingRate && policy == null && inspect != null) {
@@ -103,7 +110,7 @@ internal class ListeningHealth {
             faintStart = total - faintRun
         }
         if (openedAt >= 0L) {
-            if (silent == 0L && !nearSilent) {
+            if (silent == 0L && !nearSilent && !overloaded) {
                 if (firstLevelMs < 0L) firstLevelMs = now - openedAt
                 awaitingInput = false
             }
@@ -171,6 +178,8 @@ internal class ListeningHealth {
             "longestTranscriptWaitMs" to transcript?.longestMs,
             "zeroRunsAtLeast3s" to zeroRuns,
             "readStalls" to readStalls,
+            "overloadedMs" to overloadedSamples / 16,
+            "firstOverloadMs" to firstOverload.takeIf { it >= 0L }?.div(16),
             "longestZeroMs" to longestZero / 16,
             "longestZeroStartMs" to longestStart / 16,
             "faintPolicy" to longestPolicy?.name,
