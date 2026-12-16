@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--installed", action="store_true", help="Reuse the debug and test APKs already installed on the test emulator")
     parser.add_argument("--ingress", action="store_true", help="Measure input and decoder timing on injected synthetic fixtures without a key")
     parser.add_argument("--continuity", action="store_true", help="Repeat a synthetic utterance across a recording segment boundary without calling an AI provider")
+    parser.add_argument("--preempt-review", action="store_true", help="Begin offline capture during a native background review on a disposable Learning Lab emulator")
     parser.add_argument("--continuity-loops", type=int, help="Number of offline 5 s slots, default 8. Use 360 with --continuity --paced for 30 minutes.")
     parser.add_argument("--stop-backlog", action="store_true", help="Pause the reader 320 ms immediately before ending an offline synthetic ingress test")
     parser.add_argument("--paced", action="store_true", help="Use real-time delivery with 20 ms packets for a synthetic microphone comparison")
@@ -58,6 +59,8 @@ def main():
     parser.add_argument("--attach-early", action="store_true",
                         help="Start a paced synthetic source before opening AudioRecord, then send the same fixture at readiness")
     args = parser.parse_args()
+    if args.preempt_review and not (args.continuity and args.hermes_probe_build and args.paced):
+        parser.error("--preempt-review needs --continuity --hermes-probe-build --paced")
     if args.continuity_loops is not None:
         if not args.continuity or not 1 <= args.continuity_loops <= 360:
             parser.error("--continuity-loops requires --continuity and a count from 1 to 360")
@@ -177,7 +180,8 @@ def main():
                         select += ["-e", "backlog", "true"]
                 loops = args.continuity_loops or 8
                 if args.continuity:
-                    select = ["-e", "class", "io.tingcue.lite.AudioContinuityTest", "-e", "continuity", str(loops), "-e", "hum", str(args.steady_hum).lower()]
+                    suite = "NativeContinuityTest" if args.preempt_review else "AudioContinuityTest"
+                    select = ["-e", "class", f"io.tingcue.lite.{suite}", "-e", "continuity", str(loops), "-e", "hum", str(args.steady_hum).lower()]
                 if args.discussion_case:
                     select += ["-e","discussionCase",args.discussion_case]
                 if args.expect_overlap:
@@ -341,6 +345,8 @@ def main():
             report = (args.output / "instrumentation.txt").read_text()
             if args.continuity:
                 from ingress import compare_repetitions
+                if args.preempt_review and "REVIEW_PREEMPTED " not in report:
+                    raise RuntimeError("Missing isolated review evidence. Check the Learning Lab test APK.")
                 trace = subprocess.run(private + ["cat", "cache/qa-continuity.json"], capture_output=True)
                 if trace.returncode:
                     raise RuntimeError(report)

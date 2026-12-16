@@ -96,7 +96,9 @@ class AudioContinuityTest {
     }
 
     @Test
-    fun repeatedQuestionReachesRecorderAndDecoder() {
+    fun repeatedQuestionReachesRecorderAndDecoder() = captureAndVerify {}
+
+    internal fun captureAndVerify(onReady: () -> Unit) {
         val ins = InstrumentationRegistry.getInstrumentation()
         val hum = InstrumentationRegistry.getArguments().getString("hum") == "true"
         val loops = InstrumentationRegistry.getArguments().getString("continuity")?.toInt() ?: 0
@@ -142,6 +144,7 @@ class AudioContinuityTest {
         val events =
             object : CaptureEvents {
                 override fun ready() {
+                    onReady()
                     ready.writeText("ready")
                 }
 
