@@ -61,7 +61,8 @@ internal object TurnLatency {
         )
             return result
         val joint =
-            t.ms("jointDecisionMs") == begin && row.optJSONObject("requests")?.optInt("cue", 0) == 0
+            t.ms("jointDecisionMs")?.let { it in 0..begin } == true &&
+                row.optJSONObject("requests")?.optInt("cue", 0) == 0
         val floor = if (joint) first else t.ms("approvedMs") ?: return result
         if (floor !in 0..submit) return result
         val saved = (ready - maxOf(begin, floor)).coerceAtLeast(0L)

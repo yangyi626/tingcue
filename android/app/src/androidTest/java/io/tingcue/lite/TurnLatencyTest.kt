@@ -33,6 +33,12 @@ class TurnLatencyTest {
         assertEquals(2100, TurnLatency.describe(row).getInt("playerWithoutGenerationWaitMs"))
         times.put("jointDecisionMs", 500)
         assertEquals(1720, TurnLatency.describe(row).getInt("playerWithoutGenerationWaitMs"))
+        // Two consecutive clock reads may straddle a tick. Only a separate
+        // generation request should switch this row to the split estimate.
+        times.put("jointDecisionMs", 499)
+        assertEquals(1720, TurnLatency.describe(row).getInt("playerWithoutGenerationWaitMs"))
+        row.getJSONObject("requests").put("cue", 1)
+        assertEquals(2100, TurnLatency.describe(row).getInt("playerWithoutGenerationWaitMs"))
         times.put("firstTextMs", 1150)
         assertFalse(TurnLatency.describe(row).has("playerWithoutGenerationWaitMs"))
         times.put("firstTextMs", 720)
