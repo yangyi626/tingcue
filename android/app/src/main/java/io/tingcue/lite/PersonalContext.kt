@@ -155,6 +155,9 @@ private val sensitive =
         RegexOption.IGNORE_CASE,
     )
 
+// A revoked suggestion is an intentional omission, not a failed transcript write.
+private class RevokedAdvice : RuntimeException()
+
 internal fun Library.recordInputs(
     meeting: String,
     turn: Int,
@@ -165,21 +168,28 @@ internal fun Library.recordInputs(
     question: Long = 0L,
 ) =
     synchronized(this) {
-        transaction {
-            if (method != null && (!method.mayArchive() || question <= 0L)) return@transaction
-            for (source in sources) exec(
-                """INSERT OR IGNORE INTO tip_source SELECT id,?,?,?,? FROM meetings WHERE id=?""",
-                turn.toString(),
-                source.kind,
-                source.id,
-                source.version.toString(),
-                meeting,
-            )
-            if (answer != null) {
+        if (method != null && (!method.mayArchive() || question <= 0L || answer == null))
+            return@synchronized
+        try {
+            val row = transaction {
+                for (source in sources) exec(
+                    """INSERT OR IGNORE INTO tip_source SELECT id,?,?,?,? FROM meetings WHERE id=?""",
+                    turn.toString(),
+                    source.kind,
+                    source.id,
+                    source.version.toString(),
+                    meeting,
+                )
+                if (answer == null) return@transaction null
                 val n = line(meeting, "coach", answer)
                 if (citation != null) saveCitation(meeting, turn, n, citation)
-                method?.archive(this, n, question)
+                if (method != null && (!method.archive(this, n, question, turn) || !method.mayArchive()))
+                    throw RevokedAdvice()
+                n
             }
+            if (row != null) method?.committed(this, row)
+        } catch (_: RevokedAdvice) {
+            // Rolled back the suggestion, its attribution and all references together.
         }
     }
 

@@ -233,10 +233,18 @@ internal class SkillChoice(
         if (selected) metrics.skill(SkillStep.CHECKED)
     }
 
-    fun archive(db: Library, turn: Long, question: Long) {
-        if (!selected || !mayArchive()) return
+    fun archive(db: Library, turn: Long, question: Long, ordinal: Int): Boolean {
+        if (!mayArchive()) return false
+        return !selected ||
+            db.linkSkillCue(turn, question, hit.id, hit.revision, played.get(), ordinal)
+    }
+
+    // A rolled-back SQLite row number may be reused. Publish it to the audio callback only
+    // once the writer commits. Cover playback between the insert and the commit as well.
+    fun committed(db: Library, turn: Long) {
+        if (!selected) return
         row.set(turn)
-        db.linkSkillCue(turn, question, hit.id, hit.revision, played.get())
+        if (played.get()) db.markSkillPlayed(turn)
     }
 
     fun started(onRow: (Long) -> Unit) {

@@ -16,7 +16,19 @@ internal fun Library.createHermesFeedback() {
         """CREATE TABLE IF NOT EXISTS hermes_cue(
         turn INTEGER PRIMARY KEY REFERENCES hermes_feedback(turn) ON DELETE CASCADE,
         question INTEGER NOT NULL REFERENCES turns(n) ON DELETE CASCADE,
-        version INTEGER NOT NULL DEFAULT 0, rating TEXT NOT NULL DEFAULT '')"""
+        version INTEGER NOT NULL DEFAULT 0, rating TEXT NOT NULL DEFAULT '', ordinal INTEGER)"""
+    )
+    if ("ordinal" !in rows("PRAGMA table_info(hermes_cue)") { it.getText(1) })
+        exec("ALTER TABLE hermes_cue ADD COLUMN ordinal INTEGER")
+    // Keep the empty coach row as a boundary. Later speech may echo the deleted advice and
+    // must never be reclassified as independent evidence. Room turns are the user's record.
+    exec(
+        """CREATE TRIGGER IF NOT EXISTS remove_method_advice AFTER DELETE ON hermes_cue BEGIN
+        DELETE FROM tip_source WHERE turn=OLD.ordinal AND meeting IN
+            (SELECT meeting FROM turns WHERE n=OLD.turn AND role='coach');
+        DELETE FROM tip_quote WHERE answer_n=OLD.turn;
+        UPDATE turns SET body='' WHERE n=OLD.turn AND role='coach';
+        END"""
     )
     exec(
         """CREATE TRIGGER IF NOT EXISTS unlink_hermes_feedback BEFORE DELETE ON hermes_feedback BEGIN
@@ -44,25 +56,34 @@ internal fun Library.linkSkillCue(
     item: String,
     revision: Long,
     played: Boolean,
-) {
+    ordinal: Int = 0,
+): Boolean {
     exec(
         """INSERT OR IGNORE INTO hermes_feedback(turn,item,revision)
         SELECT t.n,e.id,e.revision FROM turns t JOIN turns q ON q.meeting=t.meeting AND q.role='room'
         JOIN experience e ON e.current=1 AND e.realm<>'' AND e.status='active'
         JOIN hermes_projection p ON p.object_id=e.id AND p.revision=e.revision AND p.scope=e.realm AND p.kind='skill'
         JOIN hermes_settings h ON h.apply_methods=1 AND p.profile=h.profile AND p.consent=h.epoch
-        WHERE t.n=? AND t.role='coach' AND q.n=? AND e.id=? AND e.revision=?
+        WHERE t.n=? AND t.role='coach' AND t.body=e.action AND q.n=? AND q.n<t.n AND e.id=? AND e.revision=?
+        AND (e.expires=0 OR e.expires>?)
         AND NOT EXISTS(SELECT 1 FROM personal_consent WHERE feature='paused' AND enabled=1)
         AND NOT EXISTS(SELECT 1 FROM erase_job)""",
         turn.toString(),
         question.toString(),
         item,
         revision.toString(),
+        System.currentTimeMillis().toString(),
     )
-    if (rows("SELECT changes()") { it.getLong(0) }.single() != 1L) return
-    exec("INSERT INTO hermes_cue(turn,question) VALUES(?,?)", turn.toString(), question.toString())
+    if (rows("SELECT changes()") { it.getLong(0) }.single() != 1L) return false
+    exec(
+        "INSERT INTO hermes_cue(turn,question,ordinal) VALUES(?,?,?)",
+        turn.toString(),
+        question.toString(),
+        ordinal.toString(),
+    )
     cueEvent(turn, MethodEvent.SHOWN)
     if (played) cueEvent(turn, MethodEvent.PLAYED)
+    return true
 }
 
 internal fun Library.markSkillPlayed(turn: Long) =

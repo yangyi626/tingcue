@@ -147,11 +147,27 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     private var shadow: Future<DeliveryShadow?>? = null
     @Volatile private var liveSkills: LiveSkills? = null
     private var privateCue = false
+    private val methodLines = mutableSetOf<JSONObject>()
+
+    private fun clearMethodCues() {
+        if (methodLines.isNotEmpty()) {
+            lines.removeAll(methodLines)
+            methodLines.clear()
+        }
+        if (privateCue) {
+            cue = ""
+            delay = null
+            latestRefs = emptyList()
+            privateCue = false
+        }
+    }
+
     @Volatile private var profile: java.util.concurrent.Future<PersonalContext>? = null
     private var skipProfile = false
     private var roleOverride = ""
 
     internal fun reloadPreferences() {
+        clearMethodCues()
         dropShadow()
         resetVoice()
         if (phase == "idle") return
@@ -235,6 +251,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             cue = ""
             if (phase == "active") interruptPlayback()
         }
+        clearMethodCues()
         invalidateRequests()
     }
 
@@ -316,6 +333,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
 
     internal fun clearPersonalCache() {
         check(phase == "idle")
+        clearMethodCues()
         resetVoice()
         cue = ""
         history.clear()
@@ -359,6 +377,8 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         private set
 
     private fun clearLines() {
+        privateCue = false
+        methodLines.clear()
         lines.clear()
         historyTrimmed = false
     }
@@ -1399,8 +1419,11 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         val pos = target.indexOfLast { it.getInt("turn") <= turnId } + 1
         target.add(pos, line)
         if (target.size > limit) {
-            if (target === lines) historyTrimmed = true
-            target.removeAt(0)
+            val removed = target.removeAt(0)
+            if (target === lines) {
+                historyTrimmed = true
+                methodLines.remove(removed)
+            }
         }
     }
 
@@ -1675,7 +1698,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         latestRefs = request.refs
         latestCitation = if (changed == null) request.citation else null
         delay = null
-        insertByTurn(lines, obj("role" to "coach", "text" to cue, "turn" to turnId), 120)
+        val advice = obj("role" to "coach", "text" to cue, "turn" to turnId)
+        if (privateCue) methodLines.add(advice)
+        insertByTurn(lines, advice, 120)
         if (!request.sessionOnly) {
             val evidence =
                 request.personalInputs + request.refs.map { InputSource("doc", it.id, it.updated) }

@@ -209,4 +209,103 @@ internal class NativeLiveSkillTest : ApprovalFixture() {
             files.erase(db.learningOptions().profile, card.realm)
         }
     }
+
+    @Test
+    fun forgetErasesOnlyMethodAdviceAndKeepsTheInfluenceBoundary() {
+        val card = projected()
+        try {
+            val session = prepared()
+            val choice = decision(session, card) {}!!
+            val doc = db.start("Review", "zh", pinned = anchor, scene = "discussion")
+            val q = db.roomLine(doc, "这周能上线吗？")
+            val sources = listOf(InputSource("style", "limited", 1))
+            db.recordInputs(doc, 1, sources, card.action, method = choice, question = q)
+            val cue =
+                db.rows("SELECT n FROM turns WHERE meeting=? AND role='coach'", doc) {
+                        it.getLong(0)
+                    }
+                    .single()
+            assertNotNull(db.cueSkill(cue))
+            val later = db.roomLine(doc, "接下来我来处理。")
+            db.recordInputs(doc, 2, sources, "先查清验收条件。")
+            db.finish(doc)
+            db.saveArchive(db.pending().single { it.id == doc }, "QA", "QA")
+            session.close()
+            db.reviewSkill(action(card.id, card.revision, "forget"))
+            restart()
+            assertNull(db.cueSkill(cue))
+            assertEquals(
+                listOf("这周能上线吗？", "接下来我来处理。"),
+                db.rows("SELECT body FROM turns WHERE meeting=? AND role='room' ORDER BY n", doc) {
+                    it.getText(0)
+                },
+            )
+            assertEquals(
+                listOf("", "先查清验收条件。"),
+                db.rows("SELECT body FROM turns WHERE meeting=? AND role='coach' ORDER BY n", doc) {
+                    it.getText(0)
+                },
+            )
+            assertEquals(
+                listOf(2L),
+                db.rows("SELECT turn FROM tip_source WHERE meeting=?", doc) { it.getLong(0) },
+            )
+            assertTrue(
+                db.rows(
+                        "SELECT 1 FROM turns WHERE role='coach' AND meeting=? AND n<?",
+                        doc,
+                        later.toString(),
+                    ) {
+                        true
+                    }
+                    .isNotEmpty()
+            )
+            assertTrue(db.rows("PRAGMA foreign_key_check") { true }.isEmpty())
+        } finally {
+            files.erase(db.learningOptions().profile, card.realm)
+        }
+    }
+
+    @Test
+    fun revokeDuringWriterTransactionRollsBackAdviceAndAttribution() {
+        val card = projected()
+        try {
+            val session = prepared()
+            val initial = decision(session, card) {}!!
+            val doc = db.start("Review", "zh", pinned = anchor, scene = "discussion")
+            val q = db.roomLine(doc, "这周能上线吗？")
+            val choice =
+                SkillChoice(
+                    initial.hit,
+                    initial.voice,
+                    {
+                        db.rows("SELECT 1 FROM turns WHERE meeting=? AND role='coach'", doc) {
+                                true
+                            }
+                            .isEmpty()
+                    },
+                    { true },
+                    TurnMetrics(0),
+                )
+            choice.checked(card.action)
+            db.recordInputs(
+                doc,
+                1,
+                listOf(InputSource("style", "limited", 1)),
+                card.action,
+                method = choice,
+                question = q,
+            )
+            session.close()
+            restart()
+            assertEquals(
+                listOf("room"),
+                db.rows("SELECT role FROM turns WHERE meeting=?", doc) { it.getText(0) },
+            )
+            assertTrue(db.rows("SELECT 1 FROM tip_source WHERE meeting=?", doc) { true }.isEmpty())
+            assertTrue(db.rows("SELECT 1 FROM hermes_feedback") { true }.isEmpty())
+        } finally {
+            files.erase(db.learningOptions().profile, card.realm)
+        }
+    }
 }
