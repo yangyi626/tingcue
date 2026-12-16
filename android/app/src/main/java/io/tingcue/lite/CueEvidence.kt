@@ -230,6 +230,20 @@ internal object CueEvidence {
         checkOnly: Boolean = false,
     ): String? {
         if (sentence.isBlank() || sentence.trim().startsWith("[")) return null
+        // Keep the joint reply when a stale weekday would otherwise discard the draft.
+        // Use the same narrow, single-subject correction as the final delivery step.
+        if (
+            !checkOnly &&
+                !input.optBoolean("projectUncertain") &&
+                input.optString("voiceHint") != "similar_to_recent_background_voice" &&
+                !clarification.containsMatchIn(sentence)
+        ) {
+            val current = ChangedWeekday.current(input.optString("question"))
+            if (current != null && AnswerGuard.days(sentence).isNotEmpty()) {
+                val corrected = current.answer(lang)
+                if (hasEvidence(corrected, input)) return corrected
+            }
+        }
         if (whenAsked.containsMatchIn(input.optString("question"))) {
             val change = CalendarChange.find(input)
             if (change != null && change.contradicts(sentence)) {

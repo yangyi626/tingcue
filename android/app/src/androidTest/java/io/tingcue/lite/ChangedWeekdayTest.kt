@@ -43,4 +43,30 @@ class ChangedWeekdayTest {
                 "报告最晚哪天交？",
             )) assertNull(q, ChangedWeekday.current(q))
     }
+
+    @Test
+    fun repairStaleWeekdayOnlyOnAnUnambiguousReply() {
+        val input = obj("question" to "演示改到周四，演示哪天？")
+        fun review(draft: String) = CueEvidence.review(draft, input, "zh", null)
+        assertEquals("最新日期是周四。", review("演示定在周二。"))
+        assertFalse(CueEvidence.supported("演示定在周二。", input))
+        assertNull(review("[WAIT]"))
+        assertNull(review("周二吗？"))
+        assertEquals("日期未确认。", review("日期未确认。"))
+        input.put("voiceHint", "similar_to_recent_background_voice")
+        assertNull(review("演示定在周二。"))
+        input.remove("voiceHint")
+        input.put("projectUncertain", true)
+        assertNull(review("演示定在周二。"))
+        input.remove("projectUncertain")
+        input.put("question", "如果演示改到周四，演示哪天？")
+        assertNull(review("演示定在周二。"))
+        input.put("question", "演示改到周四，验收哪天？")
+        assertNull(review("验收定在周二。"))
+        input.put("question", "The release moved to Friday. When is the release now?")
+        assertEquals(
+            "The new date is Friday.",
+            CueEvidence.review("It is Monday.", input, "en", null),
+        )
+    }
 }
