@@ -7,6 +7,37 @@ import java.io.File
 
 class HermesApplication : TingCue() {
     override val hasHermes = true
+    override val deliveryLab = false
+
+    override fun analyzeDelivery(payload: String, authorize: () -> Boolean) =
+        runDelivery(payload, filesDir, authorize, keys::read)
+
+    internal fun runDelivery(
+        payload: String,
+        base: File,
+        authorize: () -> Boolean,
+        credential: () -> String,
+    ): String =
+        synchronized(Python::class.java) {
+            require(payload.length <= 1024)
+            val files = runtime(base)
+            val result =
+                Python.getInstance()
+                    .getModule("style")
+                    .callAttr(
+                        "extract",
+                        files.absolutePath,
+                        base.absolutePath,
+                        credential(),
+                        payload,
+                        "",
+                        java.util.function.BooleanSupplier { authorize() },
+                        true,
+                    )
+                    .toString()
+            check(result != "UNAVAILABLE") { "styleUnavailable" }
+            result
+        }
 
     override fun suggestStyle(sample: String, lang: String): String =
         runStyle(sample, lang, filesDir, credential = keys::read)

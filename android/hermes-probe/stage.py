@@ -12,6 +12,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("directory", type=Path)
 parser.add_argument("--self-test-launcher", action="store_true",
                     help="Build a developer-only APK that runs the Hermes probe at launch")
+parser.add_argument("--delivery-lab", action="store_true",
+                    help="Expose manual two-turn delivery analysis for isolated experiments")
 args = parser.parse_args()
 stage = args.directory.resolve()
 if stage == root or stage in root.parents or root in stage.parents:
@@ -38,6 +40,10 @@ src = app / "src/main"
 shutil.copytree(root / "android/app/src/main", src, dirs_exist_ok=True)
 for activity in ["ProbeActivity.kt", "HermesApplication.kt"]:
     shutil.copy2(here / activity, src / "java/io/tingcue/lite" / activity)
+if args.delivery_lab:
+    application = src / "java/io/tingcue/lite/HermesApplication.kt"
+    application.write_text(application.read_text().replace(
+        "override val deliveryLab = false", "override val deliveryLab = true"))
 (src / "python").mkdir(exist_ok=True)
 for module in ["probe.py", "probe_turn.py", "style.py"]:
     shutil.copy2(here / module, src / "python" / module)

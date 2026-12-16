@@ -100,6 +100,14 @@ class HermesOfflineTest {
                         db.editPreference(reply, "")
                         assertEquals(listOf("PREVIOUS_PRIVATE_NOTE"), db.preferences())
                     }
+                    val payload = obj("S" to "周五上线。", "A" to "谁来确认回滚？").toString()
+                    val expected =
+                        """{"context":"delivery","signal":"S","judgment":"ROLLBACK","action":"ask","reasoning":"observed","boundary":"unresolved_only","outcome":"unknown","provenance":"A"}"""
+                    ns.callAttr("get", "expected").call("谁来确认回滚", expected)
+                    assertEquals(
+                        expected,
+                        app.runDelivery(payload, root, { true }) { "offline-test" },
+                    )
                 } finally {
                     summary = JSONObject(ns.callAttr("get", "finish").call().toString())
                     ins.sendStatus(
@@ -110,8 +118,8 @@ class HermesOfflineTest {
                     )
                 }
                 assertEquals(1, summary.getInt("archives"))
-                assertEquals(3, summary.getInt("requests"))
-                assertEquals(4, summary.getInt("profiles"))
+                assertEquals(4, summary.getInt("requests"))
+                assertEquals(5, summary.getInt("profiles"))
                 assertEquals(0, summary.getJSONArray("faults").length())
             }
         } finally {
