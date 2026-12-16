@@ -173,8 +173,23 @@ internal data class StudyPair(val sample: DeliverySample, val realm: String, val
     fun ticket() = learningKey(sample.ticket(), realm, epoch.toString())
 }
 
+// "No need to ask again" after a completed check is about this delivery, not a
+// general rejection of the user's method. Use the same guard in the next meeting.
+internal val settledDelivery =
+    Regex(
+        """(?:已(?:经)?|都|全都|全部|均)(?:都|全部|完全|正式|悉数|提前|逐项)?(?:到位|解决|落实|确认|核实|通过|验收|就绪|完成|准备好|搞定|处理好|签字|签收|批准|敲定)|""" +
+            """(?:到位|落实|确认|解决|搞定|就绪|完成|准备好|通过|处理好|签收|敲定)了|没有遗留|没问题|无待办|""" +
+            """\b(?:signed[ -]off|taken care of|all set|cleared|settled|resolved|confirmed|approved|completed|ready|done|nothing (?:left|outstanding))\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
 internal fun Library.studyPair(doc: String, n: Long, revision: Long): StudyPair? {
     val pair = deliverySample(doc, n, revision) ?: return null
+    if (
+        (pair.counter || pair.check.terms.containsMatchIn(pair.signal)) &&
+            settledDelivery.containsMatchIn(pair.signal)
+    )
+        return null
     if (!learningTextAllowed(pair.signal) || !learningTextAllowed(pair.response)) return null
     val data =
         rows(

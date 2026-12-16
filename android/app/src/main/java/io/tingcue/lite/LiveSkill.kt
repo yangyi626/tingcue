@@ -86,7 +86,10 @@ private object OpenDelivery {
         )
             return Applicability.CONFLICT
         fun veto(s: String) =
-            s.length > 6000 || conflict.containsMatchIn(s) || otherDeadline.containsMatchIn(s)
+            s.length > 6000 ||
+                conflict.containsMatchIn(s) ||
+                settledDelivery.containsMatchIn(s) ||
+                otherDeadline.containsMatchIn(s)
         if (
             veto(previous) ||
                 veto(input.optString("topic")) ||

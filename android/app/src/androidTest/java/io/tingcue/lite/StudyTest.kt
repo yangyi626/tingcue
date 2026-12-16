@@ -111,6 +111,28 @@ internal class StudyTest : StudyFixture() {
     }
 
     @Test
+    fun solvedDependencyIsNotAStandingCounterexample() {
+        options()
+        for (sample in
+            listOf(
+                record("我们不用确认外部依赖。", signal = "外部依赖已到位，周五上线。"),
+                record("我们不用检查回滚方案。", signal = "回滚方案已经确认，周五发布。"),
+                record(
+                    "We can skip checking the vendor.",
+                    signal = "The vendor has signed off, we ship Friday.",
+                    lang = "en",
+                ),
+            )) {
+            assertTrue(
+                "a solved prerequisite cannot suspend a method",
+                runCatching { approve(sample, false) }.isFailure,
+            )
+        }
+        assertTrue(jobs().isEmpty())
+        assertTrue(approve(record("我们不用确认外部依赖。"), false))
+    }
+
+    @Test
     fun revokingStudyBeforeSendingCannotReenrollAPriorTurn() {
         options()
         val row = record()

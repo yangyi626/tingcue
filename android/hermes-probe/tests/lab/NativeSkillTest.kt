@@ -141,6 +141,129 @@ internal class NativeSkillTest : ReviewFixture() {
     }
 
     @Test
+    fun twoOfSixDependencyExchangesReachOneLiveRequestAndCanBeForgotten() {
+        val profile = options(use = true).profile
+        val files = LearningFiles(app)
+        val topic = DeliveryCheck.DEPENDENCY
+        val phrase = topic.phrasings("zh")[1]
+        val namesake = makeAnchor()
+        val a = record("哪些外部依赖还没落实？")
+        val b = record("谁来确认外部依赖？")
+        val solved = record("我们不用确认外部依赖。", signal = "外部依赖已到位，周五上线。")
+        val copy = record("哪些外部依赖还没落实?")
+        val other = record("谁来核实外部依赖？", valid = false)
+        correct(other.getString("meeting"), other.getLong("n"), "OTHER")
+        other.put("revision", 2)
+        val echoed = record("谁能确认外部依赖的进度？", coach = true)
+        review(a)
+        val realm = scopes().single()
+        fun book(pin: String) =
+            LiveSkills().apply {
+                prepare({ it.run() }) {
+                    db.liveSkills(MeetingScope("QA", pin, "QA"), "discussion", "zh", "") { true }
+                }
+            }
+        fun request(previous: String = "") =
+            cueEvidence(
+                    "这次能按时上线吗？",
+                    "discussion",
+                    "QA",
+                    previous,
+                    "",
+                    emptyList(),
+                    0L,
+                    PersonalContext(),
+                )
+                .input
+        try {
+            assertFalse(approve(copy))
+            for (bad in listOf(other, echoed, solved)) {
+                assertTrue(runCatching { approve(bad) }.isFailure)
+            }
+            val separate = record("谁来确认外部依赖？", pin = namesake)
+            assertFalse(db.studyPreview(separate).has("peer"))
+            assertTrue(approve(separate, false))
+            assertTrue(pending().isEmpty())
+            review(
+                b,
+                listOf(
+                    tool(
+                        "skill_manage",
+                        obj(
+                            "name" to nameOnDisk,
+                            "action" to "create",
+                            "content" to topic.skillText("zh", phrase),
+                        ),
+                    )
+                ),
+            )
+            val proposal = draft()
+            assertEquals(
+                setOf(a.getString("meeting"), b.getString("meeting")),
+                proposal.proofs.map { db.validProof(it, realm)!!.sample.doc }.toSet(),
+            )
+            assertNull(book(anchor).choose(request(), TurnMetrics(0), true))
+            approveDraft(proposal)
+            drain()
+            restart()
+            assertTrue(db.skillReady(db.currentSkill(realm)!!))
+            assertNull(book(namesake).choose(request(), TurnMetrics(0), true))
+            val meeting = book(anchor)
+            assertNull(meeting.choose(request("外部依赖已到位。"), TurnMetrics(0), true))
+            val input = request()
+            val metrics = TurnMetrics(android.os.SystemClock.elapsedRealtime())
+            val choice = checkNotNull(meeting.choose(input, metrics, true))
+            val bodies = mutableListOf<String>()
+            withAnswerStream(listOf("REPLY|[M]"), { bodies += it }) { agent ->
+                val result =
+                    ContextFence().decide(0, agent, input, "zh", metrics, emptyList(), choice)!!
+                assertEquals(TurnAction.REPLY, result.action)
+                assertEquals(
+                    phrase,
+                    CueEvidence.review(result.sentence, input, "zh", metrics, checkOnly = true),
+                )
+            }
+            val body = bodies.single()
+            assertTrue(body.contains(phrase))
+            for (forbidden in
+                listOf("谁来确认外部依赖", "哪些外部依赖还没落实", "周五上线", realm, anchor, namesake)) assertFalse(
+                body.contains(forbidden)
+            )
+            db.reviewSkill(operation(1).put("action", "forget").put("id", choice.hit.id))
+            assertFalse(choice.current())
+            meeting.close()
+            drain()
+            restart()
+            assertNull(book(anchor).choose(request(), TurnMetrics(0), true))
+            assertNotNull(db.document(a.getString("meeting")))
+            assertNotNull(db.document(b.getString("meeting")))
+            assertEquals(
+                0L,
+                db.rows("SELECT count(*) FROM hermes_projection WHERE scope=?", realm) {
+                        it.getLong(0)
+                    }
+                    .single(),
+            )
+            assertEquals(
+                3L,
+                db.rows("SELECT requests FROM review_budget") { it.getLong(0) }.single(),
+            )
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+                .sendStatus(
+                    2,
+                    android.os.Bundle().apply {
+                        putString(
+                            "stream",
+                            "CHAIN branches=6 supporting=2 otherProject=0 newSkills=1 reviewCalls=3 liveCalls=1 settledHits=0 revokedHits=0",
+                        )
+                    },
+                )
+        } finally {
+            for (scope in scopes() + realm) files.erase(profile, scope)
+        }
+    }
+
+    @Test
     fun unauthorizedArgumentsNeverReachNativeExecution() {
         options()
         review(record())

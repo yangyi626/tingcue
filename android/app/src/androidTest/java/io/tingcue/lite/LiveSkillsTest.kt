@@ -52,6 +52,22 @@ internal open class LiveSkillsFixture {
 
 internal class LiveSkillsTest : LiveSkillsFixture() {
     @Test
+    fun signedOffOrReadyMustNotBeAskedAgain() {
+        for (statement in listOf("外部依赖已到位。", "外部依赖都搞定了。", "所有外部依赖均已落实。", "外部依赖已经解决。")) {
+            assertNull(statement, session().choose(data(question, statement), metrics(), true))
+        }
+        val english = hit.copy(method = hit.goal.question("en"), boundary = deliveryBoundary("en"))
+        assertNull(
+            session(listOf(english), lang = "en")
+                .choose(
+                    data("Can we deliver on time?", "The vendor has signed off."),
+                    metrics(),
+                    true,
+                )
+        )
+    }
+
+    @Test
     fun openVsAssignedResolvedNegativeAmbiguousOrConflicting() {
         val one = session()
         for (q in
