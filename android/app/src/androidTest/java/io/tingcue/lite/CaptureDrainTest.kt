@@ -306,4 +306,38 @@ class CaptureDrainTest {
         assertEquals(2040L, health.metrics().getLong("firstLevelMs"))
         assertEquals(2000L, health.metrics().getLong("overloadedMs"))
     }
+
+    @Test
+    fun afterAnAbruptMidMeetingLossOnlyAnImmediateFailedReopenGetsOneExtraProbe() {
+        for (mode in listOf("burst", "muted", "normal", "continuous", "late", "buffered")) {
+            val watchdog = InputWatchdog()
+            val loud = ShortArray(640) { 2400 }
+            val quiet = ShortArray(640)
+            var frame = 0L
+            val restarts = mutableListOf<Long>()
+            fun feed(samples: ShortArray, n: Int) {
+                repeat(n) {
+                    frame++
+                    if (
+                        watchdog.shouldRestart(
+                            samples,
+                            640,
+                            frame * 40,
+                            buffered = { mode == "buffered" && frame >= 280 },
+                            muted = { mode == "muted" && frame > 200 },
+                        )
+                    )
+                        restarts.add(frame)
+                }
+            }
+            feed(loud, 50)
+            feed(quiet, 150) // A hard six-second loss with the input route still open.
+            if (mode == "late") feed(quiet, 150)
+            if (mode != "continuous") feed(loud, if (mode == "normal") 25 else 5)
+            feed(quiet, 75)
+            if (mode == "burst") feed(loud, 5)
+            feed(quiet, 200)
+            assertEquals(mode, if (mode == "burst") listOf(200L, 280L) else listOf(200L), restarts)
+        }
+    }
 }

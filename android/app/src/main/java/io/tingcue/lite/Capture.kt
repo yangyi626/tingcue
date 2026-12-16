@@ -123,6 +123,7 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
 
     private var startupChecked = false
     private var probeAfterOpen: Long? = null
+    private var probeUntil = Long.MAX_VALUE
     private var strong = false
     var silentSamples = 0L
         private set
@@ -165,6 +166,7 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
         clock?.observe(total, nearSilent)
         if (peak == 0) zeroSamples += count
         if (playing) afterPlayback = now + 1000L
+        if (now > probeUntil) probeAfterOpen = null
         if (peak != 0) {
             observeStartup(frame, count, peak)
             if (probeAfterOpen?.let { total - zeroSamples - it >= recordingRate } == true)
@@ -190,9 +192,9 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
             !startupChecked &&
                 total - zeroSamples < recordingRate &&
                 (briefDrop || silentSamples >= 3L * recordingRate)
-        // A startup reopen can produce a brief burst then fall back to digital
-        // silence. Allow one more probe after a NEW zero run, never loop on
-        // continuous silence. One second of healthy input disarms this exception.
+        // A recorder reopened at startup or after an abrupt mid-session loss
+        // can return a brief burst followed by another flatline. Require a NEW
+        // zero run, never loop on continuous silence. A second of input disarms it.
         val burst = probeAfterOpen?.let { total - zeroSamples - it }
         val secondStall = burst != null && burst > 0 && silentSamples >= 3L * recordingRate
         if (burst != null && !secondStall) return false
@@ -236,6 +238,13 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
         strong = false
         probeAfterOpen = null
         if (first && !established) probeAfterOpen = total - zeroSamples
+        else if (!secondStall && established && abruptLoss && silentSamples >= 6L * recordingRate) {
+            // A failed first reopen must not strand a live meeting behind the
+            // 30 s cooldown. Only a short burst followed immediately by 3 s of
+            // zeros qualifies. Keep the cooldown for normal pauses and late noise.
+            probeAfterOpen = total - zeroSamples
+            probeUntil = now + 6000L
+        }
         retryAt = now + 30000
         return true
     }
