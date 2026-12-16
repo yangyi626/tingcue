@@ -49,12 +49,13 @@ class HermesApplication : TingCue() {
     // the path to its immutable runtime, never an agent, profile or API key.
     private var installed: File? = null
 
-    internal fun runtime(base: File): File =
+    internal fun runtime(base: File, learning: Boolean = false): File =
         synchronized(Python::class.java) {
             if (!Python.isStarted()) Python.start(AndroidPlatform(this))
             val cached = installed
             if (
-                cached != null &&
+                !learning &&
+                    cached != null &&
                     cached.parentFile == base &&
                     File(cached, "upstream/run_agent.py").isFile &&
                     File(cached, "deps").isDirectory
@@ -67,7 +68,7 @@ class HermesApplication : TingCue() {
                 }
                 val path =
                     Python.getInstance()
-                        .getModule("style")
+                        .getModule(if (learning) "tc_engine" else "style")
                         .callAttr("prepare", zip.absolutePath, base.absolutePath)
                         .toString()
                 File(path).also { dir ->

@@ -61,6 +61,40 @@ internal class NativeIndexTest : StudyFixture() {
     }
 
     @Test
+    fun neverFollowALinkInsideAnOtherwiseValidNativeScope() {
+        options()
+        val row = record()
+        check(approve(row, false))
+        val scope = scopes().single()
+        val job = jobs().single()
+        val profile = db.learningOptions().profile
+        val outside = File.createTempFile("outside", ".db", app.cacheDir)
+        try {
+            drain()
+            val valid = current(scope)
+            val state = File(valid, "state.db")
+            state.copyTo(outside, overwrite = true)
+            val bytes = outside.readBytes()
+            check(state.delete())
+            java.nio.file.Files.createSymbolicLink(state.toPath(), outside.toPath())
+            assertTrue(runCatching { index().search(job, "回滚") { true } }.isFailure)
+            assertTrue(
+                db.rows("SELECT 1 FROM hermes_projection WHERE scope=?", scope) { true }.isEmpty()
+            )
+            drain()
+            assertFalse(valid.exists())
+            assertArrayEquals(bytes, outside.readBytes())
+            assertEquals(
+                row.getLong("n"),
+                index().search(job, "回滚") { true }.getJSONObject(0).getLong("n"),
+            )
+        } finally {
+            outside.delete()
+            LearningFiles(app).erase(profile, scope)
+        }
+    }
+
+    @Test
     fun locatePairRejectDamagedIndexAndForget() {
         options()
         val row = record()

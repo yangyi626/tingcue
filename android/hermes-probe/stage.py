@@ -73,6 +73,11 @@ subprocess.run([
     python, here / "package-runtime.py", root / "backend/integrations/hermes/source",
     src / "assets/hermes-runtime.zip",
 ], check=True)
+if args.learning_lab:
+    subprocess.run([
+        python, here / "lab/python/tc_engine.py", src / "assets/hermes-runtime.zip",
+        src / "python/tc_release.py",
+    ], check=True)
 interpreter = subprocess.check_output(
     [python, "-c", "import sys; print(sys._base_executable)"], text=True
 ).strip()

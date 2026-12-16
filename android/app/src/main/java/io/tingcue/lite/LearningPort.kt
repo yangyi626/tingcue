@@ -3,7 +3,11 @@ package io.tingcue.lite
 
 import android.content.Context
 import java.io.File
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
 import org.json.JSONObject
 
@@ -52,6 +56,25 @@ internal class LearningFiles(context: Context) {
         val dir = File(directory(profile, scope), token)
         check(!Files.isSymbolicLink(dir.toPath())) { "UNSAFE_PATH" }
         return dir
+    }
+
+    /**
+     * Reject linked databases as well as nested memory files before starting the interpreter.
+     * walkFileTree does not follow links. Cleanup deletes the link, never its target.
+     */
+    fun readable(profile: String, scope: String, token: String): File {
+        val root = locate(profile, scope, token)
+        check(root.isDirectory) { "STORAGE" }
+        Files.walkFileTree(
+            root.toPath(),
+            object : SimpleFileVisitor<Path>() {
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    check(attrs.isRegularFile && !attrs.isSymbolicLink) { "UNSAFE_PATH" }
+                    return FileVisitResult.CONTINUE
+                }
+            },
+        )
+        return root
     }
 
     fun trim(profile: String, scope: String, keep: String) {

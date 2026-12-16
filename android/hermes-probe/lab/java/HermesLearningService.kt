@@ -35,7 +35,11 @@ class HermesLearningService : Service() {
                             val files = LearningFiles(app)
                             fun call(home: File): String {
                                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                                val root = app.runtime(File(noBackupFilesDir, "hermes-engine"))
+                                val root =
+                                    app.runtime(
+                                        File(noBackupFilesDir, "hermes-engine"),
+                                        learning = true,
+                                    )
                                 val relay =
                                     Function<String, String> { body ->
                                         require(operation == "review" && body.length <= 65536)
@@ -60,11 +64,7 @@ class HermesLearningService : Service() {
                                 "publish" ->
                                     files.stage(profile, scope, json.getString("token"), ::call)
                                 "search" ->
-                                    call(
-                                        files.locate(profile, scope, json.getString("token")).also {
-                                            check(it.isDirectory)
-                                        }
-                                    )
+                                    call(files.readable(profile, scope, json.getString("token")))
                                 "review" -> files.temporary(profile, scope, ::call)
                                 else -> error("UNSUPPORTED")
                             }
