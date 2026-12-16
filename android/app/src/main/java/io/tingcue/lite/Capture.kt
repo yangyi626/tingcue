@@ -18,6 +18,8 @@ import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
 interface CaptureEvents {
+    fun checkpoint(total: Long) {}
+
     fun inputSummary(total: Long, zeroSamples: Long) {}
 
     fun inputReopened(reason: InputRecovery, samplesRead: Long, silentSamples: Long = 0) {}
@@ -30,12 +32,34 @@ interface CaptureEvents {
 
     fun onset()
 
+    fun sustainedSpeech() {}
+
     fun fragment(end: Long, pcm: ByteArray, range: LongRange) = final(end, true, pcm, range)
 
     fun final(end: Long, continued: Boolean, pcm: ByteArray, range: LongRange)
 }
 
 private const val inputFloor = 16
+
+/** Decoder-local. A single onset, pre-roll and VAD hangover must not cancel a cue. */
+internal class SpeechRun {
+    private var spoken = 0
+    private var gap = 0
+    private var reported = false
+
+    fun frame(samples: Int, voiced: Boolean, rms: Double): Boolean {
+        if (reported) return false
+        if (!voiced || rms * 32768 <= inputFloor) {
+            gap += samples
+            if (gap >= recordingRate / 5) spoken = 0
+            return false
+        }
+        gap = 0
+        spoken += samples
+        reported = spoken >= 800 * 16
+        return reported
+    }
+}
 
 /**
  * Some HALs return digital zeros from startup or after abrupt signal loss. A quiet room, gradual
@@ -88,6 +112,11 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
 
     var total = 0L
         private set
+
+    // Wall-clock jumps and empty reads never advance the usage checkpoint.
+    fun checkpointDue(count: Int): Boolean =
+        total == count.toLong() ||
+            total / (recordingRate / 2) != (total - count) / (recordingRate / 2)
 
     var zeroSamples = 0L
         private set
@@ -315,10 +344,10 @@ class Capture(
         r?.release()
     }
 
-    fun run() {
+    fun run(recordOnly: Boolean = false) {
         // Keep reading and archiving while the decoder flushes a turn or loads its VAD.
         // Stamp at capture time so decoder backlog is included in reported latency.
-        val frames = InputFrames(retain)
+        val frames = if (recordOnly) null else InputFrames(retain)
         val watchdog = InputWatchdog()
         val signal = ReopenSignal(events::signalAfterReopen)
         val reader = FutureTask {
@@ -390,11 +419,17 @@ class Capture(
                             // STATE_RECORDING can precede usable reads. Post readiness before
                             // publishing the first real block so even its onset is in order.
                             if (watchdog.total == n.toLong() && !stopped) events.ready()
-                            frames.push(data, n, at)
+                            if (watchdog.checkpointDue(n)) events.checkpoint(watchdog.total)
+                            if (frames == null) checkNotNull(retain)(data, n)
+                            else frames.push(data, n, at)
                             restart
                         },
-                        cut = frames::cut,
+                        cut = {
+                            frames?.cut()
+                            Unit
+                        },
                         reopen = { reason ->
+                            events.checkpoint(watchdog.total)
                             clock.stop()
                             closeMic()
                             if (!stopped) {
@@ -417,6 +452,16 @@ class Capture(
             }
         }
         if (stopped) return
+        // In local mode the writer is the sole consumer. Never initialize VAD or ASR.
+        if (frames == null) {
+            thread(name = "TingCue-local-mic") { reader.run() }
+            try {
+                reader.get()
+            } catch (e: java.util.concurrent.ExecutionException) {
+                throw e.cause ?: e
+            }
+            return
+        }
         thread(name = "TingCue-mic") { reader.run() }
         try {
             decodeFrames { frames.next { reader.isDone } }
@@ -465,6 +510,7 @@ class Capture(
         // Do not trim the onset, the recording, or any later quiet words.
         var signalSeen = false
         var announced = false
+        var speechRun = SpeechRun()
         var samplesRead = 0L
         var startSample = 0L
         var voicedEnd = 0L
@@ -536,6 +582,7 @@ class Capture(
                     zeroTail = 0
                     silence = 0
                     announced = false
+                    speechRun = SpeechRun()
                     cleaner?.begin()
                     while (rawPreroll.isNotEmpty()) {
                         val frameBytes = rawPreroll.removeFirst()
@@ -549,6 +596,8 @@ class Capture(
                     events.onset()
                     announced = true
                 }
+                if (announced && speechRun.frame(count, loud && !background.cleanTone, rms))
+                    events.sustainedSpeech()
                 if (loud) {
                     silence = 0
                     voicedEnd = frame.at

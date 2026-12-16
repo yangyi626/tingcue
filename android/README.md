@@ -4,9 +4,45 @@
 
 适用于 Android 8.0 及以上的 64 位 ARM 设备。可按下方步骤自行构建 TingCue Lite。[Hermes Probe](hermes-probe/README.md) 使用独立包名。覆盖升级时请保持包名与签名一致。历史版本的语音方案可能不同。
 
-1. 在「设置 → 语音与模型服务」配置自己的 DeepSeek API Key。已配置的设备可沿用原密钥。选择中文或 English 作为 AI 回复语言，返回聆听页点击「试听播报」。试听需要联网，无需麦克风权限。
+1. 在「我的 → 模型配置」配置自己的 DeepSeek API Key。已配置的设备可沿用原密钥。选择中文或 English 作为 AI 回复语言，返回聆听页点击「试听播报」。试听需要联网，无需麦克风权限。
 2. 确认已获得在场人员同意后，点击「开始聆听」并允许麦克风权限。Android 13+ 可允许通知以便从通知栏结束会话。
-3. 设置发言偏好或从知识库导入 UTF-8 TXT / 含文本层的 PDF。试听和会中提示均走当前媒体输出。手机选择扬声器时会外放，选择蓝牙耳机时从耳机播放。
+3. 设置发言偏好或从「知识库 → 我的资料 → 导入文件」导入 UTF-8 Markdown（.md / .markdown）、TXT 或 PDF（含扫描件）。Markdown 可切换排版与原文，外链和图片仅展示文字，搜索定位保留原文高亮。试听和会中提示均走当前媒体输出。手机选择扬声器时会外放，选择蓝牙耳机时从耳机播放。
+
+## 纯录音与资料导入 · Local recording and imports
+
+在「聆听 → 纯录音」点「开始录音」。此模式只把音频保存在本机，无需密钥，不转写、不生成提示，也不自动总结。结束后到「知识库 → 会议记录」回放。录音前请征得参与者同意。
+
+「知识库 → 我的资料」支持以下来源。
+
+- **网页链接**。手机直接访问公开的 HTTPS 文章，保存正文和去掉查询参数的来源地址。不支持需要登录或运行脚本的页面。请勿输入含私密凭证的链接。
+- **数据文件**。支持 UTF-8 编码的 CSV、TSV 和 JSON，保留原始文本。提炼前请检查是否包含敏感字段。
+- **音视频**。选择本机可解码、含音轨且不超过 30 分钟的文件。确认后，应用按约 20 秒一段将音轨发给 DeepSeek 转写，按量计费。画面留在本机，知识库只保存带时间戳的转写文本。
+
+打开资料并选择「提炼知识」，可核对和修改概念、判断依据、适用条件与具体做法。保存后，「知识库 → 知识图谱」按共同概念或项目连接已启用的资料，最多展示最近的 1000 条要点。点要点下方的来源可定位原文。
+
+Choose **Record only** to save audio locally without a key, transcription, cues or automatic summaries. Get consent before recording. Replay it in **Library → Meetings**.
+
+**My files** accepts public HTTPS articles and UTF-8 CSV, TSV and JSON. Avoid private URLs. For local audio and video up to 30 minutes, confirm before sending audio segments to DeepSeek for paid transcription. Only timestamped text is saved. Review concepts, evidence, conditions and actions before saving insights. **Library → Map** connects enabled sources by concept or project and shows up to 1,000 recent insights.
+
+## 文件知识提炼 · Document insights
+
+在「知识库 → 我的资料」打开已导入的 MD、TXT 或 PDF，选择「提炼知识」。MD、TXT 和文字层的读取在本机完成。确认提炼前会显示预计请求次数，确认后将文件正文分批发给 DeepSeek，按量计费。每批最多 36 个索引片段，生成最多 6 条要点。模型选择原文编号，手机直接取出对应的原文，保留 Markdown 符号和换行。无法定位的要点会跳过，其他批次可用的要点仍可核对、编辑和保存。请逐条核对结论是否符合引文。可在会前停止，已发出的请求可能计费。
+
+PDF 优先读取文字层。没有文字层的页面和部分只有短页眉或页码的图片页会列入待识别清单。确认后仅将清单中的整页图像逐页发送至 [DeepSeek OCR](https://api-docs.deepseek.com/zh-cn/guides/ocr/)，按页计费。停止后不再发送下一页，本次导入会放弃，已发送的页面仍可能计费。应用只保存带页码索引的文字，请自行保留原件。模糊、手写、竖排、复杂表格或同页图文混排可能漏识别或读错顺序。重复导入同一文件会保留原有版本。
+
+核对原句、修改或移除要点，再点「保存要点」。已保存的要点用于检索和会中提示，原文与页码保留。重新提炼会在保存后替换旧要点。可通过「编辑」移除已保存的要点，删除文件会一并删除要点。引文位置由本机校验，结论是否忠实仍需核对。
+
+Open a Markdown, TXT or PDF in Library → My files. Confirm the page list to send full images of only those pages to DeepSeek OCR. Charges apply per page and may still apply to sent pages after cancellation. Page numbers refer to the source PDF. Check the text against your original, especially for tables, handwriting and mixed layouts. Stopping an import discards the pending document. Extraction sends the text to DeepSeek in paid batches only after confirmation. The model selects numbered excerpts. The device displays the original text and skips invalid references. Check each statement against its excerpt before saving. Reviewed insights help retrieval and live suggestions while the original passages remain the citation sources. Removing the file also removes its insights.
+
+## 个人资料与图片笔记 · Profile and image notes
+
+「我的」包含本机资料、使用统计、表达习惯、长期记忆与系统设置。昵称和头像只用于本机显示。选择参与提示的字段后，还需在「数据与隐私」开启会中使用。可单场停用或暂停全部个性化。声纹仅用于自愿的本机测试，匹配结果不会改变会中播报或用于自动学习。会议详情可手工核对发言人。
+
+在「知识库 → 我的资料 → 导入图片」选择单张 JPG、PNG 或静态 WebP（最多 16 MiB）。应用会在本机重编码图片。点「发送识别」会将该图片发给 DeepSeek OCR 提取文字，按页计费。核对并保存后可选择「重新提炼」。也可以点「发送并提炼知识」直接将图片发给 [DeepSeek](https://api-docs.deepseek.com/zh-cn/guides/vision/)，按量计费。请先遮挡敏感内容。应用优先提炼可复用的观点、依据和方法。展开「核对原句」可对照模型摘录，保存时只索引核对后的标题与正文。已有图片笔记可点「重新提炼」，单独确认后仅将当前正文发给 DeepSeek，按量计费。保存新版本后，旧正文只供历史查阅。TingCue 不另存原图，已发送的请求无法撤回。
+
+Under Me, choose which profile fields may be sent with suggestions and enable sharing in Data & privacy. Voice matching is an optional local test and does not control playback or learning. Speaker labels can be reviewed after a meeting.
+
+In Library → My files → Image, preview one JPG, PNG or static WebP (up to 16 MiB). Send for OCR sends a re-encoded image to DeepSeek for paid text recognition. Check the text before saving the note. Send for insights sends a re-encoded image to DeepSeek and may incur usage charges. Redact sensitive information before selecting an image. Check the extracted facts and project before saving. Only the reviewed note is indexed. On an existing image note, Refine note sends the current text to DeepSeek after confirmation and incurs usage charges. Save revision replaces the title and text. The previous body remains in history.
 
 ## 在线语音 · DeepSeek
 
@@ -26,9 +62,9 @@ For speech spans of 960 ms to under two seconds, ASR may start 200–240 ms into
 
 The reader collects 40 ms blocks and retains the final partial block. After 2.5 seconds without samples, it attempts a reopen unless input is restricted. Persistent loss or a second failure before a second of samples arrives ends the session. Digital silence is checked separately. A stable room sound lasting at least 120 ms in the first 400 ms followed by 1.2 seconds of exact zeros can trigger one early reopen. For a fluctuating floor that never exceeds 16 PCM units, the window extends to 640 ms. At 1.44 seconds of exact zeros, the app compares the Android recording timestamp and frame position with samples read for diagnostics only. Before a restart due to digital silence, the reader takes one nonblocking snapshot of queued samples. It processes them in order and cancels the restart if input has resumed. A continuous zero run cannot force repeated snapshots. A noise gate may cause a false positive. Diagnostics distinguish the first nonzero frame from the first frame above the very low input floor. They time the first sustained signal above the very low input floor for 120 ms after reopening. This may be background sound. At stop, one nonblocking read collects up to four seconds of queued samples. Three seconds of very faint input can trigger a warning but never a restart on volume alone. Speech across a gap is split. A clip starting within 160 ms of a reopen or decoder gap is usually treated as potentially incomplete. Only after a startup digital silence restart, a clip starting strictly after the cut may clear this margin if its first 240 ms are all raw zeros and end at least 320 ms after reopening. The exception never applies to a clip spanning the cut. A complete question immediately after recovery may therefore miss a cue. Audio the device never delivered cannot be recovered.
 
-开启原音保存后，录音每 30 秒分片。写入 AAC 前会补齐最后一帧，再送入两个静音帧以排出编码器缓存的尾音。只在编码时补齐，数据库时长、转写和语音判定使用原始采样数。不同设备回听跨片时仍可能有短暂停顿。旧录音中已经丢失的尾音无法从压缩文件恢复。
+开启原音保存后，录音每 30 秒分片。编码线程会在应用私有录音目录中按半秒增量暂存未封片的原音，正式分片写完即删除相应暂存文件。进程意外结束后，下次打开应用时会尝试恢复连续且校验通过的部分，标为中断。存储紧张、写入滞后或突然断电仍可能损失尾音。关闭原音保存不会创建暂存文件。写入 AAC 前会补齐最后一帧，再送入两个静音帧以排出编码器缓存的尾音。只在编码时补齐，数据库时长、转写和语音判定使用原始采样数。不同设备回听跨片时仍可能有短暂停顿。旧录音中已经丢失的尾音无法从压缩文件恢复。
 
-With recording enabled, each 30-second AAC segment ends with a completed frame and two silent frames to drain buffered speech. The database, ASR and speech detection keep the original sample timeline. Playback may still pause briefly between files. Existing files cannot recover previously lost audio.
+With recording enabled, the encoder thread checkpoints the current segment in half-second blocks of raw audio in the private recording folder. The temporary file is removed when the segment is published. After a process interruption the next launch tries to recover the verified contiguous prefix. Slow writes, low storage or power loss can still cost audio. No checkpoint audio is written when recording is off. Each 30-second AAC segment ends with a completed frame and two silent frames to drain buffered speech. The database, ASR and speech detection keep the original sample timeline. Playback may still pause briefly between files. Existing files cannot recover previously lost audio.
 
 在「分段耗时」展开「网络耗时」，可对照每次转写实际提交的音频长度和服务端报告的长度。提前转写、最终转写、金额复核各用自己的音频长度。服务端返回的时长格式异常或相差超过 1 毫秒时，丢弃该次转写。提前请求若在 1.2 秒内失败，可用完整片段重试一次。未提供时长显示未知。时长相符仍可能漏字，设备没采集到的声音也无法通过这项检查发现。
 
@@ -70,9 +106,13 @@ For some direct Chinese and English questions that restate an explicit weekday c
 
 ## 连续发言判断 · Adjacent turns
 
+短暂的语音起点不会直接打断上一条提示。每段内累计约 800 毫秒通过人声检测并超过底噪阈值的输入后，应用会取消尚未播出的旧建议。连续 200 毫秒没有有效人声会重置累计。已开始播放时，蓝牙和有线输出可提前停播，扬声器、USB 或未知输出会等待筛选确认，降低外放回采造成的误停风险。这个判断不会识别具体说话人，持续旁聊仍可能打断提示。语音生成失败、网络问题和播放中止会显示在对应的文字建议下，不会补播旧建议。
+
+A brief voice onset does not automatically stop a cue. Around 800 ms of detected speech above the input floor within a segment cancels older pending cues. A 200 ms gap resets the count. Active Bluetooth and wired playback can stop early. Speaker, USB and unknown outputs wait for screening to reduce false interruptions from playback echo. This does not identify the speaker. Prolonged background conversations can still interrupt a cue. Synthesis, network and playback issues appear on the affected suggestion without replaying it.
+
 判断是否接话时，应用会检查紧邻的上一段是否在点名、引出转述或要求等待。应用只把经过筛选的会中发言用于这项补充判断，取最后 240 个字符，按估算的语段间隔限制在 8 秒内。明确点名其他人的引导语可阻止下一句抢答，重新开放讨论时再由模型判断。模型认为已自答、被撤回或指定他人回答的问题可保留为会议内容，不再额外请求一次漏答复核。旁聊和广告仍需排除。普通会议上下文另行保留。
 
-上一句筛选过慢时，下一句不会等待。发言人特征只提供弱提示，应用无法可靠确认被点名的人是否就是佩戴者。转写错误、重叠说话、上下文未就绪或口头换题仍可能造成误判。可在设置里的会话诊断查看只记录的轮次。
+上一句筛选过慢时，下一句不会等待。发言人特征只提供弱提示，应用无法可靠确认被点名的人是否就是佩戴者。转写错误、重叠说话、上下文未就绪或口头换题仍可能造成误判。可在「我的 → 会话诊断」查看只记录的轮次。
 
 For adjacent speech, the app checks the last 240 characters of the immediately preceding screened segment for a handoff, quotation or request to wait. This additional check is limited to an estimated eight-second gap. A clear handoff can suppress a reply until the floor reopens. A resolved question can stay in the meeting record without another model review. Side conversations and ads remain excluded from notes when identified. Regular meeting context is separate.
 
@@ -135,13 +175,29 @@ Library search filters by the selected project before returning up to 32 matchin
 
 Live retrieval also checks up to 32 recent matches in the same scope when older hits fill the relevance window. For the recent evidence slot, a question ending in “?” or “？” cannot qualify by itself. A matching answer in the same note can qualify. Unpunctuated questions may still be mistaken for statements.
 
-已确认的表达偏好保存在手机 SQLite 中。在设置里可以编辑、限定适用场景和提示语言，或忘记偏好。这里的语言指耳机提示语言。旧偏好默认适用于所有场景和语言。备稿与会中提示只使用匹配的偏好，范围越具体优先级越高，同等范围以最近编辑为准。修改后需重新准备备稿语音。会中加载不及会先回答，诊断页会显示加载状态和匹配数量。
+已确认的表达偏好保存在手机 SQLite 中。在「我的 → 表达习惯」里可以编辑、限定适用场景和提示语言，或忘记偏好。这里的语言指耳机提示语言。旧偏好默认适用于所有场景和语言。备稿与会中提示只使用匹配的偏好，优先使用项目、场景和提示语言匹配的内容，同等范围内先考虑手填项。修改后需重新准备备稿语音。会中加载不及会先回答，诊断页会显示加载状态和匹配数量。
 
 [Hermes 验证包](hermes-probe/README.md) 可选在会后提出偏好。混合录音无法可靠识别发言人，请核对并编辑后再确认。关闭提取会清除未确认的候选，已保存的偏好可单独删除。
 
-Confirmed preferences live in SQLite on the phone. In Settings you can edit or forget them and limit each one to a scene and the spoken reply language. Older entries apply everywhere by default. Preparation and live replies use matching entries only. More specific preferences take priority, with recent edits breaking ties. After editing, prepare the audio again. Live answers can proceed if loading takes too long. Diagnostics show availability and the match count.
+Confirmed preferences live in SQLite on the phone. In Me → Speaking style you can edit or forget them and limit each one to a scene and the spoken reply language. Older entries apply everywhere by default. Preparation and live replies use matching entries only. Specific project, scenario and language matches take priority. Within the same scope, manually entered choices take precedence. After editing, prepare the audio again. Live answers can proceed if loading takes too long. Diagnostics show availability and the match count.
 
 The [Hermes build](hermes-probe/README.md) can optionally suggest preferences after a meeting. Mixed audio can include other speakers. Review each suggestion before saving it. Turning extraction off clears pending suggestions. You can forget saved entries separately.
+
+在「我的 → 长期记忆」核对决策习惯的会议和本人原句。推断需要至少两场不同会议的独立依据，采纳前不会生效。修改或删除来源后，依据不足的记忆会停用。相同范围、相同内容的表达建议合并为一条，确认时可编辑。识别到开场顺序或语气冲突时，可保留原项、调整适用范围或替换并暂停原项。自由输入的偏好仍需要自行检查。
+
+「暂停全部个性化」保留会议原文。暂停时正在进行或开始的会议，恢复后不会自动用于学习。暂停期间仍可更正原句，不能提交习惯分析。恢复后，暂停前已经排队且授权仍有效的旧任务可以继续执行。
+
+Pausing personalization keeps the transcript. Meetings in progress when you pause or started while paused stay out of automatic learning after you resume. You can correct wording while paused, but cannot submit a statement for analysis. Previously queued work can resume if still authorized.
+
+在「会话选项」选择「本场不使用个人资料及偏好」会排除本场的个性化内容，包括已有的个性化备稿。回到会前准备可以重新生成通用备稿。会中个人信息不超过 240 个 Unicode 码点，最多使用一个角色、两条表达偏好和一条决策习惯。会中暂停全部个性化后，应用会取消旧的提示请求和待播语音，停止当前提示。已发给服务商的内容无法撤回。若合并筛选和回复的请求因此中断，未经筛选的片段只作临时字幕，不用于学习或归档。
+
+Review the original statements behind a decision preference in Me → Long-term memory. Inferred preferences require independent evidence from at least two meetings and your approval. Editing or deleting sources disables a preference when too little evidence remains. Matching style proposals in the same scope appear together. When the app recognizes conflicting openings or tones, keep the existing rule, narrow the scope or replace and pause the older rule. Review free-form wording yourself.
+
+Select “Skip personal context this time” in Session options to exclude personal data and preferences, including personalized prepared answers. You can then prepare fresh answers. Live context allows up to 240 Unicode code points, with at most one role, two speaking preferences and one decision preference. Pausing all personalization cancels outstanding cue requests and queued audio and stops the current cue. It cannot recall data already sent to the provider. When a combined screening and reply request is cancelled, unscreened speech stays in temporary captions and is excluded from learning and archived notes.
+
+「我的」在本机完成会话记录后更新统计，生成摘要失败也能计入。时长按实际收到的采样累计，包括安静时段，不计没收到采样的时间。应用异常退出后按最近的检查点恢复。中断场次包括采集中断后恢复的会议。仅删除录音会移除音频和波形，保留转写、待办和使用统计。
+
+Me updates usage when the local meeting record is finalized, even when the summary fails. Duration includes quiet frames and excludes time without samples. After an unexpected exit, counts resume from the last saved checkpoint. Interrupted sessions include meetings where capture recovered. Deleting audio alone removes the recording and waveform while keeping transcripts, tasks and usage.
 
 ## 文本提取待办 · Tasks from text
 
@@ -151,13 +207,17 @@ In Tasks, choose Extract tasks and enter up to 6,000 characters for up to 20 act
 
 ## 录音与诊断 · Recording and diagnostics
 
-每场默认保存完整原音（含环境声），可在开始聆听前单独关闭。请在获得参与者同意后再开始。知识库中点会议右上角的「… → 重命名会议」可修改标题。详情中的波形表示音量，绿色标记对应已转写的片段。点击或拖动波形可定位。旧录音首次打开时会在本机解码生成波形，波形缓存随录音一起删除。发生输入故障时，应用会尝试恢复并标记缺口，缺失的声音无法还原。会话结束后可在「设置 → 会话诊断」查看上一场的处理状态和播放时间。播放器回调不包含耳机实际传输延迟。诊断中可查看最长全零区间、会话结束时的连续全零时长和长时间未读到采样的情况。输入全零也可能由设备降噪或静音导致。重开麦克风不能补回缺失的原音。若通过筛选的语段横跨重开或解码缺口，界面会标为“可能缺字”，不会据此播报、生成笔记或提出偏好。开启原音保存时仍会保留实际收到的声音。
+每场默认保存完整原音（含环境声），可在开始聆听前单独关闭。请在获得参与者同意后再开始。知识库中点会议右上角的「… → 重命名会议」可修改标题。详情中的波形表示音量，绿色标记对应已转写的片段。点击或拖动波形可定位。旧录音首次打开时会在本机解码生成波形，波形缓存随录音一起删除。发生输入故障时，应用会尝试恢复并标记缺口，缺失的声音无法还原。会话结束后可在「我的 → 会话诊断」按结束时间查看各场的处理状态和播放时间。播放器回调不包含耳机实际传输延迟。诊断中可查看最长全零区间、会话结束时的连续全零时长和长时间未读到采样的情况。输入全零也可能由设备降噪或静音导致。重开麦克风不能补回缺失的原音。若通过筛选的语段横跨重开或解码缺口，界面会标为“可能缺字”，不会据此播报、生成笔记或提出偏好。开启原音保存时仍会保留实际收到的声音。
 
-Each meeting defaults to saving the full audio locally, including background sound. Get consent before listening. You can switch audio saving off before each meeting. Use More actions to rename a meeting. Drag the waveform to seek. Green marks indicate transcribed intervals. Older recordings are decoded locally on first opening. Deleting audio also clears its waveform. After a session, open diagnostics in Settings for input recovery and playback status. A playback callback cannot measure the time sound actually reaches the ear. The longest run of all-zero input and the longest delay between reads help distinguish silence from a stalled microphone. A reopen cannot recover missing speech. A screened transcript crossing an input restart or a decoder gap stays visible with a warning and is excluded from suggestions, notes and preference proposals. Saving audio still retains the samples that arrived.
+Each meeting defaults to saving the full audio locally, including background sound. Get consent before listening. You can switch audio saving off before each meeting. Use More actions to rename a meeting. Drag the waveform to seek. Green marks indicate transcribed intervals. Older recordings are decoded locally on first opening. Deleting audio also clears its waveform. After a session, open Me → Session diagnostics and select an end time for input recovery and playback status. A playback callback cannot measure the time sound actually reaches the ear. The longest run of all-zero input and the longest delay between reads help distinguish silence from a stalled microphone. A reopen cannot recover missing speech. A screened transcript crossing an input restart or a decoder gap stays visible with a warning and is excluded from suggestions, notes and preference proposals. Saving audio still retains the samples that arrived.
+
+诊断仅在本机保留七天，每场最多保留最后 120 个语段的处理指标。应用关闭期间到期的记录在下次启动时清理。可以随时清空本机诊断。先预览再选择保存位置，导出的文件不含会议标识、结束时间、原音、转写或密钥。删除会议时会列出受影响的录音、诊断、草稿等内容，保留已确认待办并解除关联。已另存的文件需自行删除。
+
+Diagnostics stay on this device for seven days and cover up to the last 120 segments per session. Reports that expire while the app is closed are removed on next launch. You can clear reports at any time. Preview a report before choosing a destination. Reports omit meeting IDs, end times, audio, transcripts and keys. Before deleting a meeting, review which recordings, reports and drafts will be removed. Confirmed tasks remain without their meeting link. Delete exported copies separately.
 
 ## License and source
 
-Open Settings → License and source to read the [license](../LICENSE). For redistribution, set the corresponding source URL when [building the frontend](../CONTRIBUTING.md). See [third-party notices](../THIRD_PARTY_NOTICES.md).
+Open Me → About TingCue → License and source to read the [license](../LICENSE). For redistribution, set the corresponding source URL when [building the frontend](../CONTRIBUTING.md). See [third-party notices](../THIRD_PARTY_NOTICES.md).
 
 ## Build
 

@@ -200,4 +200,172 @@ class VoiceDeadlineTest {
         assertEquals("missed startup during network read", 1, beforeEnd.get())
         assertEquals(1, count.get())
     }
+
+    @Test
+    fun sustainedSpeechRevokesBlockedVoiceAndOnlyTheNextCueStarts() {
+        val pending = CountDownLatch(1)
+        val starts = mutableListOf<String>()
+        val finishes = mutableListOf<String>()
+        val requests = AtomicInteger()
+        val stopped = AtomicInteger()
+        val session = SessionVoice()
+        val voice =
+            DeepSeekSpeech(attrs) { _, request ->
+                if (requests.incrementAndGet() == 1) {
+                    pending.countDown()
+                    val until = SystemClock.elapsedRealtime() + 2500
+                    while (!request.cancelled && SystemClock.elapsedRealtime() < until) Thread
+                        .sleep(8)
+                }
+                audio()
+            }
+        val log = TurnDiagnostics(true, false)
+        val retired = mutableListOf<Int>()
+        val floor =
+            LiveFloor(
+                log,
+                { retired.add(it) },
+                {
+                    stopped.incrementAndGet()
+                    voice.stop()
+                },
+            )
+        val old = log.capture(1, 16000, 0, false, 400)
+        old.screened(TurnAction.REPLY, 8, true, false, 510)
+        floor.screened(1, TurnAction.REPLY)
+        log.show(1, obj())
+        val done = CountDownLatch(1)
+        try {
+            voice.speak("old", { starts.add("old") }, session = session) { finishes.add("old") }
+            assertTrue(pending.await(1, TimeUnit.SECONDS))
+            floor.screened(2, TurnAction.DROP)
+            floor.screened(3, TurnAction.BACKGROUND)
+            assertEquals(0, stopped.get())
+            assertTrue(floor.permits(1))
+            floor.speaking(4)
+            assertFalse(floor.permits(1))
+            assertEquals("YIELDED", old.result())
+            val fresh = log.capture(4, 16000, 0, false, 400)
+            fresh.screened(TurnAction.REPLY, 9, true, false, 500)
+            floor.screened(4, TurnAction.REPLY)
+            assertTrue(floor.permits(4))
+            log.show(4, obj())
+            voice.speak("new", { starts.add("new") }, session = session) {
+                finishes.add(it ?: "ok")
+                done.countDown()
+            }
+            floor.screened(1, TurnAction.REPLY)
+            floor.speaking(4)
+            assertTrue(done.await(4, TimeUnit.SECONDS))
+            assertEquals(listOf(1, 4), retired)
+            assertEquals(1, stopped.get())
+            assertEquals(2, requests.get())
+            assertEquals(listOf("new"), starts)
+            assertEquals(listOf("ok"), finishes)
+            assertNull(session.find("old"))
+            assertNotNull(session.find("new"))
+        } finally {
+            voice.stop()
+            session.close()
+        }
+    }
+
+    @Test
+    fun interruptedStreamNeverBecomesACompleteReplayAndNextCueCanPlay() {
+        val log = TurnDiagnostics(true, false)
+        val cache = SessionVoice()
+        val requests = AtomicInteger()
+        val started = CountDownLatch(1)
+        val voice =
+            DeepSeekSpeech(attrs) { _, _ ->
+                if (requests.incrementAndGet() == 1) {
+                    stalledAfter(24000) {
+                        started.await(1, TimeUnit.SECONDS)
+                        throw java.net.SocketException("private endpoint")
+                    }
+                } else audio()
+            }
+        try {
+            fun play(n: Int, text: String): TurnDiagnostics.Trace {
+                val trace = log.capture(n, 16000, 0, false, 400)
+                trace.screened(TurnAction.REPLY, 10, true, false, 450)
+                log.show(n, obj())
+                val done = CountDownLatch(1)
+                voice.speak(
+                    text,
+                    {
+                        trace.started(it)
+                        started.countDown()
+                    },
+                    metrics = trace.metrics,
+                    expiresAt = SystemClock.elapsedRealtime() + 2000,
+                    session = cache,
+                ) {
+                    trace.finished(it)
+                    done.countDown()
+                }
+                assertTrue(done.await(4, TimeUnit.SECONDS))
+                return trace
+            }
+            val interrupted = play(1, "first")
+            assertEquals(0L, started.count)
+            assertEquals("SYNTHESIS_FAILED", interrupted.result())
+            assertEquals("voiceNetwork", interrupted.voiceIssue)
+            assertNull(cache.find("first"))
+            assertEquals(1, requests.get())
+            assertEquals("PLAYED", play(2, "next").result())
+            assertNotNull(cache.find("next"))
+            assertNull(cache.find("first"))
+            assertEquals(2, requests.get())
+            assertFalse(log.report().toString().contains("private"))
+        } finally {
+            voice.stop()
+            cache.close()
+        }
+    }
+
+    @Test
+    fun failedSynthesisDoesNotReportADeviceErrorOrExposeProviderDetails() {
+        val failures =
+            listOf(
+                IllegalStateException("noKey") to "noKey",
+                java.io.IOException("keyDenied") to "keyDenied",
+                java.io.IOException("balance") to "balance",
+                java.io.IOException("busy") to "busy",
+                java.net.UnknownHostException("private endpoint") to "voiceNetwork",
+                java.net.SocketTimeoutException("private timeout") to "voiceNetwork",
+                java.io.IOException("private request") to "voiceFailed",
+                IllegalStateException("audioFailed") to "audioFailed",
+            )
+        val calls = AtomicInteger()
+        val starts = AtomicInteger()
+        val voice = DeepSeekSpeech(attrs) { _, _ -> throw failures[calls.getAndIncrement()].first }
+        val log = TurnDiagnostics(true, false)
+        for ((index, pair) in failures.withIndex()) {
+            val number = index + 1
+            val trace = log.capture(number, 16000, 0, false, 400)
+            trace.screened(TurnAction.REPLY, 8, true, false, 500)
+            log.show(number, obj())
+            val done = CountDownLatch(1)
+            var reason: String? = null
+            voice.speak("private reply", { starts.incrementAndGet() }, metrics = trace.metrics) {
+                reason = it
+                done.countDown()
+            }
+            assertTrue(done.await(1, TimeUnit.SECONDS))
+            assertEquals(pair.second, reason)
+            trace.finished(reason)
+            assertEquals(
+                if (reason == "audioFailed") "PLAYBACK_FAILED" else "SYNTHESIS_FAILED",
+                trace.result(),
+            )
+            assertEquals(
+                reason?.takeUnless { it == "voiceFailed" || it == "audioFailed" },
+                trace.voiceIssue,
+            )
+            assertFalse(trace.json().toString().contains("private"))
+            assertEquals(number, calls.get())
+            assertEquals(0, starts.get())
+        }
+    }
 }

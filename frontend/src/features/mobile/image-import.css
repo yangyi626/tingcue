@@ -1,0 +1,174 @@
+.libraryTools .inlineActions.withImage {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.mobileApp .libraryTools .inlineActions.withImage > button {
+  padding: 8px 3px;
+  font-size: 13px;
+  gap: 4px;
+  line-height: 1.35;
+}
+.withImage > button svg {
+  flex-shrink: 0;
+}
+.withImage .imageSaved {
+  grid-column: 1/-1;
+  grid-row: 2;
+  color: #2753c5;
+  line-height: 1.6;
+}
+.imageSheet .sheetBody > small,
+.imageSheet .sheetBody > p {
+  line-height: 1.6;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.imageSheet .sheetBody > small {
+  font-size: 13px;
+  color: #52658a;
+}
+.imageSheet .sheetBody > [role="alert"] {
+  color: #a3343d;
+}
+.mobileApp .imageSheet button.imagePreview {
+  padding: 8px;
+  display: block;
+  width: 100%;
+  background: #eef3fd;
+  border-radius: 16px;
+}
+.imagePreview img {
+  width: 100%;
+  height: clamp(96px, 22dvh, 225px);
+  object-fit: contain;
+  display: block;
+}
+.imageZoom {
+  overflow: auto;
+  max-height: 68dvh;
+  overscroll-behavior: contain;
+}
+.imageZoom img {
+  max-width: none;
+  display: block;
+  min-width: 100%;
+}
+.imageSheet .fieldBlock input,
+.imageSheet .fieldBlock textarea {
+  font-size: 16px;
+  width: 100%;
+  line-height: 1.55;
+}
+.imageSheet .fieldBlock textarea {
+  resize: vertical;
+}
+.mobileApp .imageSheet .sheetBody > * {
+  flex-shrink: 0;
+}
+.mobileApp .imageSheet .sheetBody > .imagePreview {
+  height: auto;
+  border: 1px solid #dfe7fc;
+}
+.mobileApp .imageSheet .sheetBody > .stagePrimary {
+  min-height: 48px;
+  height: auto;
+  white-space: normal;
+  padding: 12px;
+  flex: none;
+}
+.imageSheet .sheetBody > p {
+  margin: 0;
+}
+.imageSheet .sheetBody:has(textarea) .imagePreview img {
+  height: clamp(75px, 14dvh, 155px);
+}
+.mobileApp .imageSheet > .sheetBody:has(textarea) {
+  gap: 12px;
+}
+
+.mobileApp .libraryTools .importFormats {
+  display: grid;
+  gap: 2px;
+  justify-items: center;
+  line-height: 1.25;
+}
+.mobileApp .libraryTools .importFormats small {
+  font-size: 10px;
+  color: #536582;
+  font-weight: 500;
+}
+@media (max-width: 390px) {
+  .mobileApp .libraryTools .withImage button:has(.importFormats) svg {
+    display: none;
+  }
+}
+.mobileApp .recordingReader button.refineImage {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 12px 18px 4px;
+  min-height: 44px;
+  border-radius: 14px;
+  border: none;
+  padding: 10px 14px;
+  color: #224dcc;
+  background: #edf3ff;
+  font-weight: 650;
+  font-size: 14px;
+}
+.imageEvidence {
+  border: 1px solid #dee7fa;
+  padding: 0 12px;
+  border-radius: 13px;
+  background: #f6f9ff;
+}
+.imageEvidence summary {
+  line-height: 1.5;
+  padding: 12px 0;
+  font-size: 14px;
+  color: #34559b;
+  cursor: pointer;
+}
+.imageEvidence blockquote {
+  margin: 2px 0 14px;
+  border-left: 3px solid #9db6ef;
+  padding-left: 10px;
+  line-height: 1.6;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  color: #415675;
+}
+
+.mobileApp .imageSheet .ocrOption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #f1f5ff;
+  border: 1px solid #dce6ff;
+  border-radius: 16px;
+  padding: 14px;
+}
+.ocrOption strong,
+.ocrOption small {
+  display: block;
+  line-height: 1.55;
+}
+.ocrOption small {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #52658a;
+}
+.mobileApp .imageSheet .ocrOption button {
+  flex: none;
+  min-height: 44px;
+  white-space: nowrap;
+  border-radius: 12px;
+  border: 1px solid #d6e2ff;
+  background: white;
+  color: #224dcc;
+  font-weight: 650;
+  font-size: 14px;
+  padding: 10px 14px;
+}

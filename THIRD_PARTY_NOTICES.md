@@ -16,6 +16,8 @@ Third-party works retain their own copyrights and licenses. This inventory cover
 | Silero VAD | 人声检测，MIT。构建时将许可放入 APK 的 assets/vad/LICENSE | [上游许可](https://github.com/snakers4/silero-vad/blob/v5.1.2/LICENSE) · [下载及校验脚本](android/scripts/fetch-speech.sh) |
 | Alibaba 3D-Speaker CAM++ | 说话人特征模型，项目记录为 Apache-2.0。发布时核对实际权重及转换来源 | [模型卡](https://www.modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common) · [组件记录](android/app/src/main/assets/notices/components.txt) |
 | OkHttp 4.12.0, AndroidX SQLite Bundled 2.5.2, PDFBox Android 2.0.27.0 | 网络、数据存储与文档导入，Apache-2.0。SQLite 核心为公有领域 | [构建文件](android/app/build.gradle.kts) · [OkHttp](https://github.com/square/okhttp) · [AndroidX](https://developer.android.com/jetpack/androidx/releases/sqlite) · [PDFBox Android](https://github.com/TomRoush/PdfBox-Android) |
+| Marked 18.4.1 | Markdown 阅读和目录生成，MIT | [许可](android/app/src/main/assets/notices/Marked-LICENSE.txt) |
+| jsoup 1.21.2 | 网页正文提取，MIT | [许可](android/app/src/main/assets/notices/jsoup-LICENSE.txt) |
 | Gradle Wrapper | Android 构建工具，Apache-2.0 | [启动脚本](android/gradlew) · [版本](android/gradle/wrapper/gradle-wrapper.properties) |
 | CMUdict | 早期本机语音版本保留的词典声明。0.1.18 已移除本机 STT 和 TTS 权重 | [原始声明](android/app/src/main/assets/notices/CMUdict-LICENSE.txt) |
 

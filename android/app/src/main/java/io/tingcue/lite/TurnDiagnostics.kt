@@ -49,6 +49,16 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
 
     fun latest() = turns.values.lastOrNull()?.result()
 
+    // ASR can finish out of order. A later accepted turn supersedes older errors,
+    // even if those callbacks arrive after the user dismissed the warning.
+    private fun lastOutcome() = turns.values.lastOrNull { it.notice != null }
+
+    fun notice() = lastOutcome()?.notice.orEmpty()
+
+    fun dismissNotice() {
+        lastOutcome()?.dismissNotice()
+    }
+
     private var removed = 0
     private var deadObjects = 0
     private var readErrors = 0
@@ -183,12 +193,25 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
         playing = turns[number]?.also { it.show(timings) }
     }
 
-    fun cancelPendingSpeech(): Boolean {
-        val active = playing ?: return false
-        if (active.result() != "SYNTHESIZING") return false
-        active.interrupt("REPLACED")
+    // A speaker may feed the cue straight back to the mic. On that route, wait for
+    // non-echo meeting speech to be screened before stopping audible playback.
+    fun yieldToSpeech(next: Int, screened: Boolean): Boolean {
+        val old = playing ?: return false
+        if (!old.shouldYield(next, screened)) return false
+        old.interrupt("YIELDED")
         playing = null
         return true
+    }
+
+    fun cancelPendingSpeech(): Boolean {
+        if (playing?.result() != "SYNTHESIZING") return false
+        interruptSpeech()
+        return true
+    }
+
+    fun interruptSpeech() {
+        playing?.interrupt("REPLACED")
+        playing = null
     }
 
     fun end(reason: String) {
@@ -305,12 +328,40 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
             state = if (chars == 0) "NO_TEXT" else "FILLER"
         }
 
+        // null means no verdict yet. An empty code retires earlier warnings.
+        var notice: String? = null
+            private set
+
+        fun dismissNotice() {
+            notice = ""
+        }
+
+        private fun issue(stage: TurnStage, fallback: String): String =
+            when (metrics.failure(stage)) {
+                "AUTH" -> "keyDenied"
+                "BALANCE" -> "balance"
+                "RATE_LIMIT" -> "busy"
+                "NETWORK",
+                "TIMEOUT" ->
+                    when (stage) {
+                        TurnStage.ASR -> "asrNetwork"
+                        TurnStage.CUE -> "cueNetwork"
+                        else -> fallback
+                    }
+                "QUEUE_FULL" -> "turnBacklog"
+                else -> fallback
+            }
+
         fun transcriptionFailed() {
-            if (state == "SCREENING") state = "ASR_FAILED"
+            if (state != "SCREENING") return
+            state = "ASR_FAILED"
+            notice = issue(TurnStage.ASR, "cloudAsrFailed")
         }
 
         fun screenFailed(timeout: Boolean = false) {
-            if (state == "SCREENING") state = if (timeout) "SCREEN_TIMEOUT" else "SCREEN_FAILED"
+            if (state != "SCREENING") return
+            state = if (timeout) "SCREEN_TIMEOUT" else "SCREEN_FAILED"
+            notice = issue(TurnStage.SCREEN, if (timeout) "filterTimeout" else "filterUnavailable")
         }
 
         fun screened(
@@ -335,6 +386,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
             if (state == "SCREEN_FAILED" || state == "SCREEN_TIMEOUT") return
             action = decision
             if (state != "SCREENING") return
+            if (decision != TurnAction.DROP && length > 0) notice = ""
             state =
                 when {
                     decision == TurnAction.BACKGROUND -> decision.name
@@ -368,9 +420,16 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
         }
 
         fun generationFailed(timeout: Boolean) {
-            if (state == "GENERATING")
-                state = if (timeout) "GENERATION_TIMEOUT" else "GENERATION_FAILED"
+            if (state != "GENERATING") return
+            state = if (timeout) "GENERATION_TIMEOUT" else "GENERATION_FAILED"
+            notice = issue(TurnStage.CUE, "cueUnavailable")
         }
+
+        fun shouldYield(next: Int, screened: Boolean): Boolean =
+            number < next &&
+                (state == "SYNTHESIZING" ||
+                    (state == "PLAYING" &&
+                        (screened || route == CueOutput.BLUETOOTH || route == CueOutput.WIRED)))
 
         fun interrupt(reason: String) {
             if (state in setOf("SCREENING", "GENERATING", "SYNTHESIZING", "PLAYING")) {
@@ -378,6 +437,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
                 state =
                     when (reason) {
                         "REPLACED" -> "REPLACED"
+                        "YIELDED" -> "YIELDED"
                         "EXPIRED" -> "EXPIRED"
                         else -> "STOPPED"
                     }
@@ -395,14 +455,26 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
             route = output
         }
 
+        var voiceIssue: String? = null
+            private set
+
         fun finished(error: String?) {
             if (error == "expired") return interrupt("EXPIRED")
             if (state != "PLAYING" && state != "SYNTHESIZING") return
+            voiceIssue =
+                when (error) {
+                    "balance",
+                    "busy",
+                    "noKey",
+                    "keyDenied",
+                    "voiceNetwork" -> error
+                    else -> null
+                }
             state =
                 when (error) {
                     null -> if (state == "PLAYING") "PLAYED" else "PLAYBACK_FAILED"
-                    "voiceFailed" -> "SYNTHESIS_FAILED"
-                    else -> "PLAYBACK_FAILED"
+                    "audioFailed" -> "PLAYBACK_FAILED"
+                    else -> "SYNTHESIS_FAILED"
                 }
         }
 

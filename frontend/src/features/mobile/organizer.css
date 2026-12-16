@@ -392,6 +392,8 @@
   gap: 4px;
 }
 .mobileApp .taskMetadata button {
+  min-height: 44px;
+  max-width: 100%;
   min-width: 0;
   font-size: 12px;
   color: #506da4;
@@ -601,6 +603,9 @@
 }
 .mobileApp .removeAudio {
   float: right;
+  min-height: 44px;
+  padding-inline: 8px;
+  margin: 0;
   border: none;
   color: #a7475d;
   font-size: 12px;
@@ -610,7 +615,8 @@
   margin-top: 7px;
 }
 .timedLines summary {
-  padding-block: 10px;
+  min-height: 44px;
+  padding-block: 12px;
   cursor: pointer;
   color: #3056bf;
 }
@@ -679,7 +685,6 @@
   border: 1px solid #d9e1ff;
   border-radius: 20px;
   padding: 14px;
-  box-shadow: 0 3px 14px #28478e06;
 }
 .extractEntry > span {
   width: 40px;

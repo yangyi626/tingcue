@@ -1,0 +1,123 @@
+.mdFallback {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: #566989;
+}
+.recordingReader .mdPage {
+  min-width: 0;
+  padding: 0;
+  color: #243556;
+  font-size: 16px;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.mdPage :is(h1, h2, h3, h4, h5, h6) {
+  color: #162749;
+  text-wrap: balance;
+  line-height: 1.4;
+  margin: 1.1em 0 0.45em;
+}
+.mdPage h1 {
+  font-size: 1.46em;
+  letter-spacing: -0.025em;
+}
+.mdPage h2 {
+  font-size: 1.19em;
+}
+.mdPage :is(h3, h4, h5, h6) {
+  font-size: 1.08em;
+}
+.mdPage :is(p, ul, ol, blockquote, pre, .mdTable) {
+  margin: 1em 0;
+}
+.mdPage :is(ol, ul) {
+  padding-inline-start: 1.5em;
+}
+.mdPage .mdTask {
+  list-style: none;
+  margin-left: -1.4em;
+}
+.mdPage .mdTask input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0 7px 0 0;
+  vertical-align: middle;
+}
+.mdPage blockquote {
+  padding: 12px 16px;
+  font-size: 0.96em;
+  border-radius: 2px 12px 12px 2px;
+  background: #f4f7ff;
+  border-left: 3px solid #688aff;
+  color: #435a7d;
+}
+.mdPage pre,
+.mdPage .mdTable {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.mdPage pre {
+  padding: 12px;
+  background: #192948;
+  border-radius: 12px;
+  color: #eff5ff;
+  line-height: 1.5;
+}
+.mdPage code {
+  font-size: 0.92em;
+}
+.mdPage :not(pre) > code {
+  background: #eef3ff;
+  color: #2949a3;
+  padding: 0.1em 0.3em;
+  border-radius: 5px;
+}
+.mdPage table {
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.94em;
+}
+.mdPage :is(th, td) {
+  padding: 7px 10px;
+  border: 1px solid #dfe6f6;
+  min-width: 5em;
+}
+.mdPage th {
+  background: #eff4ff;
+}
+.mdPage hr {
+  border: 0;
+  border-top: 1px solid #dae4f6;
+}
+.mdPage :is(.mdImage, .mdLink) {
+  color: #506899;
+}
+.mdPage > :first-child {
+  margin-top: 0;
+}
+
+.mdPage blockquote > :first-child {
+  margin-top: 0;
+}
+.mdPage blockquote > :last-child {
+  margin-bottom: 0;
+}
+.mdPage > h1:first-child + h2 {
+  margin: 0.45em 0 1.3em;
+  color: #4d607f;
+  font-weight: 500;
+  font-size: 1.04em;
+  line-height: 1.6;
+}
+.mdPage :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: 20px;
+}
+
+.mdPage p {
+  text-wrap: pretty;
+}
+.mdPage > h1:first-child + h2 + p:has(> strong:first-child) {
+  text-wrap: balance;
+  font-size: 0.92em;
+}

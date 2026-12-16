@@ -54,6 +54,7 @@ export function Sheet({
   close,
   children,
   back,
+  toolbar,
   variant = "",
 }: {
   title: string;
@@ -61,6 +62,7 @@ export function Sheet({
   close: () => void;
   children: ReactNode;
   back: string;
+  toolbar?: ReactNode;
   variant?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -68,21 +70,61 @@ export function Sheet({
   const id = useId();
   useLayoutEffect(() => {
     const modal = ref.current!;
+    const opener = document.activeElement;
     modal.showModal();
     const chosen = modal.querySelector<HTMLElement>(
       ':scope > .sheetBody > .sheetChoices [aria-checked="true"], :scope > .sheetBody > .recordingReader mark',
     );
     if (chosen) {
-      if (chosen.tagName === "BUTTON") chosen.focus({ preventScroll: true });
-      chosen.scrollIntoView({ block: "nearest" });
+      const target = chosen.closest("button") ?? chosen;
+      if (target instanceof HTMLButtonElement)
+        target.focus({ preventScroll: true });
+      target.scrollIntoView({
+        block: target.hasAttribute("aria-current") ? "center" : "nearest",
+      });
     }
-    return () => modal.close();
+    // Android can scroll the caret into view while leaving the lower edge of
+    // a field behind the keyboard. Only move this sheet on focus or resize.
+    const body = modal.querySelector<HTMLElement>(":scope > .sheetBody")!;
+    const revealField = () => {
+      const field = document.activeElement;
+      if (
+        !(field instanceof HTMLElement) ||
+        !field.matches(
+          'input:not([type="checkbox"], [type="range"], [type="radio"]), textarea',
+        ) ||
+        field.closest("dialog") !== modal
+      )
+        return;
+      const bounds = body.getBoundingClientRect();
+      const box = field.getBoundingClientRect();
+      if (box.height + 24 > bounds.height) return;
+      if (box.bottom > bounds.bottom - 12 || box.top < bounds.top + 12)
+        body.scrollTop +=
+          (box.top + box.bottom - bounds.top - bounds.bottom) / 2;
+    };
+    const resize = new ResizeObserver(revealField);
+    resize.observe(body);
+    modal.addEventListener("focusin", revealField);
+    return () => {
+      resize.disconnect();
+      modal.removeEventListener("focusin", revealField);
+      modal.close();
+      // Discarding a draft can close both dialogs in the same React commit.
+      // The outer opener is inert until its child has also been removed.
+      if (opener instanceof HTMLButtonElement)
+        queueMicrotask(() => {
+          if (opener.isConnected && document.activeElement === document.body)
+            opener.focus();
+        });
+    };
   }, []);
   return (
     <dialog
       ref={ref}
       className={`tcSheet ${variant}`}
-      aria-labelledby={id}
+      aria-label={toolbar ? title : undefined}
+      aria-labelledby={toolbar ? undefined : id}
       aria-describedby={hint ? id + "-hint" : undefined}
       aria-modal="true"
       onCancel={(e) => {
@@ -98,17 +140,19 @@ export function Sheet({
       }}
     >
       <div className="sheetBody">
-        <div className="sheetHead">
-          <h2 id={id}>{title}</h2>
-          <button
-            type="button"
-            className="sheetClose"
-            aria-label={back}
-            onClick={close}
-          >
-            {variant === "reader" ? back : <Icon name="close" size={18} />}
-          </button>
-        </div>
+        {toolbar ?? (
+          <div className="sheetHead">
+            <h2 id={id}>{title}</h2>
+            <button
+              type="button"
+              className="sheetClose"
+              aria-label={back}
+              onClick={close}
+            >
+              {variant === "reader" ? back : <Icon name="close" size={18} />}
+            </button>
+          </div>
+        )}
         {hint && (
           <p className="sheetHint" id={id + "-hint"}>
             {hint}
@@ -175,9 +219,12 @@ export function Picker({
     >
       {language ? (
         <>
-          <Icon name="globe" size={17} />
-          <span>{summary}</span>
-          <Icon name="down" size={13} />
+          <span className="meGlyph">
+            <Icon name="globe" />
+          </span>
+          <span>{label}</span>
+          <small>{summary}</small>
+          <Icon name="right" size={16} />
         </>
       ) : field ? (
         <>

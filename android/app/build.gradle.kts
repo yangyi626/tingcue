@@ -9,8 +9,8 @@ android {
         applicationId = "io.tingcue.lite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "0.2.22"
+        versionCode = 52
+        versionName = "0.2.31"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -51,6 +51,7 @@ val bundleContent by tasks.registering(Sync::class) {
 tasks.named("preBuild").configure { dependsOn(bundleContent) }
 dependencies {
     implementation(files("libs/sherpa-onnx-2.0.3.aar"))
+    implementation("org.jsoup:jsoup:1.21.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.sqlite:sqlite-bundled:2.5.2")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")

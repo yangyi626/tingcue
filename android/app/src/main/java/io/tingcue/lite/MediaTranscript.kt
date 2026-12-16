@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package io.tingcue.lite
+
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.FileDescriptor
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+
+/** Only the selected audio track is decoded. No frame extraction or media cache. */
+internal object MediaTranscript {
+    private const val maxSeconds = 1800
+    private const val seconds = 20
+
+    fun read(
+        fd: FileDescriptor,
+        start: Long,
+        length: Long,
+        progress: FileImport,
+        transcribe: (ByteArray, Generation) -> String,
+    ): String {
+        val extractor = MediaExtractor()
+        try {
+            if (length < 0) extractor.setDataSource(fd)
+            else extractor.setDataSource(fd, start, length)
+            val index =
+                (0 until extractor.trackCount).firstOrNull {
+                    extractor
+                        .getTrackFormat(it)
+                        .getString(MediaFormat.KEY_MIME)
+                        ?.startsWith("audio/") == true
+                } ?: error("noAudio")
+            extractor.selectTrack(index)
+            val input = extractor.getTrackFormat(index)
+            val duration = input.getLong(MediaFormat.KEY_DURATION)
+            require(duration in 1..maxSeconds * 1000000L) { "mediaDuration" }
+            val secs = ((duration + 999999) / 1000000).toInt()
+            val parts = (secs + seconds - 1) / seconds
+            progress.authorizeMedia(secs, parts)
+            val output = StringBuilder()
+            var part = 0
+            val audio =
+                SpeechChunks(seconds, parts) { pcm ->
+                    val time = part * seconds
+                    val text =
+                        try {
+                            progress.segment(++part) { token -> transcribe(pcm, token).trim() }
+                        } finally {
+                            pcm.fill(0)
+                        }
+                    if (text.isNotBlank()) {
+                        output
+                            .append(
+                                String.format(Locale.ROOT, "[%02d:%02d] ", time / 60, time % 60)
+                            )
+                            .appendLine(text)
+                    }
+                }
+            val codec = MediaCodec.createDecoderByType(input.getString(MediaFormat.KEY_MIME)!!)
+            try {
+                codec.configure(input, null, null, 0)
+                codec.start()
+                val info = MediaCodec.BufferInfo()
+                var eof = false
+                var stalled = 0
+                while (true) {
+                    progress.checkActive()
+                    check(++stalled < 500) { "mediaFailed" }
+                    if (!eof) {
+                        val slot = codec.dequeueInputBuffer(10000)
+                        if (slot >= 0) {
+                            val n = extractor.readSampleData(codec.getInputBuffer(slot)!!, 0)
+                            if (n < 0) {
+                                codec.queueInputBuffer(
+                                    slot,
+                                    0,
+                                    0,
+                                    0,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                                )
+                                eof = true
+                            } else {
+                                codec.queueInputBuffer(slot, 0, n, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                    val slot = codec.dequeueOutputBuffer(info, 10000)
+                    if (slot < 0) continue
+                    stalled = 0
+                    if (info.size > 0) {
+                        val format = codec.getOutputFormat(slot)
+                        require(
+                            !format.containsKey(MediaFormat.KEY_PCM_ENCODING) ||
+                                format.getInteger(MediaFormat.KEY_PCM_ENCODING) ==
+                                    AudioFormat.ENCODING_PCM_16BIT
+                        ) {
+                            "mediaFailed"
+                        }
+                        val buffer = codec.getOutputBuffer(slot)!!
+                        buffer.position(info.offset)
+                        buffer.limit(info.offset + info.size)
+                        audio.push(
+                            buffer,
+                            format.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+                            format.getInteger(MediaFormat.KEY_CHANNEL_COUNT),
+                        )
+                    }
+                    codec.releaseOutputBuffer(slot, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                }
+                audio.finish()
+            } finally {
+                codec.release()
+            }
+            require(output.isNotBlank()) { "noSpeech" }
+            return output.toString().trim()
+        } finally {
+            extractor.release()
+        }
+    }
+}
+
+/** Downmix PCM16 and integrate fractional frames into consecutive 16 kHz samples. */
+internal class SpeechChunks(
+    seconds: Int,
+    private val parts: Int = Int.MAX_VALUE,
+    private val emit: (ByteArray) -> Unit,
+) {
+    private var sent = 0
+    private val size = seconds * 32000
+    // AAC may include a short padded tail. Keep it in the last authorized request.
+    private val bytes = ByteBuffer.allocate(size + 32000).order(ByteOrder.LITTLE_ENDIAN)
+    private var weight = 0
+    private var sum = 0L
+
+    fun push(input: ByteBuffer, rate: Int, channels: Int) {
+        require(
+            rate in 8000..192000 && channels in 1..8 && input.remaining() % (2 * channels) == 0
+        ) {
+            "mediaFailed"
+        }
+        input.order(ByteOrder.LITTLE_ENDIAN)
+        while (input.hasRemaining()) {
+            var value = 0
+            repeat(channels) { value += input.short.toInt() }
+            value /= channels
+            var left = 16000
+            while (left > 0) {
+                val n = minOf(rate - weight, left)
+                sum += value.toLong() * n
+                weight += n
+                left -= n
+                if (weight == rate) flushSample()
+            }
+        }
+    }
+
+    private fun flushSample() {
+        bytes.putShort((sum / weight).toShort())
+        sum = 0
+        weight = 0
+        if (bytes.position() == size && sent + 1 < parts) {
+            drain()
+            sent++
+        }
+        require(bytes.hasRemaining()) { "mediaDuration" }
+    }
+
+    private fun drain() {
+        if (bytes.position() > 0) emit(bytes.array().copyOf(bytes.position()))
+        bytes.clear()
+    }
+
+    fun finish() {
+        if (weight > 0) flushSample()
+        drain()
+    }
+}

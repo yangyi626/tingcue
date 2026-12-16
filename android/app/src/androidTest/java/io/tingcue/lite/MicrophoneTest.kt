@@ -98,7 +98,7 @@ class MicrophoneTest {
                         styleConsent = app.styleConsent,
                     )
                 try {
-                    app.library.line(profileMeeting, "room", "我习惯发言时先说自己的建议，再解释原因。")
+                    app.library.roomLine(profileMeeting, "我习惯发言时先说自己的建议，再解释原因。", identity = Identity.SELF)
                     app.library.finish(profileMeeting)
                     val p = app.library.pending().single { it.id == profileMeeting }
                     checkNotNull(app.library.saveArchive(p, "QA", "Synthetic example."))

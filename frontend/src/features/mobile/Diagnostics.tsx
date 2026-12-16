@@ -1,10 +1,18 @@
-import { ConfirmAction } from "./Sheet";
-import { useState } from "react";
+import { ConfirmAction, Picker } from "./Sheet";
+import { useEffect, useState } from "react";
 import { PlayerBaseline, type Baseline } from "./PlayerBaseline";
 import { clockTime as clock } from "./RecordingPanel";
 import { native } from "./bridge";
 
+interface DiagnosticSession {
+  batch: string;
+  ended: number;
+}
+
+const retentionMs = 7 * 24 * 60 * 60 * 1000;
+
 interface Report {
+  batch?: string;
   playerBaseline?: Baseline;
   version: string;
   cloudCorrection: boolean;
@@ -146,6 +154,7 @@ const labels: Record<string, [string, string]> = {
   SYNTHESIS_FAILED: ["语音合成失败", "Synthesis failed"],
   PLAYBACK_FAILED: ["播放失败", "Playback failed"],
   EXPIRED: ["回答已过时，取消播报", "Expired before playback"],
+  YIELDED: ["检测到持续发言，已停止提示", "Stopped for continued speech"],
   REPLACED: ["被新一轮替代", "Superseded"],
   STOPPED: ["会话结束时中止", "Stopped at session end"],
   BLUETOOTH: ["蓝牙", "Bluetooth"],
@@ -584,47 +593,160 @@ function TurnDetails({
 export function Diagnostics({
   l,
   fail,
+  history = false,
 }: {
   l: (zh: string, en: string) => string;
   fail: (error: string) => void;
+  history?: boolean;
 }) {
-  const [report, setReport] = useState<Report | null>();
+  const [loaded, setReport] = useState<Report | null>();
+  const [sessions, setSessions] = useState<DiagnosticSession[]>();
+  const [listError, setListError] = useState(false);
+  const [reload, refresh] = useState(0);
+  const [preview, setPreview] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const label = (key: string) => listeningLabel(key, l);
+  const report =
+    !history || sessions?.some((s) => s.batch === loaded?.batch)
+      ? loaded
+      : null;
+
+  useEffect(() => {
+    if (!history) return;
+    let active = true;
+    native<DiagnosticSession[]>("diagnostics.list")
+      .then((rows) => {
+        if (active) {
+          setSessions(rows);
+          setListError(false);
+        }
+      })
+      .catch(() => {
+        if (active) setListError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [history, reload]);
+
+  useEffect(() => {
+    if (!sessions?.length) return;
+    const earliest = sessions[sessions.length - 1].ended;
+    const expire = () => {
+      const now = Date.now();
+      const valid = sessions.filter(
+        (s) => s.ended <= now && now - s.ended < retentionMs,
+      );
+      if (valid.length !== sessions.length) {
+        setSessions(valid);
+        if (!valid.some((s) => s.batch === loaded?.batch)) {
+          setReport(undefined);
+          setPreview(undefined);
+        }
+      }
+    };
+    const timer = window.setTimeout(
+      expire,
+      Math.max(0, earliest + retentionMs - Date.now()),
+    );
+    document.addEventListener("visibilitychange", expire);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", expire);
+    };
+  }, [sessions, loaded]);
+
   async function request(
     method: "diagnostics" | "exportDiagnostics" | "clearDiagnostics",
+    batch?: string,
   ) {
     setBusy(true);
     try {
-      const data = await native<Report | null>(method);
-      if (method === "diagnostics") setReport(data);
-      if (method === "clearDiagnostics") setReport(null);
+      if (method === "diagnostics") {
+        setPreview(undefined);
+        setReport(undefined);
+        const data = await native<Report | null>(method, { batch });
+        setReport(data);
+        if (history && !data) refresh((v) => v + 1);
+      } else if (method === "clearDiagnostics") {
+        await native(method);
+        setSessions([]);
+        setReport(null);
+        setPreview(undefined);
+      } else if (report && preview === report) {
+        await native(method, { batch: report.batch });
+      }
     } catch {
       fail("operationFailed");
     } finally {
       setBusy(false);
     }
   }
+  const options = sessions?.map(({ batch, ended }) => ({
+    value: batch,
+    label: new Date(ended).toLocaleString(l("zh-CN", "en-US"), {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }),
+    hint: l("批次 ", "Batch ") + batch.slice(0, 8),
+  }));
   return (
     <section className="mobileCard diagnosticCard">
       <div className="cardHead">
-        <h2>{l("会话诊断", "Session diagnostics")}</h2>
-        <button
-          type="button"
-          className="keyButton"
-          disabled={busy}
-          onClick={() => void request("diagnostics")}
-        >
-          {l("查看上一场", "Review last session")}
-        </button>
+        <h2>
+          {history
+            ? l("近 7 天", "Last 7 days")
+            : l("会话诊断", "Session diagnostics")}
+        </h2>
+        {(!history || !!options?.length) && (
+          <button
+            type="button"
+            className="keyButton"
+            disabled={busy}
+            onClick={() => void request("diagnostics", options?.[0]?.value)}
+          >
+            {l("查看上一场", "Review last session")}
+          </button>
+        )}
       </div>
       <small className="fieldHint">
-        {l(
-          "只在内存中保留上一场最近 120 个语段。开始新会话或应用进程退出后清空。不含原音、文字、资料或密钥。",
-          "Keeps the last 120 segments in memory until a new session or process exit. No audio, transcript, documents or keys.",
-        )}
+        {history
+          ? l(
+              "仅保存在本机，每场最多 120 个语段。不含原音、转写、资料或密钥。导出前请先预览。",
+              "Stored on this device, up to 120 segments per session. No audio, transcript, documents or keys. Preview before exporting.",
+            )
+          : l(
+              "只在内存中保留上一场最近 120 个语段。开始新会话或应用进程退出后清空。不含原音、文字、资料或密钥。",
+              "Keeps the last 120 segments in memory until a new session or process exit. No audio, transcript, documents or keys.",
+            )}
       </small>
-      {report === null && (
+      {history &&
+        (listError ? (
+          <button
+            type="button"
+            className="keyButton"
+            onClick={() => refresh((v) => v + 1)}
+          >
+            {l("读取失败，重试", "Unable to load, retry")}
+          </button>
+        ) : !options ? (
+          <p role="status">{l("正在读取…", "Loading…")}</p>
+        ) : (
+          options.length > 0 && (
+            <Picker
+              label={l("按结束时间选择会话", "Select by end time")}
+              l={l}
+              options={options}
+              value={report?.batch ?? ""}
+              disabled={busy}
+              onChange={(batch) => void request("diagnostics", batch)}
+            />
+          )
+        ))}
+      {(history ? options?.length === 0 : report === null) && (
         <p role="status">{l("暂无诊断记录", "No diagnostics available")}</p>
       )}
       {report && (
@@ -994,34 +1116,50 @@ export function Diagnostics({
                 </li>
               ))}
           </ol>
-          <details>
+          <details
+            key={report.batch}
+            onToggle={(e) => {
+              if (e.currentTarget.open) setPreview(report);
+            }}
+          >
             <summary>{l("预览导出内容", "Preview JSON")}</summary>
             <pre>{JSON.stringify(report, null, 2)}</pre>
           </details>
-          <div className="diagnosticActions">
+        </>
+      )}
+      {(report || (history && !!options?.length)) && (
+        <div className="diagnosticActions">
+          {report && (
             <button
               type="button"
               className="keyButton"
-              disabled={busy}
+              disabled={busy || preview !== report}
               onClick={() => void request("exportDiagnostics")}
             >
               {l("保存诊断文件", "Save report")}
             </button>
-            <ConfirmAction
-              l={l}
-              disabled={busy}
-              label={l("清空诊断", "Clear diagnostics")}
-              className="keyButton"
-              title={l("清空上一场诊断？", "Clear the last report?")}
-              hint={l(
-                "已导出的文件和会话笔记会保留。",
-                "Exported files and meeting notes will stay.",
-              )}
-              confirm={l("确认清空", "Confirm clearing")}
-              onConfirm={() => void request("clearDiagnostics")}
-            />
-          </div>
-        </>
+          )}
+          <ConfirmAction
+            l={l}
+            disabled={busy}
+            label={l("清空诊断", "Clear diagnostics")}
+            className="keyButton"
+            title={
+              history
+                ? l(
+                    "清空近 7 天的全部诊断？",
+                    "Clear all reports from the past 7 days?",
+                  )
+                : l("清空上一场诊断？", "Clear the last report?")
+            }
+            hint={l(
+              "已导出的文件和会话笔记会保留。",
+              "Exported files and meeting notes will stay.",
+            )}
+            confirm={l("确认清空", "Confirm clearing")}
+            onConfirm={() => void request("clearDiagnostics")}
+          />
+        </div>
       )}
     </section>
   );

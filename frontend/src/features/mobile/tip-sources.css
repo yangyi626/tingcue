@@ -1,0 +1,71 @@
+.tipSources {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tipSources small,
+.tipSources strong {
+  color: var(--muted);
+  font-size: 13px;
+}
+.tipCitation {
+  padding: 8px 0 14px;
+}
+.tipCitation p {
+  margin: 4px 0 10px;
+  font-weight: 600;
+  font-size: 16px;
+}
+.mobileApp .tipCitation .tipExcerpt {
+  display: grid;
+  gap: 5px;
+  text-align: left;
+  background: #f1f6ff;
+  color: var(--ink);
+  border: 1px solid #dce7fa;
+  width: 100%;
+  min-height: 44px;
+  padding: 12px;
+  border-radius: 14px;
+  font-weight: 400;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.tipExcerpt span:first-child,
+.mobileApp .tipInput button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--blue);
+  font-weight: 600;
+}
+.tipSources svg {
+  flex: none;
+}
+.tipExcerpt span:first-child svg:last-child {
+  margin-left: auto;
+}
+.tipExcerpt span + span {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tipInput {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 14px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+.mobileApp .tipInput button {
+  text-align: left;
+  padding: 8px 0;
+  min-height: 44px;
+  background: none;
+  border: none;
+  font-size: 14px;
+  justify-content: space-between;
+}

@@ -1,16 +1,28 @@
+import { RefineImage } from "./ImageNote";
+import { SavedTurns } from "./SavedTurns";
+import { PersonalCheck } from "./personal/PersonalCheck";
 import { MobileLibrary } from "./MobileLibrary";
-import { TaskEditor, TaskRow, TasksPage, useTasks } from "./Tasks";
-import { LicenseInfo } from "../../shared/LicenseInfo";
-import { Diagnostics, listeningLabel } from "./Diagnostics";
+import { TaskEditor, TaskRow, TasksPage, useTasks, type Task } from "./Tasks";
+import { TipSources, liveLink, type PassageLink } from "./TipSources";
+import { TurnReview } from "./personal/TurnReview";
+import { MePage } from "./personal/MePage";
+import { listeningLabel } from "./Diagnostics";
 import {
   RecordingPanel,
   clockTime,
   type RecordingInfo,
 } from "./RecordingPanel";
-import { useCallback, useEffect, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  useRef,
+} from "react";
 import { translator, words, type Message } from "../../shared/i18n";
 import { type Preparation } from "../../shared/types";
-import { native, type MobileState, type Doc } from "./bridge";
+import { mobileState, native, type MobileState, type Doc } from "./bridge";
 import { SourceHistory, type VersionInfo } from "./SourceHistory";
 import { Icon, Ribbon, SoundOrb } from "./SoundArt";
 import { ConfirmAction, Picker, Sheet, languages, sceneOptions } from "./Sheet";
@@ -18,22 +30,75 @@ import "./mobile.css";
 import "./listening.css";
 
 const errors: Record<string, [string, string]> = {
+  usageFailed: [
+    "聆听统计未完整保存。",
+    "Listening statistics may be incomplete.",
+  ],
   diagnosticsSaved: ["已保存诊断文件。", "Diagnostics saved."],
   noKey: [
-    "请在「设置」中配置 DeepSeek API Key。",
-    "Set your DeepSeek API key in Settings.",
+    "请在「我的 → 模型配置」中配置 DeepSeek API Key。",
+    "Set your DeepSeek API key under Me → Model.",
   ],
   operationFailed: [
     "操作失败，请检查网络或文件后重试。",
     "Operation failed. Check your network or file and retry.",
   ],
+  localSaved: [
+    "录音已保存在「知识库 → 会议记录」。",
+    "Saved to Library → Meetings.",
+  ],
+  dataInvalid: [
+    "无法识别数据格式，请检查分隔符或 JSON 结构。",
+    "Check the delimiter or JSON structure.",
+  ],
+  mediaFailed: [
+    "无法读取或转写音轨，未保存。请检查媒体格式和网络。",
+    "Audio decoding or transcription failed. Nothing saved.",
+  ],
+  noSpeech: ["未识别到语音，未保存。", "No speech recognized. Nothing saved."],
+  noAudio: [
+    "未找到音轨，请选择有声音的视频或音频。",
+    "Choose a video or audio file with a sound track.",
+  ],
+  mediaDuration: [
+    "请选择时长不超过 30 分钟的音视频。",
+    "Select a clip up to 30 minutes long.",
+  ],
   fileLarge: [
     "文件超过导入限制（16 MB、600 页或 200 万字）。",
     "File exceeds the import limit (16 MB, 600 pages or 2M characters).",
   ],
+  imageType: [
+    "请选择有效的 JPG、PNG 或 WebP 图片。",
+    "Select a valid JPG, PNG or WebP image.",
+  ],
+  ocrIncomplete: [
+    "识别结果不完整，未导入。可拆分文件后重试。",
+    "Incomplete OCR response. Nothing imported. Try splitting the file.",
+  ],
+  ocrFailed: [
+    "DeepSeek 识别失败。未导入文件，已发送的页面可能计费。",
+    "DeepSeek OCR failed. No file saved. Sent pages may incur charges.",
+  ],
+  ocrPartial: [
+    "已导入。部分页面未识别到文字，请对照原件核对。",
+    "Imported. Some pages had no readable text. Check the original.",
+  ],
+  ocrImported: [
+    "扫描件已由 DeepSeek 识别并导入。提炼前请核对数字和日期。",
+    "Scans recognized by DeepSeek. Check numbers and dates before extracting insights.",
+  ],
+  fileExists: [
+    "这份文件已在知识库中，原内容已保留。",
+    "Already in your library. The existing content was kept.",
+  ],
+  importCancelled: [
+    "已停止导入，未保存导入内容。",
+    "Import stopped. No content was saved.",
+  ],
   fileType: [
-    "请选择 UTF-8 TXT 或文字 PDF。",
-    "Select a UTF-8 TXT or text PDF.",
+    "请选择 PDF 或 UTF-8 编码的 MD、TXT、CSV、TSV、JSON 文件。",
+    "Choose PDF or UTF-8 Markdown, TXT, CSV, TSV or JSON.",
   ],
   noText: [
     "这份文件没有可提取的文字。",
@@ -55,9 +120,33 @@ const errors: Record<string, [string, string]> = {
     "内容已变化，请刷新或重新生成。",
     "Content changed. Refresh or regenerate it.",
   ],
+  asrNetwork: [
+    "网络中断或超时，这段未能转写。请检查网络，下一段会继续尝试。",
+    "Connection lost or timed out. This segment was missed. Check your network. Transcription will continue with the next segment.",
+  ],
+  turnBacklog: [
+    "处理积压，已跳过这一段。后续发言会继续处理。",
+    "Processing fell behind. This segment was skipped. Later speech will still be processed.",
+  ],
+  cueNetwork: [
+    "网络中断或超时，这一轮未生成建议。请检查网络。",
+    "Connection lost or timed out. No reply for this turn. Check your network.",
+  ],
+  cueUnavailable: [
+    "这一轮未能生成建议。请查看转写，后续发言会继续处理。",
+    "No reply for this turn. Check the transcript. Later speech will still be processed.",
+  ],
   cloudAsrFailed: [
     "DeepSeek 转写失败，未收到这段文字。请检查网络、密钥和余额。",
     "DeepSeek transcription failed for this segment. Check your network, key and balance.",
+  ],
+  voiceNetwork: [
+    "语音连接中断，请检查网络后重试。",
+    "Speech connection interrupted. Check your network and try again.",
+  ],
+  keyDenied: [
+    "密钥或权限无效，请检查「我的 → 模型配置」。",
+    "Check your key and access under Me → Model.",
   ],
   voiceFailed: [
     "语音合成失败或传输中断，请重试。",
@@ -73,6 +162,10 @@ const errors: Record<string, [string, string]> = {
   focusLost: [
     "音频被其他应用占用，会话已暂停。",
     "Audio focus was interrupted. Restart when ready.",
+  ],
+  transcriptSaveFailed: [
+    "本场记录未能完整保存。请先核对转写和手机剩余空间。",
+    "Some meeting data could not be saved. Check the transcript and free space.",
   ],
   archivePending: [
     "转写已保存在手机，笔记等待重试。",
@@ -112,6 +205,76 @@ const errors: Record<string, [string, string]> = {
 type PickText = (zh: string, en: string) => string;
 type MobileTab = "session" | "tasks" | "library" | "settings";
 
+// The most recent segment may already belong to another speaker. Only attach
+// a playback outcome to the cue that actually owns the player.
+function cueNotice(state: MobileState, l: PickText) {
+  if (!state.cue) return null;
+  const started = state.delay != null;
+  switch (state.cueStatus) {
+    case "YIELDED":
+      return started
+        ? l("检测到持续发言，已停止播报", "Stopped for continued speech")
+        : l(
+            "检测到持续发言，已取消播报",
+            "Speech continued. Playback cancelled.",
+          );
+    case "EXPIRED":
+      return l("建议已过时，未播出", "Cue expired before playback");
+    case "SYNTHESIS_FAILED":
+      if (started)
+        return l(
+          "语音传输中断，请查看文字",
+          "Audio interrupted. Read the reply above.",
+        );
+      switch (state.cueIssue) {
+        case "balance":
+          return l(
+            "未播出，请检查 DeepSeek 余额",
+            "No playback. Check your DeepSeek balance.",
+          );
+        case "busy":
+          return l(
+            "未播出，语音请求过于频繁",
+            "No playback. Speech rate limit reached.",
+          );
+        case "noKey":
+        case "keyDenied":
+          return l(
+            "未播出，请在「我的」检查模型密钥",
+            "No playback. Check the key in Me → Model.",
+          );
+        case "voiceNetwork":
+          return l(
+            "未播出，请检查网络连接",
+            "No playback. Check your connection.",
+          );
+        default:
+          return l(
+            "语音生成失败，未播出",
+            "Speech generation failed. No playback.",
+          );
+      }
+    case "PLAYBACK_FAILED":
+      return started
+        ? l(
+            "播报中断，请检查媒体输出",
+            "Playback interrupted. Check media output.",
+          )
+        : l(
+            "无法确认播报，请检查媒体输出",
+            "Playback unconfirmed. Check media output.",
+          );
+    case "REPLACED":
+      return started
+        ? l("已进入下一轮，播报中止", "Stopped for the next turn")
+        : l("已进入下一轮，取消播报", "Cancelled for the next turn");
+    default:
+      return null;
+  }
+}
+
+const DocumentReader = lazy(() => import("./DocumentReader"));
+
 export function MobileApp() {
   const [s, set] = useState<MobileState>();
   const [error, fail] = useState("");
@@ -127,11 +290,17 @@ export function MobileApp() {
   const [docs, setDocs] = useState<Doc[]>([]);
   const [quoteTickets, setQuoteTickets] = useState<string[]>([]);
   const [denoise, setDenoise] = useState(true);
+  const [localMode, setLocalMode] = useState(false);
   const [keepAudio, keep] = useState(true);
+  const [personalOptions, configure] = useState({
+    skipPersonal: false,
+    temporaryRole: "",
+  });
   const [pending, setPending] = useState(0);
   const [preparation, prep] = useState<Preparation>();
   const [preparing, setPreparing] = useState(false);
   const [rendering, setRendering] = useState(false);
+  const recordingPlayer = useRef<{ playAt: (ms: number) => void }>(null);
   const [reader, read] = useState<
     | (VersionInfo & {
         id: string;
@@ -139,6 +308,8 @@ export function MobileApp() {
         title: string;
         text: string;
         autoPlay?: boolean;
+        sourceTurn?: number;
+        returnTo?: string;
         offset: number;
         length: number;
       })
@@ -146,7 +317,7 @@ export function MobileApp() {
   >(null);
 
   const refresh = useCallback(() => {
-    void native<MobileState>("state")
+    void mobileState()
       .then(set)
       .catch((e: Error) => fail(e.message));
   }, []);
@@ -159,6 +330,7 @@ export function MobileApp() {
 
   useEffect(() => {
     if (s?.phase !== "idle") {
+      configure({ skipPersonal: false, temporaryRole: "" });
       keep(true);
       setDenoise(true);
     }
@@ -168,6 +340,43 @@ export function MobileApp() {
     const timer = window.setInterval(refresh, 1000);
     return () => window.clearInterval(timer);
   }, [s?.phase, refresh]);
+  const meeting = s?.meetingId;
+  const turn = s?.cueTurn;
+  const visibleCue = page === "session" && s?.phase !== "idle" && !!s?.cue;
+  useEffect(() => {
+    if (!visibleCue || !meeting || !turn) return;
+    const node = document.querySelector(".mobileCue .cueText");
+    if (!node) return;
+    let frame = 0;
+    const observer = new IntersectionObserver(([entry]) => {
+      cancelAnimationFrame(frame);
+      if (!entry.isIntersecting) return;
+      frame = requestAnimationFrame(() => {
+        if (
+          document.visibilityState !== "visible" ||
+          document.querySelector("dialog[open]")
+        )
+          return;
+        void native("tip.visible", { meeting, turn }).catch(() =>
+          fail("usageFailed"),
+        );
+        observer.disconnect();
+      });
+    });
+    const observe = () => {
+      observer.disconnect();
+      observer.observe(node);
+    };
+    observe();
+    document.addEventListener("visibilitychange", observe);
+    document.addEventListener("close", observe, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", observe);
+      document.removeEventListener("close", observe, true);
+    };
+  }, [visibleCue, meeting, turn]);
   const ready = !!s;
   const tasks = useTasks(ready, s?.revision, fail);
   useEffect(() => {
@@ -230,6 +439,7 @@ export function MobileApp() {
     void cmd("settings", patch);
   };
 
+  const playbackNotice = cueNotice(s, l);
   const pendingTranscript = s.turnStatus === "SCREENING";
   const code = error || s.notice;
   const message =
@@ -239,7 +449,13 @@ export function MobileApp() {
         ? t(code as Message)
         : code;
 
-  async function open(id: string, offset = 0, length = 0, autoPlay = false) {
+  async function open(
+    id: string,
+    offset = 0,
+    length = 0,
+    autoPlay = false,
+    target?: { task?: Task; link?: PassageLink; returnTo?: string },
+  ) {
     try {
       const d = await native<
         | (VersionInfo & {
@@ -251,7 +467,65 @@ export function MobileApp() {
       >("read", {
         id,
       });
-      if (d) read({ ...d, id, offset, length, autoPlay });
+      const { task, link, returnTo } = target ?? {};
+      const range = link?.citation;
+      if (
+        link &&
+        (!d ||
+          d.enabled === false ||
+          (link.updated != null && d.updated !== link.updated) ||
+          (range &&
+            (range.offset < 0 ||
+              range.length < 1 ||
+              !range.passage ||
+              d.text.slice(range.offset, range.offset + range.length) !==
+                range.passage)))
+      ) {
+        if (returnTo) await open(returnTo);
+        else fail(l("来源已移除或更改", "Source changed or removed"));
+        return;
+      }
+      if (
+        task?.sourceTurn != null &&
+        !d?.speakers?.some(
+          (turn) =>
+            turn.n === task.sourceTurn &&
+            turn.revision === task.sourceRevision &&
+            turn.identity === "SELF",
+        )
+      ) {
+        fail(
+          l(
+            "这条原句已更改或移除，请重新查看待办。",
+            "This quote changed or was removed. Reopen your tasks.",
+          ),
+        );
+        return;
+      }
+      // A quote can seek to a recording only when exactly one full turn matches it.
+      const normalized = (text: string) =>
+        text.trim().replace(/[。.!！?？]+$/u, "");
+      const matches = range?.passage
+        ? d?.speakers?.filter(
+            (turn) => normalized(turn.text) === normalized(range.passage!),
+          )
+        : undefined;
+      if (!d && target) {
+        read(null);
+        return;
+      }
+      if (d)
+        read({
+          ...d,
+          id,
+          offset: range?.offset ?? offset,
+          length: range?.length ?? length,
+          autoPlay,
+          returnTo,
+          sourceTurn:
+            task?.sourceTurn ??
+            (matches?.length === 1 ? matches[0].n : undefined),
+        });
     } catch (e) {
       fail((e as Error).message);
     }
@@ -262,7 +536,10 @@ export function MobileApp() {
     setPreparing(true);
     fail("");
     try {
-      const next = await native<Preparation>("prepare");
+      const next = await native<Preparation>(
+        "prepare",
+        s?.personal ? { skipPersonal: personalOptions.skipPersonal } : {},
+      );
       const current = await native<MobileState>("state");
       set(current);
       if (next.draftId && current.prepId !== next.draftId)
@@ -304,6 +581,7 @@ export function MobileApp() {
     .filter((q) => quoteTickets.includes(q.ticket))
     .map((q) => q.ticket);
   const idle = s.phase === "idle";
+  const recordingOnly = idle ? localMode : !!s.recordOnly;
   const history = s.lines.filter((line) => !roomOnly || line.role === "room");
   const output = s.lang === "zh" ? l("中文", "Chinese") : l("英文", "English");
 
@@ -318,11 +596,26 @@ export function MobileApp() {
       "Changes suggestions and speech. Spoken input is still detected automatically.",
     ),
   };
+  const closeReader = () =>
+    reader?.returnTo ? void open(reader.returnTo, 0, 0, false, {}) : read(null);
+  const originalText = reader &&
+    reader.kind !== "file" &&
+    reader.kind !== "markdown" && (
+      <p className="readerText">
+        {reader.text.slice(0, reader.offset)}
+        {reader.length > 0 && (
+          <mark>
+            {reader.text.slice(reader.offset, reader.offset + reader.length)}
+          </mark>
+        )}
+        {reader.text.slice(reader.offset + reader.length)}
+      </p>
+    );
   const tabs: { id: MobileTab; label: string }[] = [
     { id: "session", label: l("聆听", "Live") },
     { id: "tasks", label: l("待办", "Tasks") },
     { id: "library", label: t("library") },
-    { id: "settings", label: l("设置", "Settings") },
+    { id: "settings", label: l("我的", "Me") },
   ];
 
   return (
@@ -358,7 +651,7 @@ export function MobileApp() {
               onClick={() => nav("session")}
             >
               <i />
-              {t(s.phase)}
+              {s.recordOnly ? l("纯录音", "Recorder") : t(s.phase)}
             </button>
           )}
         </div>
@@ -372,28 +665,38 @@ export function MobileApp() {
               <Icon name="plus" size={22} />
             </button>
           )}
-          {page === "session" && idle && (
-            <MeetingOptions current={s} docs={docs} l={l} save={prefs} />
-          )}
-          {page === "settings" && (
-            <Picker
+          {page === "session" && idle && !recordingOnly && (
+            <MeetingOptions
+              personalOptions={personalOptions}
+              configure={(next) => {
+                if (
+                  next.skipPersonal &&
+                  !personalOptions.skipPersonal &&
+                  (preparing || preparation || s.prepId || s.voiceDraftId)
+                ) {
+                  prep(undefined);
+                  void voiceDraft(true);
+                }
+                configure(next);
+              }}
+              current={s}
+              docs={docs}
               l={l}
-              label={l("界面语言", "Interface language")}
-              variant="interface"
-              value={s.ui}
-              caption={s.ui === "zh" ? "中文" : "EN"}
-              options={languages}
-              onChange={(ui) => prefs({ ui })}
-              hint={l(
-                "更改界面语言不会改变 AI 回复语言。",
-                "This does not change your AI response language.",
-              )}
+              save={prefs}
             />
           )}
         </div>
       </header>
 
       <main className="mobileMain">
+        {s.preview && (
+          <div className="mobileNotice" role="note">
+            {l(
+              "浏览器预览 · 模拟数据。无法录音、录入声纹或学习。修改仅在本页有效。",
+              "Browser preview · Sample data. Recording, voice enrollment and learning are unavailable. Changes last only on this page.",
+            )}
+          </div>
+        )}
         {message && (
           <div role="status" className="mobileNotice">
             <span>{message}</span>
@@ -411,307 +714,408 @@ export function MobileApp() {
 
         {page === "session" && (
           <div className="mobileStack">
-            <section className={`mobileCue phase-${s.phase}`}>
-              {idle ? (
-                <div className="readyIntro">
-                  <SoundOrb />
-                  <h1>{l("准备聆听", "Ready to listen")}</h1>
-                  <p className="sessionSummary">
-                    {[s.topic, pinnedDoc?.title].filter(Boolean).join(" · ") ||
-                      l(
-                        "听懂现场对话，适时给你回答建议",
-                        "Get spoken suggestions when it’s time to reply.",
-                      )}
-                  </p>
-                </div>
-              ) : (
-                <div className="sessionCaption">
-                  <span>{s.topic || t(s.scene)}</span>
-                  <span>
-                    <Icon name="phones" size={16} />
-                    {output}
-                    {l("播报", " voice")}
-                  </span>
-                </div>
-              )}
-              {s.phase === "active" && s.listening && (
-                <div
-                  className="listeningStatus"
-                  data-voice={s.listening === "SPEECH"}
-                >
-                  <Icon name="session" size={18} />
-                  <span
-                    data-warn={[
-                      "NO_FRAMES",
-                      "BEHIND",
-                      "ZERO",
-                      "FAINT",
-                    ].includes(s.listening)}
-                  >
-                    {listeningLabel(s.listening, l)}
-                  </span>
-                  {s.turnStatus && (
-                    <span>
-                      {l("上一段", "Last segment")} ·{" "}
-                      {listeningLabel(s.turnStatus, l)}
-                    </span>
-                  )}
-                </div>
-              )}
-              {!idle && (
-                <div className="cueBox">
-                  <Ribbon />
-                  <div className="cueMeta">
-                    <strong>
-                      <Icon name="reply" />
-                      {s.cue &&
-                      s.turnStatus &&
-                      !["PLAYED", "PLAYING", "SYNTHESIZING"].includes(
-                        s.turnStatus,
-                      )
-                        ? l("上一条建议", "Previous suggestion")
-                        : l("建议这样回", "Suggested reply")}
-                    </strong>
-                    {s.delay !== null && (
-                      <small className="cueDelay">
-                        {l("播放器起播", "Player start")} · {s.delay.toFixed(2)}{" "}
-                        s
-                      </small>
-                    )}
-                  </div>
-                  <p
-                    className={s.cue ? "cueText" : "cuePlaceholder"}
-                    aria-live="polite"
-                  >
-                    {s.cue ||
-                      (s.phase === "active" && pendingTranscript
-                        ? l(
-                            "正在判断这句话是否需要回应…",
-                            "Checking whether this needs a reply…",
-                          )
-                        : s.phase === "active" && s.lines.length
-                          ? l(
-                              "正在聆听，等待回应机会…",
-                              "Listening for a chance to respond…",
-                            )
-                          : t("waiting"))}
-                  </p>
-                  {s.refs.length > 0 && (
-                    <div className="cueRefs">
-                      {s.refs.map((r) => (
-                        <button
-                          type="button"
-                          key={r.id + r.offset}
-                          className="refPill"
-                          onClick={() =>
-                            void open(r.id, r.offset, r.text.length)
-                          }
-                        >
-                          <Icon name="doc" size={15} />
-                          {r.title} · {l("第", "p.")}
-                          {r.page}
-                          {l("页", "")}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {idle ? (
-                <div className="audioOptions">
-                  <Picker
-                    variant="scene"
-                    l={l}
-                    label={t("scene")}
-                    options={sceneOptions(s.ui)}
-                    value={s.scene}
-                    onChange={(scene) => prefs({ scene })}
-                  />
-                  <Picker {...replyPicker} variant="output" caption={output} />
-                  <label className="optionRow">
-                    <Icon name="audio" />
-                    {l("保留本场录音", "Save this meeting’s audio")}
-                    <input
-                      type="checkbox"
-                      checked={keepAudio}
-                      onChange={(e) => keep(e.target.checked)}
-                    />
-                  </label>
-                  <label className="optionRow">
-                    <Icon name="filter" />
-                    {l("AI 降噪", "AI denoising")}
-                    <small>{l("实验", "Beta")}</small>
-                    <input
-                      type="checkbox"
-                      aria-label={l("AI 降噪（实验）", "AI denoising (beta)")}
-                      checked={denoise}
-                      onChange={(e) => setDenoise(e.target.checked)}
-                    />
-                  </label>
-                </div>
-              ) : (
-                s.recording !== "off" && (
-                  <small>
-                    {s.recording === "interrupted"
-                      ? l("录音已中断", "Recording interrupted")
-                      : l("保存本场录音", "Saving audio")}{" "}
-                    · {clockTime(s.recordingSamples / 16)}
-                  </small>
-                )
-              )}
-              {idle && (
+            {s.recordOnly !== undefined && idle && (
+              <div
+                className="docSwitch modeSwitch"
+                role="group"
+                aria-label={l("工作模式", "Mode")}
+              >
                 <button
-                  type="button"
-                  className="prepShortcut"
-                  onClick={() => nav("prep")}
+                  aria-pressed={!localMode}
+                  onClick={() => setLocalMode(false)}
                 >
-                  <span>
-                    <Icon name="prep" />
-                  </span>
-                  <strong>{l("会前准备", "Prepare")}</strong>
-                  <small>
-                    {s.voiceDraftId
-                      ? l("语音已就绪", "Audio ready")
-                      : l("开场白与模拟问答", "Opening & Q&A")}
-                  </small>
-                  <Icon name="right" size={16} />
+                  <Icon name="reply" size={17} />
+                  {l("实时提示", "Live cues")}
                 </button>
-              )}
-              {s.phase === "idle" && quotes.length > 0 && (
-                <fieldset className="pinnedAudio">
-                  <legend>
-                    {l(
-                      "仅本场预合成置顶原句",
-                      "Prepare pinned audio for this meeting",
-                    )}
-                  </legend>
-                  {quotes.map((quote) => (
-                    <label key={quote.ticket} className="keepAudio">
-                      <input
-                        type="checkbox"
-                        checked={quoteTickets.includes(quote.ticket)}
-                        onChange={(e) => {
-                          const enabled = e.currentTarget.checked;
-                          setQuoteTickets((old) =>
-                            enabled
-                              ? [...old, quote.ticket]
-                              : old.filter((v) => v !== quote.ticket),
-                          );
-                        }}
-                      />
-                      <span>{quote.text}</span>
-                    </label>
-                  ))}
-                  <small>
-                    {l(
-                      "开始聆听后，DeepSeek 会并行合成所选原句，每条即使没用到也可能计费。",
-                      "Selected lines are sent to DeepSeek in parallel at start. Each may cost extra even if unused.",
-                    )}
-                  </small>
-                </fieldset>
-              )}
-              {s.phase === "active" && s.quoteStatus && (
-                <small>
-                  {s.quoteStatus === "READY"
-                    ? (s.quoteReady ?? 0) < (s.quoteRequested ?? 0)
-                      ? l(
-                          "部分置顶语音已就绪，其余现场生成",
-                          "Some audio is ready. Other replies will be generated live.",
-                        )
-                      : l("置顶原句已就绪", "Pinned audio ready")
-                    : s.quoteStatus === "IDLE"
-                      ? s.quoteReady && s.quoteRequested
-                        ? l("置顶语音已就绪", "Pinned clips ready") +
-                          " " +
-                          s.quoteReady +
-                          "/" +
-                          s.quoteRequested
-                        : l("正在合成置顶原句", "Preparing pinned audio")
-                      : l(
-                          "置顶语音不可用，继续现场生成",
-                          "Pinned audio unavailable. Live replies remain on.",
-                        )}
-                </small>
-              )}
-              {idle && (
-                <small className="cloudHint">
-                  {keepAudio
-                    ? l(
-                        "本场原音含环境声，保存在本机。",
-                        "Audio including background sound is saved locally. ",
-                      )
-                    : l(
-                        "本场不保存原音。",
-                        "Audio saving is off for this meeting. ",
-                      )}
+                <button
+                  aria-pressed={localMode}
+                  onClick={() => setLocalMode(true)}
+                >
+                  <Icon name="audio" size={17} />
+                  {l("纯录音", "Record only")}
+                </button>
+              </div>
+            )}
+            {recordingOnly ? (
+              <section className="localRecorder">
+                <div
+                  className="localSymbol"
+                  data-running={s.phase === "active"}
+                >
+                  <Icon name="audio" size={46} />
+                </div>
+                <h1>
+                  {idle
+                    ? l("准备录音", "Ready to record")
+                    : s.phase === "active"
+                      ? l("录音中", "Recording")
+                      : s.phase === "ending"
+                        ? l("正在保存录音", "Saving recording")
+                        : l("正在启动", "Starting")}
+                </h1>
+                <output>{clockTime(idle ? 0 : s.recordingSamples / 16)}</output>
+                <p>
                   {l(
-                    "即使不保存录音，人声也会上传至 DeepSeek 转写，按量计费。",
-                    "Speech goes to DeepSeek even when saving is off. Usage fees apply.",
+                    "仅保存在本机，不上传、不转写、不播报。",
+                    "Saved on device. No upload, transcription or spoken cues.",
                   )}
-                  {denoise &&
-                    l(
-                      "降噪无法隔离旁人说话。",
-                      " Denoising does not isolate speakers.",
-                    )}
+                </p>
+                <small>
+                  {l(
+                    "结束后可在「知识库 → 会议记录」回放",
+                    "Play it back in Library → Meetings.",
+                  )}
                 </small>
-              )}
-              <div className="stageControls">
                 <button
                   type="button"
-                  className={`stagePrimary ${s.phase === "active" ? "isStop" : ""}`}
-                  disabled={s.phase === "ending"}
-                  onClick={() =>
+                  className={"stagePrimary" + (idle ? "" : " isStop")}
+                  disabled={s.preview || s.phase === "ending"}
+                  onClick={() => {
+                    fail("");
                     void cmd(
-                      s.phase === "idle" ? "start" : "stop",
-                      s.phase === "idle"
-                        ? {
-                            keepAudio,
-                            denoise,
-                            quoteTickets: selectedTickets.length
-                              ? selectedTickets
-                              : undefined,
-                          }
-                        : undefined,
-                    )
-                  }
+                      idle ? "start" : "stop",
+                      idle ? { recordOnly: true } : undefined,
+                    );
+                  }}
                 >
                   <Icon name={idle ? "mic" : "stop"} size={21} />
-                  {t(
-                    s.phase === "idle"
-                      ? "start"
-                      : s.phase === "connecting"
-                        ? "cancel"
-                        : s.phase === "active"
-                          ? "stop"
-                          : "ending",
-                  )}
+                  {idle
+                    ? l("开始录音", "Start recording")
+                    : s.phase === "ending"
+                      ? l("保存中…", "Saving…")
+                      : l("结束录音", "Stop recording")}
                 </button>
-                {s.phase === "idle" && (
+              </section>
+            ) : (
+              <section className={`mobileCue phase-${s.phase}`}>
+                {idle ? (
+                  <div className="readyIntro">
+                    <SoundOrb />
+                    <h1>{l("准备聆听", "Ready to listen")}</h1>
+                    <p className="sessionSummary">
+                      {[s.topic, pinnedDoc?.title]
+                        .filter(Boolean)
+                        .join(" · ") ||
+                        l(
+                          "听懂现场对话，适时给你回答建议",
+                          "Get spoken suggestions when it’s time to reply.",
+                        )}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="sessionCaption">
+                    <span>{s.topic || t(s.scene)}</span>
+                    <span>
+                      <Icon name="phones" size={16} />
+                      {output}
+                      {l("播报", " voice")}
+                    </span>
+                  </div>
+                )}
+                {s.phase === "active" && s.listening && (
+                  <div
+                    className="listeningStatus"
+                    data-voice={s.listening === "SPEECH"}
+                  >
+                    <Icon name="session" size={18} />
+                    <span
+                      data-warn={[
+                        "NO_FRAMES",
+                        "BEHIND",
+                        "ZERO",
+                        "FAINT",
+                      ].includes(s.listening)}
+                    >
+                      {listeningLabel(s.listening, l)}
+                    </span>
+                    {s.turnStatus && (
+                      <span>
+                        {l("上一段", "Last segment")} ·{" "}
+                        {listeningLabel(s.turnStatus, l)}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {s.phase === "ending" && (
+                  <p className="cuePlaceholder" role="status">
+                    {l(
+                      "正在结束聆听并保存转写，请稍候…",
+                      "Finishing the session and saving the transcript…",
+                    )}
+                  </p>
+                )}
+                {!idle && s.phase !== "ending" && (
+                  <div className="cueBox">
+                    <Ribbon />
+                    <div className="cueMeta">
+                      <strong>
+                        <Icon name="reply" />
+                        {s.cue &&
+                        s.turnStatus &&
+                        !["PLAYED", "PLAYING", "SYNTHESIZING"].includes(
+                          s.turnStatus,
+                        )
+                          ? l("上一条建议", "Previous suggestion")
+                          : l("建议这样回", "Suggested reply")}
+                      </strong>
+                      {s.delay !== null && (
+                        <small className="cueDelay">
+                          {l("播放器起播", "Player start")} ·{" "}
+                          {s.delay.toFixed(2)} s
+                        </small>
+                      )}
+                    </div>
+                    <p
+                      className={s.cue ? "cueText" : "cuePlaceholder"}
+                      aria-live="polite"
+                    >
+                      {s.cue ||
+                        (s.phase === "active" && pendingTranscript
+                          ? l(
+                              "正在判断这句话是否需要回应…",
+                              "Checking whether this needs a reply…",
+                            )
+                          : s.phase === "active" && s.lines.length
+                            ? l(
+                                "正在聆听，等待回应机会…",
+                                "Listening for a chance to respond…",
+                              )
+                            : t("waiting"))}
+                    </p>
+                    {playbackNotice && (
+                      <div className="cueNotice" role="status">
+                        <Icon name="info" size={15} />
+                        <span>{playbackNotice}</span>
+                      </div>
+                    )}
+                    {s.refs.length > 0 && (
+                      <div className="cueRefs">
+                        {s.refs.map((r) => (
+                          <button
+                            type="button"
+                            key={r.id + r.offset}
+                            className="refPill"
+                            onClick={() =>
+                              void open(r.id, r.offset, r.text.length, false, {
+                                link: liveLink(r),
+                              })
+                            }
+                          >
+                            <Icon name="doc" size={15} />
+                            {r.citation
+                              ? l("引用", "Cited")
+                              : l("参考", "Input")}{" "}
+                            · {r.title} · {l("第", "p.")}
+                            {r.page}
+                            {l("页", "")}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {idle ? (
+                  <div className="audioOptions">
+                    <Picker
+                      variant="scene"
+                      l={l}
+                      label={t("scene")}
+                      options={sceneOptions(s.ui)}
+                      value={s.scene}
+                      onChange={(scene) => prefs({ scene })}
+                    />
+                    <Picker
+                      {...replyPicker}
+                      variant="output"
+                      caption={output}
+                    />
+                    <label className="optionRow">
+                      <Icon name="audio" />
+                      {l("保留本场录音", "Save this meeting’s audio")}
+                      <input
+                        type="checkbox"
+                        checked={keepAudio}
+                        onChange={(e) => keep(e.target.checked)}
+                      />
+                    </label>
+                    <label className="optionRow">
+                      <Icon name="filter" />
+                      {l("AI 降噪", "AI denoising")}
+                      <small>{l("实验", "Beta")}</small>
+                      <input
+                        type="checkbox"
+                        aria-label={l("AI 降噪（实验）", "AI denoising (beta)")}
+                        checked={denoise}
+                        onChange={(e) => setDenoise(e.target.checked)}
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  s.recording !== "off" && (
+                    <small>
+                      {s.recording === "interrupted"
+                        ? l("录音已中断", "Recording interrupted")
+                        : l("保存本场录音", "Saving audio")}{" "}
+                      · {clockTime(s.recordingSamples / 16)}
+                    </small>
+                  )
+                )}
+                {idle && (
                   <button
                     type="button"
-                    className="stageSecondary"
-                    onClick={() => {
-                      fail("");
-                      void cmd("previewVoice");
-                    }}
+                    className="prepShortcut"
+                    onClick={() => nav("prep")}
                   >
-                    <Icon name="phones" size={19} />
-                    {l("试听播报", "Test audio")}
+                    <span>
+                      <Icon name="prep" />
+                    </span>
+                    <strong>{l("会前准备", "Prepare")}</strong>
+                    <small>
+                      {s.voiceDraftId
+                        ? l("语音已就绪", "Audio ready")
+                        : l("开场白与模拟问答", "Opening & Q&A")}
+                    </small>
+                    <Icon name="right" size={16} />
                   </button>
                 )}
-              </div>
-              {idle && (
-                <small className="routeHint">
-                  {l(
-                    "播报跟随系统媒体输出，断开耳机可能外放",
-                    "Uses system media output. Disconnecting headphones may switch to speaker.",
+                {s.phase === "idle" && quotes.length > 0 && (
+                  <fieldset className="pinnedAudio">
+                    <legend>
+                      {l(
+                        "仅本场预合成置顶原句",
+                        "Prepare pinned audio for this meeting",
+                      )}
+                    </legend>
+                    {quotes.map((quote) => (
+                      <label key={quote.ticket} className="keepAudio">
+                        <input
+                          type="checkbox"
+                          checked={quoteTickets.includes(quote.ticket)}
+                          onChange={(e) => {
+                            const enabled = e.currentTarget.checked;
+                            setQuoteTickets((old) =>
+                              enabled
+                                ? [...old, quote.ticket]
+                                : old.filter((v) => v !== quote.ticket),
+                            );
+                          }}
+                        />
+                        <span>{quote.text}</span>
+                      </label>
+                    ))}
+                    <small>
+                      {l(
+                        "开始聆听后，DeepSeek 会并行合成所选原句，每条即使没用到也可能计费。",
+                        "Selected lines are sent to DeepSeek in parallel at start. Each may cost extra even if unused.",
+                      )}
+                    </small>
+                  </fieldset>
+                )}
+                {s.phase === "active" && s.quoteStatus && (
+                  <small>
+                    {s.quoteStatus === "READY"
+                      ? (s.quoteReady ?? 0) < (s.quoteRequested ?? 0)
+                        ? l(
+                            "部分置顶语音已就绪，其余现场生成",
+                            "Some audio is ready. Other replies will be generated live.",
+                          )
+                        : l("置顶原句已就绪", "Pinned audio ready")
+                      : s.quoteStatus === "IDLE"
+                        ? s.quoteReady && s.quoteRequested
+                          ? l("置顶语音已就绪", "Pinned clips ready") +
+                            " " +
+                            s.quoteReady +
+                            "/" +
+                            s.quoteRequested
+                          : l("正在合成置顶原句", "Preparing pinned audio")
+                        : l(
+                            "置顶语音不可用，继续现场生成",
+                            "Pinned audio unavailable. Live replies remain on.",
+                          )}
+                  </small>
+                )}
+                {idle && (
+                  <small className="cloudHint">
+                    {keepAudio
+                      ? l(
+                          "本场原音含环境声，保存在本机。",
+                          "Audio including background sound is saved locally. ",
+                        )
+                      : l(
+                          "本场不保存原音。",
+                          "Audio saving is off for this meeting. ",
+                        )}
+                    {l(
+                      "即使不保存录音，人声也会上传至 DeepSeek 转写，按量计费。",
+                      "Speech goes to DeepSeek even when saving is off. Usage fees apply.",
+                    )}
+                    {denoise &&
+                      l(
+                        "降噪无法隔离旁人说话。",
+                        " Denoising does not isolate speakers.",
+                      )}
+                  </small>
+                )}
+                <div className="stageControls">
+                  <button
+                    type="button"
+                    className={`stagePrimary ${s.phase === "active" ? "isStop" : ""}`}
+                    disabled={s.preview || s.phase === "ending"}
+                    onClick={() =>
+                      void cmd(
+                        s.phase === "idle" ? "start" : "stop",
+                        s.phase === "idle"
+                          ? {
+                              ...(s.personal ? personalOptions : {}),
+                              keepAudio,
+                              denoise,
+                              quoteTickets: selectedTickets.length
+                                ? selectedTickets
+                                : undefined,
+                            }
+                          : undefined,
+                      )
+                    }
+                  >
+                    <Icon name={idle ? "mic" : "stop"} size={21} />
+                    {t(
+                      s.phase === "idle"
+                        ? "start"
+                        : s.phase === "connecting"
+                          ? "cancel"
+                          : s.phase === "active"
+                            ? "stop"
+                            : "ending",
+                    )}
+                  </button>
+                  {s.phase === "idle" && (
+                    <button
+                      type="button"
+                      className="stageSecondary"
+                      disabled={s.preview}
+                      onClick={() => {
+                        fail("");
+                        void cmd("previewVoice");
+                      }}
+                    >
+                      <Icon name="phones" size={19} />
+                      {l("试听播报", "Test audio")}
+                    </button>
                   )}
-                </small>
-              )}
-            </section>
+                </div>
+                {idle && (
+                  <small className="routeHint">
+                    {l(
+                      "播报跟随系统媒体输出，断开耳机可能外放",
+                      "Uses system media output. Disconnecting headphones may switch to speaker.",
+                    )}
+                  </small>
+                )}
+              </section>
+            )}
 
-            {(!idle || s.lines.length > 0 || s.cue) && (
+            {!recordingOnly && (!idle || s.lines.length > 0 || s.cue) && (
               <section className="mobileCard transcriptCard">
                 {idle && s.cue && (
                   <details className="previousReply">
@@ -724,8 +1128,13 @@ export function MobileApp() {
                         type="button"
                         className="refPill"
                         key={r.id + r.offset}
-                        onClick={() => void open(r.id, r.offset, r.text.length)}
+                        onClick={() =>
+                          void open(r.id, r.offset, r.text.length, false, {
+                            link: liveLink(r),
+                          })
+                        }
                       >
+                        {r.citation ? l("引用", "Cited") : l("参考", "Input")} ·{" "}
                         {r.title} · {r.page}
                       </button>
                     ))}
@@ -736,7 +1145,10 @@ export function MobileApp() {
                     {idle
                       ? l("上一场转写", "Last transcript")
                       : t("transcript")}{" "}
-                    <span className="countBadge">{history.length}</span>
+                    <span className="countBadge">
+                      {s.historyTrimmed ? l("最近 ", "Last ") : ""}
+                      {history.length}
+                    </span>
                   </h2>
                   <button
                     className="historyToggle"
@@ -751,6 +1163,13 @@ export function MobileApp() {
                       : l("只看现场", "Room only")}
                   </button>
                 </div>
+                {s.historyTrimmed && s.meetingId && (
+                  <SavedTurns
+                    key={s.meetingId + ":" + s.revision}
+                    meeting={s.meetingId}
+                    l={l}
+                  />
+                )}
                 <div className="transcriptStream">
                   {history
                     .slice(-visibleLines)
@@ -919,10 +1338,23 @@ export function MobileApp() {
         )}
 
         {page === "tasks" && (
-          <TasksPage store={tasks} l={l} docs={docs} open={open} />
+          <TasksPage
+            store={tasks}
+            l={l}
+            docs={docs}
+            open={(item) =>
+              void open(item.meeting, 0, 0, false, { task: item })
+            }
+          />
         )}
         {page === "library" && (
           <MobileLibrary
+            sourceDeletion={!!s.sourceDeletion}
+            hub={!!s.knowledgeHub}
+            imageImport={!!s.imageImport}
+            cloudOcr={!!s.cloudOcr}
+            scan={s.scan}
+            hasKey={s.key}
             tasks={tasks.items}
             docs={docs}
             pinnedId={s.pinned}
@@ -940,104 +1372,176 @@ export function MobileApp() {
         )}
 
         {page === "settings" && (
-          <div className="mobileStack">
-            <section className="mobileCard settingsGroup">
-              <h2>{l("语音与模型服务", "Speech & Model")}</h2>
-              <fieldset disabled={s.phase !== "idle"}>
-                <div className="fieldBlock">
-                  <span className="fieldLabel">
-                    {l(
-                      "DeepSeek 转写、回复与播报",
-                      "DeepSeek transcription, replies and speech",
-                    )}
-                  </span>
-                  <small className="fieldHint">
-                    {l(
-                      "每段人声会在筛选前上传给 DeepSeek。停顿后分段转写，通过筛选后显示。建议和试听文字也会发给 DeepSeek 合成语音。共用一把密钥，按量计费。",
-                      "Speech segments are sent to DeepSeek before filtering. Text appears after a pause and relevance check. Cues and previews are sent for speech synthesis. One key, metered usage.",
-                    )}
-                  </small>
-                </div>
-
-                <div className="keyRow">
-                  <div>
+          <MePage
+            s={s}
+            l={l}
+            fail={fail}
+            prefs={prefs}
+            stylePanel={
+              <section className="mobileCard settingsGroup">
+                <h2>{t("speakingPreferences")}</h2>
+                {s.hermes && (
+                  <>
+                    <PersonalCheck
+                      l={l}
+                      className="optionRow hermesToggle"
+                      checked={!!s.styleOptIn}
+                      disabled={(!s.key || s.phase !== "idle") && !s.styleOptIn}
+                      change={(styleOptIn) => prefs({ styleOptIn })}
+                      label={l(
+                        "让 Hermes 会后提取偏好",
+                        "Ask Hermes for preferences after meetings",
+                      )}
+                    />
+                    <small className="fieldHint">
+                      {l(
+                        "只分析明确属于你的表达习惯原句，需发给 DeepSeek，可能计费。当前可在会议详情核对发言人后主动分析。未确认的候选不会用于回复。关闭将清除队列和候选。",
+                        "Only your verified style statements go to DeepSeek. Charges may apply. Confirm a speaker in meeting details to request analysis. Review before applying. Turning this off clears the queue and drafts.",
+                      )}
+                    </small>
+                  </>
+                )}
+                <Styles
+                  key={String(!!s.styleOptIn)}
+                  cue={s.phase === "idle" ? s.cue : ""}
+                  ui={s.ui}
+                  l={l}
+                  fail={fail}
+                  currentScene={s.scene}
+                  outputLang={s.lang}
+                  optedIn={!!s.styleOptIn}
+                  review={!!s.styleReview}
+                  revision={s.revision}
+                />
+              </section>
+            }
+            modelPanel={
+              <section className="mobileCard settingsGroup">
+                <h2>{l("语音与模型服务", "Speech & Model")}</h2>
+                <fieldset disabled={s.preview || s.phase !== "idle"}>
+                  <div className="fieldBlock">
                     <span className="fieldLabel">
-                      {l("模型服务", "Model provider")}
+                      {l(
+                        "DeepSeek 转写、回复与播报",
+                        "DeepSeek transcription, replies and speech",
+                      )}
                     </span>
                     <small className="fieldHint">
-                      DeepSeek ·{" "}
-                      {s.key
-                        ? l("已配置密钥", "Configured")
-                        : l("未配置", "Not set")}
+                      {l(
+                        "每段人声会在筛选前上传给 DeepSeek。停顿后分段转写，通过筛选后显示。建议和试听文字也会发给 DeepSeek 合成语音。共用一把密钥，按量计费。",
+                        "Speech segments are sent to DeepSeek before filtering. Text appears after a pause and relevance check. Cues and previews are sent for speech synthesis. One key, metered usage.",
+                      )}
                     </small>
                   </div>
-                  <button
-                    type="button"
-                    className={`keyButton ${s.key ? "" : "needsKey"}`}
-                    onClick={() => void cmd("key")}
-                  >
-                    {s.key
-                      ? l("更改密钥", "Change key")
-                      : l("配置 API Key", "Set API key")}
-                  </button>
-                </div>
-              </fieldset>
-            </section>
 
-            <section className="mobileCard settingsGroup">
-              <h2>{t("speakingPreferences")}</h2>
-              {s.hermes && (
-                <>
-                  <label className="optionRow hermesToggle">
-                    <input
-                      type="checkbox"
-                      checked={!!s.styleOptIn}
-                      disabled={s.phase !== "idle"}
-                      onChange={(e) => prefs({ styleOptIn: e.target.checked })}
-                    />
-                    {l(
-                      "让 Hermes 会后提取偏好",
-                      "Ask Hermes for preferences after meetings",
-                    )}
-                  </label>
-                  <small className="fieldHint">
-                    {l(
-                      "开启后，新会话结束时会把筛选出的原句发给 DeepSeek。可能误选他人发言，核对保存后才生效。关闭将清除未处理和未确认的偏好。",
-                      "New meetings only. When idle, Hermes sends a locally screened style statement to DeepSeek. Screening may miss preferences or select another speaker. Review and save to apply. Turning this off clears queued and unconfirmed items.",
-                    )}
-                  </small>
-                </>
-              )}
-              <Styles
-                key={String(!!s.styleOptIn)}
-                cue={s.phase === "idle" ? s.cue : ""}
-                ui={s.ui}
-                l={l}
-                fail={fail}
-                currentScene={s.scene}
-                outputLang={s.lang}
-                optedIn={!!s.styleOptIn}
-                revision={s.revision}
-              />
-            </section>
-
-            {s.phase === "idle" && <Diagnostics l={l} fail={fail} />}
-            <LicenseInfo language={s.ui} embedded />
-            {s.version && (
-              <small className="appVersion">
-                TingCue {s.version} · {s.hermes ? "Hermes Probe" : "Lite"}
-              </small>
-            )}
-
-            <p className="privacyNote">
-              {l(
-                "默认在本机保存每场原音，可在开始前关闭。降噪只作用于转写，可能削弱轻声，金额复核或降噪失败时会上传原音。候选转写和会议上下文会发给 DeepSeek 筛选，生成提示时还会使用表达偏好。通过筛选的转写和笔记保存在本机。",
-                "Each meeting defaults to saving audio locally. Turn this off before starting if needed. Denoising only affects transcription and may attenuate quiet speech. Amount checks and fallback use original audio. Candidate transcripts and meeting context go to DeepSeek for filtering. Cues also use speaking preferences. Accepted transcripts and notes stay on this device.",
-              )}
-            </p>
-          </div>
+                  <div className="keyRow">
+                    <div>
+                      <span className="fieldLabel">
+                        {l("模型服务", "Model provider")}
+                      </span>
+                      <small className="fieldHint">
+                        DeepSeek ·{" "}
+                        {s.key
+                          ? l("已配置密钥", "Configured")
+                          : l("未配置", "Not set")}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className={`keyButton ${s.key ? "" : "needsKey"}`}
+                      onClick={() => void cmd("key")}
+                    >
+                      {s.key
+                        ? l("更改密钥", "Change key")
+                        : l("配置 API Key", "Set API key")}
+                    </button>
+                  </div>
+                </fieldset>
+              </section>
+            }
+            privacy={
+              <p className="privacyNote">
+                {l(
+                  "默认在本机保存每场原音，可在开始前关闭。降噪只作用于转写，可能削弱轻声，金额复核或降噪失败时会上传原音。候选转写和会议上下文会发给 DeepSeek 筛选，生成提示时还会使用表达偏好。通过筛选的转写和笔记保存在本机。",
+                  "Each meeting defaults to saving audio locally. Turn this off before starting if needed. Denoising only affects transcription and may attenuate quiet speech. Amount checks and fallback use original audio. Candidate transcripts and meeting context go to DeepSeek for filtering. Cues also use speaking preferences. Accepted transcripts and notes stay on this device.",
+                )}
+              </p>
+            }
+          />
         )}
       </main>
+      {s.scan && "ticket" in s.scan && (
+        <Sheet
+          title={
+            s.scan.mediaSeconds
+              ? l("转写音视频？", "Transcribe audio?")
+              : l("识别扫描页？", "Recognize scanned pages?")
+          }
+          back={l("取消", "Cancel")}
+          variant="imageSheet"
+          close={() => void cmd("import.cancel")}
+        >
+          <p>
+            {s.scan.mediaSeconds
+              ? l(
+                  "时长约 " +
+                    clockTime(s.scan.mediaSeconds) +
+                    "，分 " +
+                    s.scan.total +
+                    " 段转写。",
+                  "Duration ~" +
+                    clockTime(s.scan.mediaSeconds) +
+                    " · " +
+                    s.scan.total +
+                    " segments.",
+                )
+              : l("需要识别的页码", "Pages for OCR") +
+                " · " +
+                s.scan.pages.join(", ")}
+          </p>
+          {s.key ? (
+            <>
+              <small>
+                {s.scan.mediaSeconds
+                  ? l(
+                      "仅将音轨分段发给 DeepSeek 转写，按量计费。画面不上传。本机只保存带时间戳的转写，取消后已发送部分仍可能收费。",
+                      "Only audio is sent to DeepSeek for paid transcription. Video frames stay local. Only timestamped text is saved. Sent segments may be billed even if cancelled.",
+                    )
+                  : l(
+                      "仅将以上页面的整页图片逐页发给 DeepSeek OCR。其余页面留在本机。按页计费，停止后已发送的页面仍可能收费。",
+                      "Only full images of the listed pages go to DeepSeek OCR. Other pages stay on device. Sent pages may be billed even if you stop.",
+                    )}
+              </small>
+              <button
+                className="stagePrimary"
+                onClick={() => {
+                  const scan = s.scan;
+                  if (scan && "ticket" in scan)
+                    void cmd("import.confirm", {
+                      ticket: scan.ticket,
+                      confirmed: true,
+                    });
+                }}
+              >
+                {s.scan.mediaSeconds
+                  ? l("发送并转写", "Send and transcribe")
+                  : l(
+                      "发送并识别 " + s.scan.pages.length + " 页",
+                      "Send for OCR · " + s.scan.pages.length + " page(s)",
+                    )}
+              </button>
+            </>
+          ) : (
+            <small>{l(...errors.noKey)}</small>
+          )}
+          <button
+            className="stageSecondary"
+            onClick={() => void cmd("import.cancel")}
+          >
+            {l("取消导入", "Cancel import")}
+          </button>
+        </Sheet>
+      )}
 
       <nav className="mobileTabBar" aria-label={l("主导航", "Main navigation")}>
         {tabs.map((tb) => (
@@ -1052,106 +1556,173 @@ export function MobileApp() {
             }
             onClick={() => nav(tb.id)}
           >
-            <Icon name={tb.id} size={23} />
+            <Icon name={tb.id === "settings" ? "person" : tb.id} size={23} />
             <span>{tb.label}</span>
           </button>
         ))}
       </nav>
 
-      {reader && (
-        <Sheet
-          key={reader.id}
-          title={reader.title}
-          close={() => read(null)}
-          variant="reader"
-          back={l("返回", "Back")}
-        >
-          <div className="recordingReader">
-            {reader.recording && (
-              <RecordingPanel
-                key={reader.id}
-                id={reader.id}
-                audio={reader.recording}
-                autoPlay={reader.autoPlay}
-                en={s.ui === "en"}
-                idle={idle}
-                fail={fail}
-                deleted={() => void open(reader.id)}
-              />
-            )}
-            {reader.kind === "meeting" && (
-              <h3 className="detailTitle">
-                <Icon name="reply" size={17} />
-                {l("会议摘要", "Summary")}
-              </h3>
-            )}
-            <p className="readerText">
-              {reader.text.slice(0, reader.offset)}
-              {reader.length > 0 && (
-                <mark>
-                  {reader.text.slice(
-                    reader.offset,
-                    reader.offset + reader.length,
-                  )}
-                </mark>
-              )}
-              {reader.text.slice(reader.offset + reader.length)}
-            </p>
-
-            {(reader.kind === "meeting" || reader.recording) && (
-              <section className="relatedTasks">
-                <div className="relatedHead">
-                  <h3 className="detailTitle">
-                    <Icon name="tasks" size={17} />
-                    {l("关联待办", "Tasks")}
-                  </h3>
-                  <button onClick={() => tasks.add(reader.id)}>
-                    <Icon name="plus" size={15} />
-                    {l("添加待办", "Add task")}
-                  </button>
-                </div>
-                {tasks.items
-                  .filter((item) => item.meeting === reader.id)
-                  .map((item) => (
-                    <TaskRow key={item.id} item={item} store={tasks} l={l} />
-                  ))}
-              </section>
-            )}
-            <SourceHistory
-              key={reader.id + "-" + reader.updated}
-              source={
-                reader.recording?.turns.length &&
-                reader.transcript?.length === reader.recording.turns.length &&
-                reader.recording.turns.every(
-                  (turn, i) => turn.text === reader.transcript?.[i],
-                )
-                  ? { ...reader, transcript: undefined }
-                  : reader
-              }
+      {reader &&
+        (reader.kind === "file" || reader.kind === "markdown" ? (
+          <Suspense fallback={null}>
+            <DocumentReader
+              key={reader.id}
+              file={reader}
+              idle={idle}
+              hasKey={!!s.key}
+              canExtract={!!s.fileInsights}
               l={l}
+              close={closeReader}
               refresh={() => open(reader.id)}
               fail={fail}
             />
-          </div>
-        </Sheet>
-      )}
+          </Suspense>
+        ) : (
+          <Sheet
+            key={reader.id}
+            title={reader.title}
+            close={closeReader}
+            variant="reader"
+            back={l("返回", "Back")}
+          >
+            <div className="recordingReader">
+              {reader.recording && (
+                <RecordingPanel
+                  key={reader.id}
+                  id={reader.id}
+                  ref={recordingPlayer}
+                  audio={reader.recording}
+                  autoPlay={reader.autoPlay}
+                  en={s.ui === "en"}
+                  idle={idle}
+                  fail={fail}
+                  deleted={() => void open(reader.id)}
+                />
+              )}
+              {!!reader.tipInputs?.length && (
+                <TipSources
+                  entries={reader.tipInputs}
+                  l={l}
+                  open={(link) =>
+                    void open(link.id, 0, 0, false, {
+                      link,
+                      returnTo: reader.id,
+                    })
+                  }
+                />
+              )}
+              {!!reader.speakers?.length && (
+                <TurnReview
+                  meeting={reader.id}
+                  turns={reader.speakers}
+                  sourceTurn={reader.sourceTurn}
+                  replay={
+                    idle &&
+                    reader.recording &&
+                    reader.recording.status !== "deleted"
+                      ? reader.recording.turns.find(
+                          (t) =>
+                            t.n === reader.sourceTurn &&
+                            t.start >= 0 &&
+                            t.start < reader.recording!.samples,
+                        )
+                      : undefined
+                  }
+                  playAt={(ms) => recordingPlayer.current?.playAt(ms)}
+                  l={l}
+                  canLearn={!!s.styleOptIn && s.key && idle}
+                  paused={!!reader.personalPaused}
+                  refresh={() => open(reader.id)}
+                />
+              )}
+              {reader.kind === "meeting" && (
+                <h3 className="detailTitle">
+                  <Icon name="reply" size={17} />
+                  {l("会议摘要", "Summary")}
+                </h3>
+              )}
+              {reader.kind === "image" &&
+                s.imageRefine &&
+                reader.updated != null && (
+                  <RefineImage
+                    key={"refine-" + reader.id + "-" + reader.updated}
+                    source={{
+                      id: reader.id,
+                      updated: reader.updated,
+                      project: reader.project,
+                      enabled: reader.enabled,
+                    }}
+                    l={l}
+                    idle={idle}
+                    hasKey={!!s.key}
+                    refresh={() => open(reader.id)}
+                  />
+                )}
+              {originalText}
+
+              {(reader.kind === "meeting" || reader.recording) && (
+                <section className="relatedTasks">
+                  <div className="relatedHead">
+                    <h3 className="detailTitle">
+                      <Icon name="tasks" size={17} />
+                      {l("关联待办", "Tasks")}
+                    </h3>
+                    <button onClick={() => tasks.add(reader.id)}>
+                      <Icon name="plus" size={15} />
+                      {l("添加待办", "Add task")}
+                    </button>
+                  </div>
+                  {tasks.items
+                    .filter((item) => item.meeting === reader.id)
+                    .map((item) => (
+                      <TaskRow key={item.id} item={item} store={tasks} l={l} />
+                    ))}
+                </section>
+              )}
+              <SourceHistory
+                key={reader.id + "-" + reader.updated}
+                source={
+                  reader.recording?.turns.length &&
+                  reader.transcript?.length === reader.recording.turns.length &&
+                  reader.recording.turns.every(
+                    (turn, i) => turn.text === reader.transcript?.[i],
+                  )
+                    ? { ...reader, transcript: undefined }
+                    : reader
+                }
+                l={l}
+                refresh={() => open(reader.id)}
+                fail={fail}
+              />
+            </div>
+          </Sheet>
+        ))}
       {tasks.editor && <TaskEditor store={tasks} docs={docs} l={l} />}
     </div>
   );
 }
 
 function MeetingOptions({
+  personalOptions,
+  configure,
   current,
   docs,
   l,
   save,
 }: {
+  personalOptions: { skipPersonal: boolean; temporaryRole: string };
+  configure: (options: {
+    skipPersonal: boolean;
+    temporaryRole: string;
+  }) => void;
   current: MobileState;
   docs: Doc[];
   l: PickText;
   save: (v: { pinned: string; topic: string }) => void;
 }) {
   const [open, show] = useState(false);
+  const [options, update] = useState(personalOptions);
+  const [canUse, allow] = useState(false);
   const [topic, setTopic] = useState(current.topic);
   const [pinned, setPinned] = useState(current.pinned);
   const t = translator(current.ui);
@@ -1169,6 +1740,13 @@ function MeetingOptions({
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => {
+          update(personalOptions);
+          if (current.personal)
+            void native<{ flags: { profile?: boolean; paused?: boolean } }>(
+              "personal.get",
+            )
+              .then((p) => allow(!!p.flags.profile && !p.flags.paused))
+              .catch(() => allow(false));
           setTopic(current.topic);
           setPinned(current.pinned);
           show(true);
@@ -1223,6 +1801,37 @@ function MeetingOptions({
             ]}
           />
 
+          {current.personal && (
+            <>
+              <PersonalCheck
+                l={l}
+                checked={options.skipPersonal}
+                change={(skipPersonal) => update({ ...options, skipPersonal })}
+                label={l(
+                  "本场不使用个人资料及偏好",
+                  "Skip personal context this time",
+                )}
+              />
+              {canUse && !options.skipPersonal && (
+                <label className="meInput">
+                  {l("本场临时角色（选填）", "Temporary role (optional)")}
+                  <input
+                    maxLength={120}
+                    value={options.temporaryRole}
+                    onChange={(e) =>
+                      update({ ...options, temporaryRole: e.target.value })
+                    }
+                  />
+                  <small>
+                    {l(
+                      "仅本场发送至 DeepSeek，替代档案中的角色。",
+                      "Sent to DeepSeek instead of your usual role for this session.",
+                    )}
+                  </small>
+                </label>
+              )}
+            </>
+          )}
           {missing && (
             <small role="status">
               {l(
@@ -1240,6 +1849,7 @@ function MeetingOptions({
               disabled={missing}
               className="applyMeeting"
               onClick={() => {
+                configure(options);
                 if (pinned !== current.pinned || topic.trim() !== current.topic)
                   save({ topic: topic.trim(), pinned });
                 show(false);
@@ -1254,22 +1864,58 @@ function MeetingOptions({
   );
 }
 
+interface StyleSource {
+  title: string;
+  sample: string;
+}
+interface StyleConflict {
+  uid: string;
+  revision: number;
+  text: string;
+}
 interface Candidate {
+  reviewKey?: string;
+  project?: string;
+  sources?: StyleSource[];
   id: string;
   title: string;
   text: string;
   sample?: string;
+  origin?: string;
   scene?: StyleRule["scene"];
   lang?: StyleRule["lang"];
 }
 
 interface StyleRule {
+  project?: string;
+  sources?: StyleSource[];
+  uid?: string;
+  revision?: number;
+  derived?: boolean;
+  active?: boolean;
   text: string;
   scene: MobileState["scene"] | "";
   lang: MobileState["lang"] | "";
 }
 
+function StyleSources({ sources, l }: { sources: StyleSource[]; l: PickText }) {
+  return (
+    <details className="memoryEvidence">
+      <summary>
+        {l("核对转写原句", "Check original transcript")} · {sources.length}
+      </summary>
+      {sources.map((v, i) => (
+        <blockquote key={i}>
+          <small>{v.title}</small>
+          <p>{v.sample}</p>
+        </blockquote>
+      ))}
+    </details>
+  );
+}
+
 function Styles({
+  review,
   currentScene,
   outputLang,
   optedIn,
@@ -1279,6 +1925,7 @@ function Styles({
   l,
   fail,
 }: {
+  review: boolean;
   currentScene: MobileState["scene"];
   outputLang: MobileState["lang"];
   optedIn: boolean;
@@ -1297,6 +1944,22 @@ function Styles({
   }
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [selected, setSelected] = useState("");
+  const [reviewKey, chooseReview] = useState<string>();
+  const [editing, setEditing] = useState<StyleRule>();
+  const [conflicts, setConflicts] = useState<StyleConflict[]>([]);
+  const [message, setMessage] = useState("");
+  const report = (code: string) =>
+    setMessage(
+      code === "CONFLICT"
+        ? l(
+            "同一范围有冲突的偏好，请先暂停原项或调整范围。",
+            "Pause the conflicting preference first, or change its scope.",
+          )
+        : l(
+            ...(errors[code === "STALE" ? "stale" : code] ??
+              errors.operationFailed),
+          ),
+    );
 
   useEffect(() => {
     let current = true;
@@ -1320,39 +1983,112 @@ function Styles({
   const t = translator(ui);
 
   useEffect(() => {
+    let active = true;
     void native<StyleRule[]>("prefs", { details: true })
-      .then(setItems)
-      .catch((e: Error) => fail(e.message));
-  }, [fail]);
+      .then((rows) => {
+        if (active) setItems(rows);
+      })
+      .catch((e: Error) => {
+        if (active) fail(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fail, revision]);
 
-  async function change(prev: string, next: string) {
+  async function control(rule: StyleRule, action: string) {
+    if (busy) return;
     setBusy(true);
+    setMessage("");
+    try {
+      setItems(
+        await native<StyleRule[]>("pref.control", {
+          uid: rule.uid,
+          revision: rule.revision,
+          expectedRevision: rule.revision,
+          opId: crypto.randomUUID(),
+          action,
+          confirmed: action === "detach",
+        }),
+      );
+    } catch (e) {
+      report((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function change(prev: string, next: string, replace?: StyleConflict[]) {
+    if (busy) return;
+    setBusy(true);
+    setMessage("");
+    setConflicts([]);
     try {
       const candidate = next && !prev ? selected : "";
+      const item = prev
+        ? next
+          ? editing
+          : items.find((v) => v.text === prev)
+        : undefined;
+      const args = {
+        old: prev,
+        text: next,
+        candidate,
+        scene,
+        lang,
+        details: true,
+        uid: item?.uid,
+        expectedRevision: item?.revision ?? 0,
+        reviewKey: candidate ? reviewKey : undefined,
+      };
+      if (review && next && item?.active !== false && !replace) {
+        const existing = await native<StyleConflict[]>("pref.check", args);
+        if (existing.length) {
+          setConflicts(existing);
+          return;
+        }
+      }
       setItems(
         await native<StyleRule[]>("pref", {
-          old: prev,
-          text: next,
-          candidate,
-          scene,
-          lang,
-          details: true,
+          ...args,
+          opId: crypto.randomUUID(),
+          replace: replace?.map(({ uid, revision }) => ({ uid, revision })),
         }),
       );
       setSelected("");
+      setEditing(undefined);
       scope();
       if (candidate)
-        setCandidates((rows) =>
-          rows.filter(
-            (row) =>
-              row.text !== candidates.find((v) => v.id === candidate)?.text,
-          ),
-        );
+        setCandidates((rows) => rows.filter((row) => row.id !== candidate));
       setText("");
       setOld("");
       setAdding(false);
     } catch (e) {
-      fail((e as Error).message);
+      report((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function dismiss(v: Candidate) {
+    if (busy) return;
+    setBusy(true);
+    setConflicts([]);
+    setMessage("");
+    try {
+      setCandidates(
+        await native<Candidate[]>("dismissCandidate", {
+          id: v.id,
+          candidate: v.id,
+          reviewKey: v.reviewKey,
+          opId: crypto.randomUUID(),
+        }),
+      );
+      if (selected === v.id) {
+        setSelected("");
+        scope();
+        setText("");
+      }
+    } catch (e) {
+      report((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -1366,14 +2102,30 @@ function Styles({
           {candidates.map((v) => (
             <div key={v.id} className="prefRow">
               <small>{v.title}</small>
-              <small>{l("说话人未经确认", "Speaker not verified")}</small>
-              {v.sample && (
-                <details>
-                  <summary>
-                    {l("核对转写原句", "Check original transcript")}
-                  </summary>
-                  <p>{v.sample}</p>
-                </details>
+              <small>
+                {v.origin === "manual"
+                  ? l("你已标注为本人发言", "You marked this as yours")
+                  : v.origin === "matcher"
+                    ? l("声纹匹配，请核对原句", "Voice match · check the quote")
+                    : l("说话人未经确认", "Speaker not verified")}
+              </small>
+              {v.scene && v.lang && (
+                <small>
+                  {t(v.scene)} · {v.lang === "zh" ? "中文" : "English"}
+                </small>
+              )}
+              {v.project && <small>{v.project}</small>}
+              {v.sources?.length ? (
+                <StyleSources sources={v.sources} l={l} />
+              ) : (
+                v.sample && (
+                  <details>
+                    <summary>
+                      {l("核对转写原句", "Check original transcript")}
+                    </summary>
+                    <p>{v.sample}</p>
+                  </details>
+                )
               )}
               <p>{v.text}</p>
               <div className="prefActions">
@@ -1381,6 +2133,8 @@ function Styles({
                   type="button"
                   onClick={() => {
                     setOld("");
+                    setMessage("");
+                    chooseReview(v.reviewKey);
                     setSelected(v.id);
                     setScene(v.scene || currentScene);
                     setLang(v.lang || outputLang);
@@ -1389,23 +2143,7 @@ function Styles({
                 >
                   {l("查看并编辑", "Review and edit")}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBusy(true);
-                    void native<Candidate[]>("dismissCandidate", { id: v.id })
-                      .then((rows) => {
-                        setCandidates(rows);
-                        if (selected === v.id) {
-                          setSelected("");
-                          scope();
-                          setText("");
-                        }
-                      })
-                      .catch((e: Error) => fail(e.message))
-                      .finally(() => setBusy(false));
-                  }}
-                >
+                <button type="button" onClick={() => void dismiss(v)}>
                   {l("忽略", "Dismiss")}
                 </button>
               </div>
@@ -1424,16 +2162,24 @@ function Styles({
                     ? "中文"
                     : "English"
                   : l("中英文", "Both languages")}
-                {(!v.scene || currentScene === v.scene) &&
-                (!v.lang || outputLang === v.lang)
-                  ? l(" · 当前适用", " · Active")
-                  : l(" · 当前不适用", " · Inactive")}
+                {v.active === false
+                  ? l(" · 已暂停", " · Paused")
+                  : (!v.scene || currentScene === v.scene) &&
+                      (!v.lang || outputLang === v.lang)
+                    ? l(" · 当前适用", " · Active")
+                    : l(" · 当前不适用", " · Inactive")}
               </small>
               <p>{v.text}</p>
+              {v.project && <small>{v.project}</small>}
+              {!!v.sources?.length && (
+                <StyleSources sources={v.sources} l={l} />
+              )}
               <div className="prefActions">
                 <button
                   type="button"
                   onClick={() => {
+                    setMessage("");
+                    setEditing(v);
                     setSelected("");
                     setOld(v.text);
                     setText(v.text);
@@ -1442,6 +2188,40 @@ function Styles({
                 >
                   {t("editPreference")}
                 </button>
+                {v.uid && v.derived && !v.active && !!v.sources?.length && (
+                  <button
+                    type="button"
+                    onClick={() => void control(v, "resume")}
+                  >
+                    {l("恢复", "Resume")}
+                  </button>
+                )}
+                {v.uid &&
+                  (v.derived && !v.active ? (
+                    <ConfirmAction
+                      l={l}
+                      label={l("转为手填", "Make independent")}
+                      title={l(
+                        "转为手填并恢复使用？",
+                        "Resume as a manual preference?",
+                      )}
+                      hint={l(
+                        "将与原会议脱钩，不再随原句更正或删除而停用。",
+                        "This rule will no longer follow source changes or deletion.",
+                      )}
+                      confirm={l("确认转为手填", "Confirm")}
+                      onConfirm={() => void control(v, "detach")}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void control(v, v.active ? "pause" : "resume")
+                      }
+                    >
+                      {v.active ? l("暂停", "Pause") : l("恢复", "Resume")}
+                    </button>
+                  ))}
                 <ConfirmAction
                   l={l}
                   label={t("forgetPreference")}
@@ -1454,6 +2234,68 @@ function Styles({
             </div>
           ))}
         </div>
+      )}
+      {message && <p role="alert">{message}</p>}
+      {!!conflicts.length && (
+        <Sheet
+          title={l("选择发言偏好", "Choose a speaking preference")}
+          back={l("返回", "Back")}
+          close={() => setConflicts([])}
+          variant="mePanel"
+        >
+          <section className="meSummary">
+            <strong>{l("当前使用", "Currently active")}</strong>
+            {conflicts.map((v) => (
+              <p key={v.uid}>{v.text}</p>
+            ))}
+          </section>
+          <section className="meSummary">
+            <strong>{l("准备采用", "New preference")}</strong>
+            <p>{text.trim()}</p>
+          </section>
+          <small>
+            {l(
+              "替换会暂停上面的原偏好。也可以返回修改场景或提示语言。",
+              "Replacing pauses the current preferences. You can also change the scenario or cue language.",
+            )}
+          </small>
+          <button
+            type="button"
+            className="stagePrimary"
+            onClick={() => void change(old, text.trim(), conflicts)}
+          >
+            {l("替换并暂停原偏好", "Replace and pause current")}
+          </button>
+          <button
+            type="button"
+            className="stageSecondary"
+            onClick={() => setConflicts([])}
+          >
+            {l("返回修改范围", "Change scope")}
+          </button>
+          <button
+            type="button"
+            className="stageSecondary"
+            onClick={() => {
+              const v = candidates.find(
+                (v) => v.id === selected && v.reviewKey === reviewKey,
+              );
+              if (v) void dismiss(v);
+              else {
+                setConflicts([]);
+                setOld("");
+                setText("");
+                setAdding(false);
+                setSelected("");
+                scope();
+              }
+            }}
+          >
+            {selected
+              ? l("保留原项并忽略建议", "Keep existing and dismiss")
+              : l("保留原项", "Keep existing")}
+          </button>
+        </Sheet>
       )}
       {adding || old || selected || text ? (
         <>

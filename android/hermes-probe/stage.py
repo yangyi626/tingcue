@@ -1,14 +1,19 @@
 """Stage the current TingCue application under a separate verification package ID."""
+import argparse
 import json
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 from xml.etree import ElementTree as ET
 
 here = Path(__file__).resolve().parent
 root = here.parent.parent
-stage = Path(sys.argv[1]).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("directory", type=Path)
+parser.add_argument("--self-test-launcher", action="store_true",
+                    help="Build a developer-only APK that runs the Hermes probe at launch")
+args = parser.parse_args()
+stage = args.directory.resolve()
 if stage == root or stage in root.parents or root in stage.parents:
     raise ValueError("Choose a staging directory outside the repository")
 
@@ -65,12 +70,20 @@ ET.register_namespace("android", ns)
 manifest = ET.parse(src / "AndroidManifest.xml")
 application = manifest.find("application")
 application.set(f"{{{ns}}}name", ".HermesApplication")
-application.set(f"{{{ns}}}label", "TingCue Hermes Probe")
+application.set(f"{{{ns}}}label", "TingCue Hermes Probe" if args.self_test_launcher else "TingCue")
 original = application.find(f"activity[@{{{ns}}}name='.MainActivity']")
 launcher = original.find("intent-filter")
-original.remove(launcher)
-probe = ET.SubElement(application, "activity", {
-    f"{{{ns}}}name": ".ProbeActivity", f"{{{ns}}}exported": "true",
-})
-probe.append(launcher)
+if args.self_test_launcher:
+    original.remove(launcher)
+    probe = ET.SubElement(application, "activity", {
+        f"{{{ns}}}name": ".ProbeActivity", f"{{{ns}}}exported": "true",
+    })
+    probe.append(launcher)
+else:
+    # Keep explicit shortcuts saved by older launchers working after an in-place upgrade.
+    # The alias has no launcher filter and runs MainActivity without loading Python.
+    ET.SubElement(application, "activity-alias", {
+        f"{{{ns}}}name": ".ProbeActivity", f"{{{ns}}}exported": "true",
+        f"{{{ns}}}targetActivity": ".MainActivity",
+    })
 manifest.write(src / "AndroidManifest.xml", encoding="utf-8")

@@ -21,7 +21,7 @@ class PreparedVoiceTest {
     private val first = "先保留离线验票。"
     private val second = "暂不开通退款。"
 
-    private fun register(quote: String = "保留离线验票"): String {
+    private fun register(quote: String = "保留离线验票", personalized: Boolean = false): String {
         val draft =
             obj(
                 "questions" to
@@ -42,7 +42,7 @@ class PreparedVoiceTest {
                         )
                     )
             )
-        return cache.register(cache.clear(), draft, listOf(ref)).getString("draftId")
+        return cache.register(cache.clear(), draft, listOf(ref), personalized).getString("draftId")
     }
 
     @Test
@@ -360,6 +360,20 @@ class PreparedVoiceTest {
     }
 
     private fun audio() = ByteArray(9600) { 32 }
+
+    @Test
+    fun optingOutRejectsAnAlreadyPreparedPersonalizedScriptButKeepsPlainQuotes() {
+        for (personalized in listOf(false, true)) {
+            val draft = register(personalized = personalized)
+            cache.confirm(draft) { _, _ -> audio() }
+            val offered = cache.eligible(listOf(ref), "预算减半保留什么？")
+            assertEquals(2, offered.size)
+            cache.startSession(skipPersonal = true)
+            assertEquals(if (personalized) null else draft, cache.readyId())
+            assertEquals(personalized, cache.eligible(listOf(ref), "预算减半保留什么？").isEmpty())
+            assertEquals(personalized, cache.match(first, offered) == null)
+        }
+    }
 
     @Test
     fun onlyConfirmedAudioAndCurrentEvidenceCanMatch() {

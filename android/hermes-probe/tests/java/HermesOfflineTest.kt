@@ -46,6 +46,22 @@ class HermesOfflineTest {
                                 .call(app.runtime(root).absolutePath, root.absolutePath)
                             val unsupported = "I prefer a calm tone"
                             ns.callAttr("get", "expected").call(unsupported, "NONE")
+                            var checked = 0
+                            val denied = runCatching {
+                                app.runStyle(
+                                    unsupported,
+                                    "en",
+                                    root,
+                                    {
+                                        checked++
+                                        false
+                                    },
+                                ) {
+                                    "offline-test"
+                                }
+                            }
+                            assertTrue(denied.isFailure)
+                            assertEquals(1, checked)
                             val failed =
                                 runCatching {
                                         app.runStyle(unsupported, "en", root) { "offline-test" }
@@ -54,8 +70,8 @@ class HermesOfflineTest {
                             assertEquals("styleUnavailable", failed?.message)
                         }
                         val id = db.start("QA", lang, scene = "briefing", styleConsent = 3L)
-                        db.line(id, "room", "EXCLUDED_MEETING_CONTENT")
-                        db.line(id, "room", example)
+                        db.roomLine(id, "EXCLUDED_MEETING_CONTENT", identity = Identity.SELF)
+                        db.roomLine(id, example, identity = Identity.SELF)
                         db.finish(id)
                         db.saveArchive(
                             db.pending().single { it.id == id },
@@ -65,9 +81,10 @@ class HermesOfflineTest {
                         ns.callAttr("get", "expected").call(example, reply)
                         val start = SystemClock.elapsedRealtime()
                         assertTrue(
-                            processStyle(db, 3L, id, { true }, { true }) { text, language ->
+                            processStyle(db, 3L, id, { true }, { true }) { text, language, authorize
+                                ->
                                 assertEquals(example, text)
-                                app.runStyle(text, language, root) { "offline-test" }
+                                app.runStyle(text, language, root, authorize) { "offline-test" }
                             }
                         )
                         durations.add(SystemClock.elapsedRealtime() - start)

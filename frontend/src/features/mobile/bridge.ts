@@ -1,5 +1,8 @@
 import type { Language, Scenario } from "../../shared/types";
 export interface MobileRef {
+  takeaways?: string;
+  updated?: number;
+  citation?: { offset: number; length: number };
   id: string;
   title: string;
   text: string;
@@ -8,6 +11,27 @@ export interface MobileRef {
 }
 export interface MobileState {
   version?: string;
+  preview?: boolean;
+  personal?: boolean;
+  styleReview?: boolean;
+  sourceDeletion?: boolean;
+  diagnosticHistory?: boolean;
+  imageImport?: boolean;
+  cloudOcr?: boolean;
+  recordOnly?: boolean;
+  knowledgeHub?: boolean;
+  scan?:
+    | { mediaSeconds?: number; ticket: string; pages: number[]; total: number }
+    | { mediaSeconds?: number; page: number; total: number; stopping: boolean }
+    | null;
+  imageRefine?: boolean;
+  fileInsights?: boolean;
+  owner?: boolean;
+  meetingId?: string;
+  historyTrimmed?: boolean;
+  cueTurn?: number;
+  cueStatus?: string | null;
+  cueIssue?: "balance" | "busy" | "noKey" | "keyDenied" | "voiceNetwork" | null;
   quoteRequested?: number;
   quoteReady?: number;
   quoteStatus?: "IDLE" | "READY" | "FAILED" | "CANCELLED" | null;
@@ -41,6 +65,7 @@ export interface MobileState {
   scene: Scenario;
   pinned: string;
   revision: number;
+  usageRevision?: number;
   hermes?: boolean;
   styleOptIn?: boolean;
   working: number;
@@ -92,4 +117,22 @@ export function native<T>(
     pending.set(id, { resolve: (v) => resolve(v as T), reject });
     window.TingCueNative.call(id, method, JSON.stringify(args));
   });
+}
+
+// Offline previews have no native storage, microphone or remote credentials.
+// Older previews only identify themselves by the version label.
+export async function mobileState(): Promise<MobileState> {
+  const state = await native<MobileState>("state");
+  if (!state.preview && state.version !== "UI Preview") return state;
+  return {
+    ...state,
+    preview: true,
+    key: false,
+    owner: false,
+    personal: false,
+    hermes: false,
+    styleOptIn: false,
+    imageImport: false,
+    fileInsights: false,
+  };
 }

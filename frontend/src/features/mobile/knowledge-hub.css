@@ -1,0 +1,261 @@
+.mobileApp .modeSwitch button,
+.mobileApp .libraryTools .inlineActions.hubActions > button,
+.mobileApp .kmLink {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.mobileApp .modeSwitch button {
+  font-size: 14px;
+}
+.mobileApp .libraryTools .inlineActions.hubActions > button {
+  border: 0;
+  color: #243b64;
+  background: #fff;
+  border-radius: 14px;
+  min-height: 52px;
+}
+.hubActions > button svg {
+  color: #3262de;
+}
+.hubActions > button:nth-of-type(3n + 1) svg {
+  color: #6e4df2;
+}
+.hubActions > button:nth-of-type(3n + 2) svg {
+  color: #007f79;
+}
+.hubActions .imageSaved {
+  grid-row: 3;
+}
+.localRecorder,
+.mapEmpty {
+  text-align: center;
+  padding: 40px 12px 24px;
+  color: var(--ink);
+}
+.localSymbol {
+  margin: 12px auto 34px;
+  width: 98px;
+  height: 98px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #78ceff, #2c57fa 70%);
+  box-shadow:
+    0 0 0 10px #ffffff90,
+    0 0 0 18px #ffffff52,
+    0 10px 28px #415dea30;
+  color: white;
+}
+.localSymbol[data-running="true"] {
+  background: linear-gradient(145deg, #ff9a78, #e52f50);
+}
+.localRecorder h1 {
+  font-size: 21px;
+  margin: 0;
+}
+.localRecorder output {
+  display: block;
+  font-size: 48px;
+  letter-spacing: -0.04em;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  margin: 10px 0 24px;
+}
+.localRecorder p,
+.mapEmpty p,
+.km p {
+  font-size: 15px;
+  line-height: 1.7;
+  color: #41567a;
+  margin: 8px 0;
+}
+.localRecorder small {
+  display: block;
+  font-size: 13px;
+  color: #536887;
+}
+.mobileApp .localRecorder .stagePrimary,
+.mobileApp .mapEmpty .stagePrimary {
+  margin: 32px auto 0;
+  width: min(100%, 420px);
+  min-height: 56px;
+}
+.km {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.kmCanvas,
+.kmFact {
+  background: white;
+  border-radius: 20px;
+  padding: 18px 14px;
+  overflow-wrap: anywhere;
+}
+.kmCanvas {
+  background:
+    radial-gradient(#dbe6f8 0.85px, transparent 1px) 0 0 / 14px 14px,
+    #f9fbff;
+  border: 1px solid white;
+}
+.kmCanvas > svg {
+  width: 100%;
+  display: block;
+  height: 46px;
+}
+.mobileApp .kmRoot {
+  display: grid;
+  max-width: 84%;
+  margin: auto;
+  gap: 3px;
+  line-height: 1.4;
+  padding: 10px 24px;
+  background: linear-gradient(115deg, #3169fc, #384fe5);
+  border: 0;
+  color: white;
+  border-radius: 18px;
+  box-shadow: 0 5px 14px #3452d52e;
+  font-size: 17px;
+}
+.kmRoot small {
+  font-size: 11px;
+  color: #e2ecff;
+}
+.kmLeaves,
+.kmPages,
+.kmCaption {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+}
+.mobileApp .kmLeaves button {
+  flex: 1;
+  min-width: 0;
+  margin: 0 3px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  color: #20385c;
+  padding: 10px 5px;
+  line-height: 1.5;
+  background: white;
+  border: 1px solid #dbe4f6;
+  border-radius: 13px;
+  font-size: 13px;
+}
+.kmLeaves button svg {
+  color: #4470df;
+}
+.kmLeaves span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.mobileApp .kmLeaves [aria-pressed="true"] {
+  border-color: #3563ec;
+  background: #ecf3ff;
+}
+.kmCaption {
+  align-items: center;
+  gap: 10px;
+  padding: 6px 3px 0;
+}
+.kmCaption span {
+  font-size: 13px;
+  flex: none;
+  color: #536887;
+}
+.kmFact h3 {
+  font-size: 16px;
+  line-height: 1.65;
+  margin: 0;
+}
+.kmCaption strong,
+.kmLink span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mobileApp .kmPages button,
+.mobileApp .kmLink {
+  background: none;
+  color: #315bc8;
+  min-height: 44px;
+  text-align: left;
+  font-size: 13px;
+  border: 0;
+  padding: 0 3px;
+}
+.mobileApp .kmLink {
+  justify-content: flex-start;
+  max-width: 100%;
+}
+.kmLink svg {
+  flex: none;
+}
+.kmFact .kmLink {
+  border-top: 1px solid #e9eef7;
+  width: 100%;
+  margin: 14px 0 -8px;
+  border-radius: 0;
+}
+.logicLines:not(:empty) {
+  display: grid;
+  gap: 7px;
+  font-size: 14px;
+  color: #354867;
+  line-height: 1.6;
+  margin-top: 12px;
+  font-weight: 400;
+}
+.logicLines > span {
+  display: grid;
+  grid-template-columns: 4.6em minmax(0, 1fr);
+  gap: 8px;
+}
+.logicLines b {
+  color: #506ca2;
+  font-size: 13px;
+  font-weight: 550;
+}
+.logicReview {
+  margin: 10px 0;
+}
+.logicReview summary {
+  cursor: pointer;
+  color: #244fc7;
+  font-size: 14px;
+  line-height: 2;
+}
+.logicReview label {
+  display: grid;
+  gap: 4px;
+  color: #40557b;
+  font-size: 13px;
+  margin: 8px 0;
+}
+.mobileApp .logicReview input {
+  min-width: 0;
+  border-radius: 10px;
+  padding: 10px;
+  background: white;
+  border: 1px solid #dae5f7;
+}
+
+.mobileApp .libraryTools .inlineActions.hubActions > button:first-child {
+  background: white;
+  color: #243b64;
+}
+.mobileApp .modeSwitch {
+  margin-bottom: 0;
+}
+.mobileApp .modeSwitch + .mobileCue .readyIntro {
+  padding-block: 0;
+}

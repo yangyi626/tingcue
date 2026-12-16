@@ -70,13 +70,15 @@ test("scene and reply language sheets support dismissal, keyboard and shared sel
   await language.click();
   await sheet.getByRole("radio", { name: "English" }).click();
   await expect(language).toContainText("英文");
-  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "我的", exact: true }).click();
+  await page.getByRole("button", { name: /表达习惯/ }).click();
   await expect(language).toHaveCount(0);
   await expect(scene).toHaveCount(0);
   await expect(page.getByRole("button", { name: "适用场景" })).toHaveCount(0);
   await page.getByRole("button", { name: "添加发言偏好" }).click();
   await expect(page.getByRole("button", { name: "适用场景" })).toBeVisible();
   await page.getByRole("button", { name: "取消" }).click();
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "聆听", exact: true }).click();
   await expect(language).toContainText("英文");
   await expect(page.locator(".mobileApp select")).toHaveCount(0);
@@ -120,4 +122,34 @@ test("search, select and reopen a note, cancel and confirm removal", async ({
   await remove.click();
   await sheet.getByRole("button", { name: "确认删除" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-remove", "0");
+});
+
+test("reader focus stays aligned with the selected option as a sheet opens", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.evaluate(() => {
+    document.addEventListener("animationstart", (event) => {
+      if (!(event.target instanceof HTMLDialogElement) || event.pseudoElement)
+        return;
+      const selected = event.target.querySelector('[aria-checked="true"]');
+      if (!(selected instanceof HTMLButtonElement)) return;
+      const top = selected.getBoundingClientRect().top;
+      const active = document.activeElement === selected;
+      event.target.addEventListener(
+        "animationend",
+        () => {
+          selected.dataset.anchored = String(
+            active && Math.abs(selected.getBoundingClientRect().top - top) < 1,
+          );
+        },
+        { once: true },
+      );
+    });
+  });
+  await page.getByRole("button", { name: "AI 回复语言" }).click();
+  const selected = page.getByRole("radio", { checked: true });
+  await expect(selected).toHaveAttribute("data-anchored", "true", {
+    timeout: 2000,
+  });
 });

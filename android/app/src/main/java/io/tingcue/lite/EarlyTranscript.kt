@@ -6,6 +6,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 
 /**
  * One tentative ASR per utterance. Only the decoder owns the pending ticket. Network workers cannot
@@ -25,11 +26,12 @@ internal class EarlyTranscript(
     }
 
     class Ticket(
+        private val network: Executor,
         val samples: Int,
         val accelerated: Boolean = false,
         val shortDigital: Boolean = false,
         val beforeVadRelease: Boolean = false,
-    ) {
+    ) : Runnable {
         var sparseSamples = 0
             private set
 
@@ -86,9 +88,49 @@ internal class EarlyTranscript(
         @Volatile var completed: Long? = null
         lateinit var job: FutureTask<String>
 
+        // The final segment can arrive while this upload is still queued or running.
+        // Let the worker finish that turn instead of blocking a second ASR worker on get().
+        private var continuation: Runnable? = null
+
+        enum class Dispatch {
+            ATTACHED,
+            SCREEN,
+            UPLOAD,
+        }
+
+        private var finished: Dispatch? = null
+
+        @Synchronized
+        fun dispatch(next: Runnable): Dispatch {
+            finished?.let {
+                return it
+            }
+            check(continuation == null)
+            continuation = next
+            return Dispatch.ATTACHED
+        }
+
+        override fun run() {
+            job.run()
+            // Decide off the UI thread. Failed uploads may need a retry, and disputed
+            // amounts must still use the original PCM on the ASR pool.
+            val ready =
+                try {
+                    !BudgetCheck.needsCheck(result().trim())
+                } catch (_: Exception) {
+                    false
+                }
+            val next =
+                synchronized(this) {
+                    finished = if (ready) Dispatch.SCREEN else Dispatch.UPLOAD
+                    continuation.also { continuation = null }
+                }
+            next?.run()
+        }
+
         fun cancel() {
             token.cancel()
-            job.cancel(false)
+            if (job.cancel(false)) (network as? ThreadPoolExecutor)?.remove(this)
         }
 
         fun canRetry(error: Exception, now: Long = SystemClock.elapsedRealtime()): Boolean =
@@ -176,6 +218,7 @@ internal class EarlyTranscript(
         val pcm = asrInput(snapshot())
         val ticket =
             Ticket(
+                network,
                 pcm.size / 2,
                 accelerated = settled && silence < 2560,
                 shortDigital = brief,
@@ -187,7 +230,7 @@ internal class EarlyTranscript(
             transcribe(pcm, ticket.token).also { ticket.completed = SystemClock.elapsedRealtime() }
         }
         try {
-            network.execute(ticket.job)
+            network.execute(ticket)
             pending = ticket
         } catch (_: RejectedExecutionException) {
             // No speculative capacity. The final utterance still uses the normal ASR path.

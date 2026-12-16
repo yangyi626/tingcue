@@ -35,7 +35,33 @@ def private_logging(profile):
         logging.disable(level)
 
 
-def extract(runtime, directory, api_key, sample, lang):
+@contextlib.contextmanager
+def single_request(authorize):
+    # Python calls are serialized by HermesApplication. Guard the transport
+    # used by the bundled synchronous SDK, including its internal retries.
+    import httpx
+    send = httpx.Client.send
+    attempted = False
+
+    def guarded(client, request, **kwargs):
+        nonlocal attempted
+        if (attempted or request.method != "POST"
+                or str(request.url) != "https://api.deepseek.com/v1/chat/completions"):
+            return httpx.Response(400, request=request, json={"error": "unavailable"})
+        attempted = True
+        if authorize is not None and not authorize.getAsBoolean():
+            return httpx.Response(400, request=request, json={"error": "unavailable"})
+        kwargs["follow_redirects"] = False
+        return send(client, request, **kwargs)
+
+    httpx.Client.send = guarded
+    try:
+        yield
+    finally:
+        httpx.Client.send = send
+
+
+def extract(runtime, directory, api_key, sample, lang, authorize=None):
     runtime = Path(str(runtime))
     base = Path(str(directory))
     for folder in ("upstream", "deps"):
@@ -48,7 +74,7 @@ def extract(runtime, directory, api_key, sample, lang):
         previous = os.environ.get("HERMES_HOME")
         try:
             os.environ["HERMES_HOME"] = profile
-            with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink), private_logging(profile):
+            with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink), private_logging(profile), single_request(authorize):
                 from run_agent import AIAgent
 
                 agent = AIAgent(

@@ -21,6 +21,11 @@ class ListeningService : Service() {
             tc.meeting.stop()
             return START_NOT_STICKY
         }
+        if (tc.erasing) {
+            tc.startingMeeting = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel("listening", "TingCue", NotificationManager.IMPORTANCE_LOW)
@@ -40,13 +45,18 @@ class ListeningService : Service() {
                 PendingIntent.FLAG_IMMUTABLE,
             )
         val en = tc.settings.getString("ui", "zh") == "en"
+        val local = intent?.getBooleanExtra("recordOnly", false) == true
         val notification =
             Notification.Builder(this, "listening")
                 .setSmallIcon(io.tingcue.lite.R.drawable.mic)
                 .setContentTitle("TingCue Lite")
-                .setContentText(if (en) "Listening to this meeting" else "正在聆听本场会话")
+                .setContentText(
+                    if (local) (if (en) "Recording on this device" else "正在本机录音")
+                    else if (en) "Listening to this meeting" else "正在聆听本场会话"
+                )
                 .setOngoing(true)
                 .setContentIntent(open)
+                .setOnlyAlertOnce(true)
                 .addAction(
                     Notification.Action.Builder(null, if (en) "End" else "结束会话", end).build()
                 )
@@ -54,13 +64,36 @@ class ListeningService : Service() {
         if (Build.VERSION.SDK_INT >= 30)
             startForeground(7, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         else startForeground(7, notification)
-        tc.meeting.start(
-            intent?.getBooleanExtra("keepAudio", false) == true,
-            intent?.getStringArrayExtra("quoteTickets")?.toList().orEmpty(),
-            denoise = intent?.getBooleanExtra("denoise", false) == true,
-        ) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        // Keep the reservation until Meeting has entered connecting.
+        try {
+            tc.meeting.start(
+                intent?.getBooleanExtra("keepAudio", false) == true,
+                intent?.getStringArrayExtra("quoteTickets")?.toList().orEmpty(),
+                skipPersonal = intent?.getBooleanExtra("skipPersonal", false) == true,
+                temporaryRole = intent?.getStringExtra("role").orEmpty(),
+                denoise = intent?.getBooleanExtra("denoise", false) == true,
+                localOnly = local,
+                onSaving = {
+                    // Notification permission can be denied without affecting the local save.
+                    runCatching {
+                        val saving =
+                            Notification.Builder.recoverBuilder(this, notification)
+                                .setContentText(
+                                    if (local) (if (en) "Saving recording" else "正在保存录音")
+                                    else if (en) "Saving transcript" else "正在保存转写"
+                                )
+                                .setActions()
+                                .build()
+                        nm.notify(7, saving)
+                    }
+                },
+            ) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        } finally {
+            tc.startingMeeting = false
+            if (tc.meeting.phase == "idle") tc.resumeStyles()
         }
         return START_NOT_STICKY
     }

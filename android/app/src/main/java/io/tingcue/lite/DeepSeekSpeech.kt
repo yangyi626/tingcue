@@ -108,10 +108,12 @@ internal class DeepSeekSpeech(
         session: SessionVoice? = null,
         replyAudio: ReplyAudio? = null,
         pickup: ((Generation, Long) -> PreparedVoice.Clip?)? = null,
+        authorized: () -> Boolean = { true },
         finished: (String?) -> Unit,
     ) {
         stop()
         val token = generation
+        fun active() = token == generation && authorized()
         val request = Generation()
         remoteToken = request
         val submitted = SystemClock.elapsedRealtime()
@@ -120,7 +122,7 @@ internal class DeepSeekSpeech(
             var response: okhttp3.Response? = null
             var timeout: ScheduledFuture<*>? = null
             try {
-                if (token != generation) return@execute
+                if (!active()) return@execute
                 if (SystemClock.elapsedRealtime() >= expiresAt) {
                     finished("expired")
                     return@execute
@@ -134,7 +136,7 @@ internal class DeepSeekSpeech(
                         ?: if (prior == null && bundled == null)
                             pickup?.invoke(request, minOf(expiresAt, submitted + 100L))
                         else null
-                if (token != generation) return@execute
+                if (!active()) return@execute
                 if (request.cancelled || SystemClock.elapsedRealtime() >= expiresAt) {
                     finished("expired")
                     return@execute
@@ -170,6 +172,7 @@ internal class DeepSeekSpeech(
                                 )
                         }
                         metrics?.request(TurnStage.TTS, request.timing)
+                        if (!active()) return@execute
                         response = stream(text, request)
                         pcmChunks(checkNotNull(response.body).byteStream(), copy) {
                                 metrics?.mark(TurnStep.FIRST_PACKET)
@@ -179,12 +182,12 @@ internal class DeepSeekSpeech(
                 var initial: FloatArray
                 var onset: Int
                 do {
-                    if (token != generation) return@execute
+                    if (!active()) return@execute
                     check(chunks.hasNext()) { "voiceFailed" }
                     initial = chunks.next()
                     onset = initial.indexOfFirst { kotlin.math.abs(it) > 0.001f }
                 } while (onset < 0)
-                if (token != generation) return@execute
+                if (!active()) return@execute
                 onAudioReady(submitted, SystemClock.elapsedRealtime())
                 val skip = (onset - rate / 40).coerceAtLeast(0)
                 val sink = openTrack(rate)
@@ -195,8 +198,7 @@ internal class DeepSeekSpeech(
                 // non-silent frame independently until it plays or the cue expires.
                 // Called under the same lock as stop, replacement and release.
                 fun observe() {
-                    if (announced || request.cancelled || token != generation || playing !== sink)
-                        return
+                    if (announced || request.cancelled || !active() || playing !== sink) return
                     if (sink.playbackHeadPosition > onset - skip) {
                         announced = true
                         timeout?.cancel(false)
@@ -234,7 +236,7 @@ internal class DeepSeekSpeech(
                     }
                 }
                 synchronized(this) {
-                    if (token != generation) return@execute
+                    if (!active()) return@execute
                     if (request.cancelled || SystemClock.elapsedRealtime() >= expiresAt) {
                         finished("expired")
                         return@execute
@@ -253,10 +255,10 @@ internal class DeepSeekSpeech(
                 var samples = initial
                 var offset = skip
                 while (true) {
-                    if (token != generation) return@execute
+                    if (!active()) return@execute
                     checkPlayback()
                     var progress = SystemClock.elapsedRealtime()
-                    while (offset < samples.size && token == generation) {
+                    while (offset < samples.size && active()) {
                         checkPlayback()
                         val n =
                             sink.write(
@@ -276,7 +278,7 @@ internal class DeepSeekSpeech(
                             progress = SystemClock.elapsedRealtime()
                         }
                     }
-                    if (token != generation) return@execute
+                    if (!active()) return@execute
                     checkPlayback()
                     val more = chunks.hasNext()
                     checkPlayback()
@@ -284,18 +286,18 @@ internal class DeepSeekSpeech(
                     samples = chunks.next()
                     offset = 0
                 }
-                if (token != generation) return@execute
+                if (!active()) return@execute
                 check(frames > 0) { "voiceFailed" }
                 val deadline =
                     SystemClock.elapsedRealtime() +
                         2500 +
                         (frames - sink.playbackHeadPosition).coerceAtLeast(0) * 1000L / rate
-                while (sink.playbackHeadPosition < frames && token == generation) {
+                while (sink.playbackHeadPosition < frames && active()) {
                     checkPlayback()
                     check(SystemClock.elapsedRealtime() < deadline) { "audioFailed" }
                     Thread.sleep(8)
                 }
-                if (token == generation) {
+                if (active()) {
                     checkPlayback()
                     if (copy != null && announced) session?.played(text, copy)
                     finished(null)
@@ -305,17 +307,29 @@ internal class DeepSeekSpeech(
                     timeout?.cancel(false)
                     if (playing === track) playing = null
                 }
-                if (token == generation) {
+                if (active()) {
                     if (request.cancelled) {
                         finished("expired")
                         return@execute
                     }
                     val device =
-                        e.message == "audioFailed" ||
-                            (e is IllegalStateException && e.message != "voiceFailed") ||
-                            e is IllegalArgumentException
-                    metrics?.failed(if (device) TurnStage.PLAYBACK else TurnStage.TTS, e)
-                    finished(if (device) "audioFailed" else "voiceFailed")
+                        e.message != "noKey" &&
+                            (e.message == "audioFailed" ||
+                                (e is IllegalStateException && e.message != "voiceFailed") ||
+                                e is IllegalArgumentException)
+                    val stage = if (device) TurnStage.PLAYBACK else TurnStage.TTS
+                    metrics?.failed(stage, e)
+                    finished(
+                        when (failureReason(stage, e)) {
+                            "DEVICE" -> "audioFailed"
+                            "AUTH" -> if (e.message == "noKey") "noKey" else "keyDenied"
+                            "BALANCE" -> "balance"
+                            "RATE_LIMIT" -> "busy"
+                            "NETWORK",
+                            "TIMEOUT" -> "voiceNetwork"
+                            else -> "voiceFailed"
+                        }
+                    )
                 }
             } finally {
                 timeout?.cancel(false)

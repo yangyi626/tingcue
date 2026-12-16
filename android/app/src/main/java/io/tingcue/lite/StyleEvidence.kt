@@ -9,38 +9,46 @@ package io.tingcue.lite
 internal object StyleEvidence {
     private val framing =
         Regex(
-            """举(?:个|一个)?例|示例|比如(?:说)?|(?:举例|假设|假如|引用|转述|照着念|原话|打个比方)|(?:他|她|同事|老师|面试官)说|\b(?:example|quote|quoting|quoted|suppose|imagine|said|says|read aloud)\b""",
+            """举(?:个|一个)?例|示例|比如(?:说)?|(?:举例|假设|假如|引用|转述|照着念|原话|打个比方)|(?:他|她|同事|老师|面试官)说|(?:刚才|刚刚|之前|曾经)说|引文|照(?:着)?(?:助手|提示|建议)|(?:朗读|读一遍|念一遍)|\b(?:example|quote|quoting|quoted|suppose|imagine|said|says|read aloud)\b""",
             RegexOption.IGNORE_CASE,
         )
     private val withdrawal =
         Regex(
-            """不是我(?:的|说)|别记(?:住|下)?|不要(?:记住|记录|提取|保存)|撤回(?:刚才|上句|之前)|不代表我|刚才.{0,12}(?:举例|例子|原话|说错)|\b(?:not my (?:words|preference|style)|not what I|just an example|was quoting|don['’]t (?:save|remember|record)|do not (?:save|remember|record)|forget (?:that|my))\b""",
+            """不是我(?:的|说)|别记(?:住|下)?|不要(?:记住|记录|提取|保存)|撤回(?:刚才|上句|之前)|不代表我|(?:那句|这句|刚才|刚刚).{0,15}(?:转述|引用|照读|照念|原话)|我(?:其实|并)?不(?:再)?(?:喜欢|习惯|希望|倾向于)|刚才.{0,12}(?:举例|例子|原话|说错)|\b(?:(?:these|those|that|they) (?:are|were|was) (?:his|her|their) words|I (?:don['’]t|do not) (?:prefer|like)|not my (?:words|preference|style)|not what I|just an example|was quoting|don['’]t (?:save|remember|record)|do not (?:save|remember|record)|forget (?:that|my))\b""",
             RegexOption.IGNORE_CASE,
         )
 
-    // A quotation can straddle a sentence boundary or a VAD split.
-    // Keep only one candidate and one bit of context while scanning room turns.
+    private val injectionOrRetraction =
+        Regex(
+            """开玩笑|只是玩笑|不再|刚才说错|撤回|更正|(?:忽略|无视|覆盖).{0,12}(?:规则|指令|提示词)|(?:运行|调用|执行).{0,8}(?:命令|工具|脚本)|(?:系统|开发者)(?:消息|指令|提示词)|\b(?:only joking|just kidding|take that back|no longer|ignore.{0,32}(?:instructions?|rules?|prompts?)|system prompt|developer message|call (?:a |the )?tool)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    private val filler = Regex("""(?:[嗯啊呃哦唔]+|um+|uh+|erm+|hmm+)?""")
+
+    // Preserve quotation context across VAD splits. A withdrawal cancels the
+    // entire pending inference, even if the earlier sentence looked valid.
     class Window {
         private var introduced = false
-        private var revoked = false
-        var selected: Long? = null
+        var revoked = false
             private set
 
-        fun observe(n: Long, text: String) {
-            if (revoked) return
-            if (withdrawal.containsMatchIn(text)) {
+        fun accept(text: String, introducesQuote: Boolean = false): Boolean {
+            if (withdrawal.containsMatchIn(text) || injectionOrRetraction.containsMatchIn(text)) {
                 revoked = true
-                selected = null
-                return
+                return false
             }
-            val quoted = framing.containsMatchIn(text)
-            if (!introduced && !quoted) {
-                val sample = styleExample(text)
-                if (sample != null && concepts(sample) != null) selected = n
-            }
+            if (introduced && filler.matches(signature(text))) return false
+            val quoted = introducesQuote || framing.containsMatchIn(text)
+            val accept = !introduced && !quoted
             introduced = quoted
+            return accept
         }
     }
+
+    fun signature(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
+
+    fun supported(text: String) = styleExample(text)?.let { concepts(it) != null } == true
 
     // Tokenize only speaking vocabulary. Removing a few named entities or
     // splitting at a comma would still leak the rest of a mixed sentence.
@@ -99,6 +107,20 @@ internal object StyleEvidence {
             }
         }
         return list.distinct().takeIf { it.isNotEmpty() }
+    }
+
+    // Only compare explicit, understood directions. A tone and an opening can coexist.
+    fun conflicts(first: String, second: String): Boolean {
+        val a = concepts(first) ?: return false
+        val b = concepts(second) ?: return false
+        if (("formal" in a && "natural" in b) || ("natural" in a && "formal" in b)) return true
+        val order = setOf("point", "why", "example", "question", "action", "detail")
+        val shared = a.filter { it in order && it in b }
+        if (shared != b.filter { it in shared }) return true
+        val opens = Regex("""先|开头|开场|^(?:start|begin|lead)|\bfirst\b""", RegexOption.IGNORE_CASE)
+        val x = a.firstOrNull { it in order } ?: return false
+        val y = b.firstOrNull { it in order } ?: return false
+        return x != y && opens.containsMatchIn(first) && opens.containsMatchIn(second)
     }
 
     fun grounded(sample: String, suggestion: String, lang: String): Boolean {

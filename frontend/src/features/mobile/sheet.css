@@ -255,15 +255,16 @@ html:has(.tcSheet[open]) {
   background: #d32b4c;
   color: white;
 }
-.mobileApp .tcSheet.reader .sheetHead {
+/* Nested confirmations and editors retain their own padding and close controls. */
+.mobileApp .tcSheet.reader > .sheetBody > .sheetHead {
   padding: 0 18px 14px;
   border-bottom: 1px solid var(--line);
 }
-.mobileApp .tcSheet.reader .sheetBody {
+.mobileApp .tcSheet.reader > .sheetBody {
   padding-inline: 0;
   gap: 0;
 }
-.mobileApp .tcSheet.reader .sheetClose {
+.mobileApp .tcSheet.reader > .sheetBody > .sheetHead > .sheetClose {
   width: auto;
   padding: 0 14px;
   border-radius: 14px;
@@ -314,10 +315,10 @@ html:has(.tcSheet[open]) {
   .tcSheet[open]::backdrop {
     animation: tcShade 0.16s ease-out;
   }
+  /* TalkBack anchors its focus ring at the first frame. Keep the sheet in place. */
   @keyframes tcIn {
     from {
       opacity: 0.3;
-      transform: translateY(28px);
     }
   }
   @keyframes tcShade {
@@ -360,4 +361,43 @@ html:has(.tcSheet[open]) {
 .mobileApp .tcSheet input:focus-visible {
   outline: 2px solid #3566ef;
   outline-offset: 1px;
+}
+
+.sourceDelete .sheetBody {
+  overflow-wrap: anywhere;
+}
+.sourceDelete dl {
+  background: #f3f6fd;
+  border-radius: 16px;
+  margin: 0;
+  padding: 6px 16px;
+}
+.sourceDelete dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 0;
+}
+.sourceDelete dl > div + div {
+  border-top: 1px solid var(--line);
+}
+.sourceDelete dd {
+  margin: 0;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sourceDelete .sourceEffects:empty {
+  display: none;
+}
+.sourceDelete p {
+  margin: 0;
+  line-height: 1.6;
+  font-size: 14px;
+}
+.sourceDelete .sourceEffects p + p {
+  margin-top: 6px;
+}
+.sourceDelete .sheetActions button:disabled {
+  opacity: 0.5;
 }

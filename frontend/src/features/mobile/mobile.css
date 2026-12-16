@@ -224,6 +224,7 @@
 
 .prefActions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -582,11 +583,21 @@
   background: #f6f7f8;
   font-size: 12px;
 }
+.diagnosticCard > .fieldBlock {
+  margin: 16px 0;
+}
+.diagnosticCard > details > summary {
+  min-height: 44px;
+  padding: 12px 0;
+  font-weight: 600;
+  color: #2855e5;
+}
 .diagnosticCard summary {
   cursor: pointer;
 }
 .diagnosticActions {
   display: flex;
+  justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
   margin-top: 15px;

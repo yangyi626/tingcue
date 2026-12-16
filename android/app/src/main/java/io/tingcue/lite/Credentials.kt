@@ -32,6 +32,12 @@ class Credentials(context: Context, name: String = "model") {
         return generator.generateKey()
     }
 
+    @Synchronized
+    internal fun erase() {
+        check(prefs.edit().clear().commit())
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
+    }
+
     fun configured() = prefs.contains("cipher")
 
     @Synchronized

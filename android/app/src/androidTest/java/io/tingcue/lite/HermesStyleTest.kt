@@ -35,7 +35,7 @@ class HermesStyleTest {
                 }
             assertTrue(proposed.contains("结论"))
             assertEquals(before, app.library.preferences())
-            app.library.line(id, "room", "我习惯先说结论，再用简短的一句话解释原因。")
+            app.library.roomLine(id, "我习惯先说结论，再用简短的一句话解释原因。", identity = Identity.SELF)
             app.library.finish(id)
             val p = app.library.pending().single { it.id == id }
             requireNotNull(app.library.saveArchive(p, "Synthetic QA", "Synthetic note"))

@@ -30,8 +30,8 @@ class StyleQueueTest {
 
     private fun receive(consent: Long? = activeConsent, text: String = statement): String {
         val id = db.start("周会", "zh", scene = "briefing", styleConsent = consent)
-        db.line(id, "room", "验收定在周五。")
-        db.line(id, "room", text + "。")
+        db.roomLine(id, "验收定在周五。", identity = Identity.SELF)
+        db.roomLine(id, text + "。", identity = Identity.SELF)
         db.line(id, "coach", "我喜欢先讲反例。")
         db.finish(id)
         return id
@@ -43,8 +43,11 @@ class StyleQueueTest {
     }
 
     private fun runOne(id: String = "", beforeReturn: () -> Unit = {}): Boolean =
-        processStyle(db, activeConsent ?: -1L, id, { it == activeConsent }, { idle }) { sample, lang
-            ->
+        processStyle(db, activeConsent ?: -1L, id, { it == activeConsent }, { idle }) {
+            sample,
+            lang,
+            authorize ->
+            check(authorize())
             calls++
             assertEquals(statement, sample)
             assertEquals("zh", lang)
@@ -172,8 +175,8 @@ class StyleQueueTest {
         assertNull(styleExample("I prefer a brief answer?"))
         assertNull(styleExample("我喜欢先说结论吗？"))
         val id = db.start("项目", "zh", scene = "speech", styleConsent = 7)
-        db.line(id, "room", statement + "。")
-        db.line(id, "room", "举例说，" + statement + "。")
+        db.roomLine(id, statement + "。", identity = Identity.SELF)
+        db.roomLine(id, "举例说，" + statement + "。", identity = Identity.SELF)
         db.line(id, "coach", "我喜欢发言时先讲故事。")
         db.finish(id)
         archive(id)
@@ -200,5 +203,292 @@ class StyleQueueTest {
         db.delete(a)
         assertTrue(db.search("验收", "东区").isEmpty())
         assertEquals(b, db.search("验收", "东区", browse = true).single().id)
+    }
+
+    @Test
+    fun historyContainsOnlyCurrentEvidenceAndNeverResurrectsDismissedText() {
+        val id = receive()
+        archive(id)
+        assertEquals(1, db.learningSummary(7).getInt("queued"))
+        assertTrue(runOne())
+        assertEquals(1, db.learningSummary(7).getInt("style"))
+        val entry = db.history(Long.MAX_VALUE, 7).getJSONObject(0)
+        assertEquals(statement, entry.getString("sample"))
+        assertEquals(proposed, entry.getString("text"))
+        assertEquals("style", entry.getString("review"))
+        assertEquals("briefing", entry.getString("scene"))
+        assertFalse(db.history(Long.MAX_VALUE, 8).toString().contains(statement))
+        db.dismissCandidate(id)
+        restart()
+        assertEquals(0, db.learningSummary(7).getInt("style"))
+        assertFalse(db.history(Long.MAX_VALUE, 7).toString().contains(proposed))
+        assertFalse(db.history(Long.MAX_VALUE, 7).toString().contains(statement))
+    }
+
+    @Test
+    fun offlineChecksAreDurableBoundedAndNeverBlockOtherJobs() {
+        val id = receive()
+        archive(id)
+        var clock = 1000L
+        fun offline() =
+            processStyle(db, 7, id, { true }, { true }, { false }, { clock }) { _, _, _ ->
+                error("network")
+            }
+        assertTrue(offline())
+        assertEquals(16000L, db.nextStyleRetry(7))
+        restart()
+        clock = 15999L
+        assertFalse(offline())
+        val second = receive()
+        archive(second)
+        assertTrue(runOne(second))
+        clock++
+        assertTrue(offline())
+        assertEquals(76000L, db.nextStyleRetry(7))
+        restart()
+        clock = 76000L
+        assertTrue(offline())
+        restart()
+        assertNull(db.nextStyleRetry(7))
+        assertFalse(runOne(id))
+        assertEquals(1, calls)
+        assertEquals(
+            listOf("retrying", "retrying", "offline"),
+            db.readRows("SELECT action FROM learning_event WHERE source=? ORDER BY id", id) {
+                it.getText(0)
+            },
+        )
+    }
+
+    @Test
+    fun meetingDuringPythonInitDefersWithoutClaimAndConsentIsRecheckedAtSend() {
+        val id = receive()
+        archive(id)
+        assertFalse(
+            processStyle(db, 7, id, { it == activeConsent }, { idle }) { _, _, send ->
+                idle = false
+                assertFalse(send())
+                // Meeting has ended by the time Python reports that it did not send.
+                idle = true
+                error("unavailable")
+            }
+        )
+        idle = true
+        restart()
+        assertNotNull(db.nextStyle(7, id))
+        assertFalse(
+            processStyle(db, 7, id, { it == activeConsent }, { idle }) { _, _, send ->
+                activeConsent = 8
+                db.clearCandidates(8)
+                assertFalse(send())
+                error("unavailable")
+            }
+        )
+        assertNull(db.nextStyle(7))
+        val next = receive()
+        archive(next)
+        assertTrue(
+            processStyle(db, 8, next, { true }, { true }) { _, _, send ->
+                assertTrue(send())
+                assertFalse(send())
+                proposed
+            }
+        )
+        assertEquals(1, db.candidates(8).length())
+    }
+
+    @Test
+    fun offlineRightBeforeTransportRecoversOnceAndStaleAttemptCannotClaim() {
+        val id = receive()
+        archive(id)
+        val first = checkNotNull(db.nextStyle(7, id))
+        var online = true
+        assertTrue(
+            processStyle(db, 7, id, { true }, { true }, { online }, { 1L }) { _, _, send ->
+                online = false
+                assertFalse(send())
+                error("unavailable")
+            }
+        )
+        assertFalse(db.claimStyle(first))
+        restart()
+        assertTrue(runOne(id))
+        assertNull(db.nextStyleRetry(7))
+        assertFalse(runOne(id))
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun reinstatingSameSpeakerCannotSaveOldResponseOrClaimNewRevision() {
+        val id = receive()
+        archive(id)
+        val old = checkNotNull(db.nextStyle(7, id))
+        assertTrue(
+            runOne(id) {
+                fun correct(rev: Long, who: String) {
+                    db.correctSpeaker(
+                        obj(
+                            "opId" to UUID.randomUUID().toString(),
+                            "meeting" to id,
+                            "n" to old.turn,
+                            "expectedRevision" to rev,
+                            "identity" to who,
+                        )
+                    )
+                }
+                correct(1, "OTHER")
+                correct(2, "SELF")
+                assertTrue(db.queueConfirmedTurn(id, old.turn, 3, 7))
+                assertFalse(db.claimStyle(old))
+            }
+        )
+        assertEquals(0, db.candidates(7).length())
+        assertEquals(3L, db.nextStyle(7, id)?.revision)
+        assertTrue(runOne(id))
+        assertEquals(1, db.candidates(7).length())
+    }
+
+    @Test
+    fun meetingAfterSendDiscardsResultAndLeavesOtherJobsForWhenIdle() {
+        val id = receive()
+        archive(id)
+        val second = receive()
+        archive(second)
+        assertTrue(runOne(id) { idle = false })
+        assertEquals(0, db.candidates(7).length())
+        assertFalse(runOne())
+        restart()
+        idle = true
+        assertFalse(runOne(id))
+        assertTrue(runOne(second))
+        assertEquals(2, calls)
+        assertEquals(second, db.candidates(7).getJSONObject(0).getString("id"))
+        assertEquals(1, db.candidates(7).length())
+    }
+
+    @Test
+    fun meetingAfterSendSuppressesStaleErrorsWithoutAnotherAttempt() {
+        val id = receive()
+        archive(id)
+        assertTrue(
+            runOne(id) {
+                idle = false
+                error("late")
+            }
+        )
+        restart()
+        idle = true
+        assertFalse(runOne())
+        assertEquals(1, calls)
+        assertEquals(0, db.history(Long.MAX_VALUE, 7).length())
+    }
+
+    @Test
+    fun shortMeetingInvalidatesTheWholeIdleWindowEvenAfterStop() {
+        val app = ctx.applicationContext as TingCue
+        val id = receive()
+        archive(id)
+        val window = app.styleWindow()
+        fun startAndStop() {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                app.startingMeeting = true
+                app.startingMeeting = false
+            }
+        }
+        assertFalse(
+            processStyle(db, 7, id, { true }, window) { _, _, send ->
+                startAndStop()
+                assertFalse(send())
+                error("aborted before transport")
+            }
+        )
+        assertNotNull(db.nextStyle(7, id))
+        assertTrue(
+            processStyle(db, 7, id, { true }, app.styleWindow()) { _, _, send ->
+                assertTrue(send())
+                startAndStop()
+                proposed
+            }
+        )
+        assertTrue(app.styleWindow()())
+        assertEquals(0, db.candidates(7).length())
+        restart()
+        assertNull(db.nextStyle(7, id))
+    }
+
+    private fun pauseAll(value: Boolean) {
+        val local = PersonalStore(ctx, db, java.io.File(ctx.cacheDir, name))
+        local.save(
+            obj(
+                "opId" to UUID.randomUUID().toString(),
+                "expectedRevision" to local.get().getLong("revision"),
+                "feature" to "paused",
+                "enabled" to value,
+            ),
+            true,
+        )
+    }
+
+    @Test
+    fun meetingStartedOnPauseCannotLearnWhenOfflineArchiveResumes() {
+        pauseAll(true)
+        val meeting = receive()
+        val decision = receive(text = "我做决定时先看交付风险")
+        restart()
+        pauseAll(false)
+        archive(meeting)
+        archive(decision)
+        restart()
+        assertNull(db.nextStyle(7, meeting))
+        assertTrue(db.rows("SELECT 1 FROM decision_signal") { true }.isEmpty())
+        assertNotNull(db.document(meeting))
+        val next = receive()
+        archive(next)
+        assertTrue(runOne(next))
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun pauseDuringMeetingRetiresItsLearningAuthorizationEvenIfResumedBeforeEnd() {
+        val before = receive()
+        archive(before)
+        val id = db.start("会议", "zh", scene = "briefing", styleConsent = 7L)
+        pauseAll(true)
+        db.roomLine(id, statement + "。", identity = Identity.SELF)
+        pauseAll(false)
+        db.finish(id)
+        archive(id)
+        restart()
+        assertNull(db.nextStyle(7, id))
+        assertNotNull(db.document(id))
+        assertTrue(runOne(before))
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun delayedManualRequestCannotQueueDuringGlobalPause() {
+        val id = receive(null)
+        archive(id)
+        val n =
+            db.rows("SELECT n FROM turns WHERE meeting=? AND role='room' ORDER BY n DESC", id) {
+                    it.getLong(0)
+                }
+                .first()
+        db.correctSpeaker(
+            obj(
+                "meeting" to id,
+                "n" to n,
+                "expectedRevision" to 1,
+                "identity" to "SELF",
+                "opId" to UUID.randomUUID().toString(),
+            )
+        )
+        pauseAll(true)
+        assertFalse(db.queueConfirmedTurn(id, n, 2L, 7))
+        restart()
+        pauseAll(false)
+        assertNull(db.nextStyle(7, id))
+        assertTrue(db.queueConfirmedTurn(id, n, 2L, 7))
+        assertTrue(runOne(id))
     }
 }

@@ -26,6 +26,7 @@ __pycache__/
 /.internal/
 *.env
 *.apk
+*.apk.sha256
 *.aab
 *.apks
 *.jks

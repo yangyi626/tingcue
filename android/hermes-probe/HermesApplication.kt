@@ -9,7 +9,10 @@ class HermesApplication : TingCue() {
     override val hasHermes = true
 
     override fun suggestStyle(sample: String, lang: String): String =
-        runStyle(sample, lang, filesDir, keys::read)
+        runStyle(sample, lang, filesDir, credential = keys::read)
+
+    override fun queuedStyle(sample: String, lang: String, authorize: () -> Boolean): String =
+        runStyle(sample, lang, filesDir, authorize, keys::read)
 
     // The application process is replaced when its APK changes. Only cache
     // the path to its immutable runtime, never an agent, profile or API key.
@@ -55,6 +58,7 @@ class HermesApplication : TingCue() {
         sample: String,
         lang: String,
         base: File,
+        authorize: () -> Boolean = { true },
         credential: () -> String,
     ): String =
         synchronized(Python::class.java) {
@@ -69,6 +73,7 @@ class HermesApplication : TingCue() {
                         credential(),
                         sample.take(1800),
                         lang,
+                        java.util.function.BooleanSupplier { authorize() },
                     )
                     .toString()
             require(

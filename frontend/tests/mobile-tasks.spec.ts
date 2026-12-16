@@ -57,7 +57,7 @@ test("tasks move between review, meeting and completion without mixing files int
     "聆听",
     "待办",
     "知识库",
-    "设置",
+    "我的",
   ]);
   await button("待办").click();
   await button("核对").click();
@@ -313,4 +313,107 @@ test("touch sort auto-scrolls, cancels safely and commits only on save", async (
   await tap("第 18 项");
   await tap("保存顺序");
   await expect(page.locator(".taskName").last()).toHaveText("待办 1");
+});
+
+test("a reviewed task jumps to the exact speaker, replays only on request and rejects stale quotes", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const doc = {
+      id: "review",
+      title: "排期评审",
+      kind: "meeting",
+      excerpt: "安排",
+    };
+    const tasks = [
+      {
+        id: "one",
+        title: "修改后的标题",
+        meeting: doc.id,
+        sourceTurn: 19,
+        sourceRevision: 2,
+        status: "open",
+        due: "",
+      },
+    ];
+    let reads = 0;
+    window.TingCueNative = {
+      call(id, method, payload) {
+        let value: unknown = null;
+        if (method === "state")
+          value = {
+            phase: "idle",
+            ui: "zh",
+            lang: "zh",
+            scene: "discussion",
+            topic: "",
+            cue: "",
+            delay: null,
+            refs: [],
+            pinned: "",
+            notice: "",
+            lines: [],
+            revision: 1,
+          };
+        if (method === "list") value = [doc];
+        if (method === "tasks") value = tasks;
+        if (method === "read") {
+          ++reads;
+          const speakers = Array.from({ length: 32 }, (_, i) => ({
+            n: i + 1,
+            revision: reads > 2 ? 3 : 2,
+            identity: i === 18 ? "SELF" : "OTHER",
+            origin: "manual",
+            text: i === 18 || i === 1 ? "我周五补排期" : "讨论事项 " + i,
+          }));
+          value = {
+            ...doc,
+            text: "摘要",
+            speakers,
+            recording:
+              reads === 1
+                ? {
+                    status: "ready",
+                    samples: 144000,
+                    turns: [
+                      { n: 2, text: "我周五补排期", start: 0, end: 24000 },
+                      {
+                        n: 19,
+                        text: "我周五补排期",
+                        start: 80000,
+                        end: 110000,
+                      },
+                    ],
+                  }
+                : undefined,
+          };
+        }
+        if (method === "playRecording")
+          document.body.dataset.replayed = JSON.parse(payload).ms.toString();
+        window.tingcueReply!({ id, value });
+      },
+    };
+  });
+  await page.goto("/");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("待办").click();
+  const source = page.getByRole("button", { name: /原句.*排期评审/ });
+  await source.click();
+  const focus = page.locator('.turnReview button[aria-current="true"]');
+  await expect(focus).toBeInViewport();
+  await expect(focus).toBeFocused();
+  await expect(focus.locator("strong")).toHaveText("我");
+  await expect(focus.locator("mark")).toHaveText("我周五补排期");
+  await expect(page.locator("body")).not.toHaveAttribute("data-replayed");
+  await button("回听这句").click();
+  await expect(page.locator("body")).toHaveAttribute("data-replayed", "4700");
+  await button("返回").click();
+  await source.click();
+  await expect(focus).toBeInViewport();
+  await expect(button("回听这句")).toHaveCount(0);
+  await button("返回").click();
+  await source.click();
+  await expect(page.getByText(/原句已更改或移除/)).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });

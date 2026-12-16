@@ -3,6 +3,7 @@ import type { Language } from "./types";
 import license from "../../../LICENSE?raw";
 import notice from "../../../NOTICE?raw";
 import reactLicense from "@notices/React-LICENSE.txt?raw";
+import markedLicense from "@notices/Marked-LICENSE.txt?raw";
 import components from "@notices/components.txt?raw";
 import "./license.css";
 
@@ -48,6 +49,8 @@ export function LicenseInfo({
         <pre tabIndex={0}>
           {embedded ? components + "\n" : ""}
           {reactLicense}
+          {"\n"}
+          {markedLicense}
         </pre>
       </details>
     </details>

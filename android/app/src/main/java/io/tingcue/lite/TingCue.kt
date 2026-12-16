@@ -2,6 +2,8 @@ package io.tingcue.lite
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.Executors
@@ -12,58 +14,147 @@ open class TingCue : Application() {
     open fun suggestStyle(sample: String, lang: String): String =
         agent.generate("style", obj("sample" to sample.take(1800)), lang)
 
+    @Volatile internal var revokingLearning = false
     val styleOptIn
-        get() = hasHermes && settings.getBoolean("styleOptIn", false)
+        get() = hasHermes && !revokingLearning && settings.getBoolean("styleOptIn", false)
 
     // Disabling and immediately re-enabling is a fresh opt-in. Do not
     // resurrect old results if a slow model or cleanup finishes afterwards.
     internal val styleConsent
         get() = settings.getLong("styleConsent", 0L)
 
-    // Room audio can include other speakers. Only propose a draft for review.
-    internal fun proposeStyle(meetingId: String = ""): Boolean =
-        processStyle(
+    // Only a confirmed absence of a network is retryable. An ambiguous provider
+    // failure after handing over a request must never cause another paid send.
+    private fun connected(): Boolean {
+        val network = getSystemService(ConnectivityManager::class.java)
+        val active = network.activeNetwork ?: return false
+        return network
+            .getNetworkCapabilities(active)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != false
+    }
+
+    internal open fun queuedStyle(sample: String, lang: String, authorize: () -> Boolean): String {
+        check(authorize()) { "styleUnavailable" }
+        return suggestStyle(sample, lang)
+    }
+
+    // A fast start/stop can leave the phase idle again before Python returns.
+    // Capture one uninterrupted idle period for the whole attempt.
+    @Volatile private var listeningEpoch = 0L
+    @Volatile
+    internal var startingMeeting = false
+        set(value) {
+            field = value
+            if (value) listeningEpoch++
+        }
+
+    internal fun styleWindow(): () -> Boolean {
+        val epoch = listeningEpoch
+        return { !startingMeeting && meeting.phase == "idle" && listeningEpoch == epoch }
+    }
+
+    internal fun proposeStyle(meetingId: String = ""): Boolean {
+        val epoch = contextFence.version
+        return processStyle(
             library,
             styleConsent,
             meetingId,
-            { epoch -> styleOptIn && styleConsent == epoch },
-            { meeting.phase == "idle" },
-            ::suggestStyle,
+            { consent ->
+                !erasing &&
+                    !contextFence.blocked &&
+                    contextFence.current(epoch) &&
+                    styleOptIn &&
+                    styleConsent == consent &&
+                    !library.allowed("paused")
+            },
+            styleWindow(),
+            online = ::connected,
+            propose = ::queuedStyle,
         )
+    }
 
-    // Called on the main thread after the archive pass, including an empty
-    // pass on restart. A second archive may finish while Hermes is still busy.
+    // Python unpack/import and model I/O must not consume a shared worker.
+    private val styleWorker =
+        Executors.newSingleThreadExecutor { job ->
+            Thread(
+                {
+                    android.os.Process.setThreadPriority(
+                        android.os.Process.THREAD_PRIORITY_BACKGROUND
+                    )
+                    job.run()
+                },
+                "tingcue-style",
+            )
+        }
     private var styleBusy = false
     private var styleRequested = false
+    private val retryStyle = Runnable { resumeStyles() }
 
-    private fun resumeStyles() {
-        if (!styleOptIn || meeting.phase != "idle") return
+    // Only one worker or wakeup. Persist the deadline so a process restart
+    // won't reset the cap. Never hold a SQLite lock while Hermes runs.
+    internal fun resumeStyles() {
+        main.removeCallbacks(retryStyle)
+        if (
+            erasing ||
+                startingMeeting ||
+                !styleOptIn ||
+                meeting.phase != "idle" ||
+                contextFence.blocked
+        )
+            return
         if (styleBusy) {
             styleRequested = true
             return
         }
         styleBusy = true
         styleRequested = false
-        io.execute {
+        val idle = styleWindow()
+        val consent = styleConsent
+        styleWorker.execute {
             var handled = false
+            var wake: Long? = null
             try {
-                handled = keys.configured() && proposeStyle()
-            } catch (_: Exception) {
-                message("styleUnavailable")
+                if (idle() && keys.configured() && !library.allowed("paused")) {
+                    handled = proposeStyle()
+                    if (!handled) wake = library.nextStyleRetry(styleConsent)
+                }
+            } catch (error: Exception) {
+                handled = error is StyleAnalysisFailure
+                main.post {
+                    if (idle() && styleOptIn && consent == styleConsent) {
+                        notice = "styleUnavailable"
+                        update()
+                    }
+                }
             } finally {
                 main.post {
                     styleBusy = false
-                    if (handled) {
+                    if (handled && idle() && styleOptIn && consent == styleConsent) {
                         documentRevision++
                         update()
                     }
                     if (handled || styleRequested) resumeStyles()
+                    else
+                        wake?.let {
+                            main.postDelayed(
+                                retryStyle,
+                                (it - System.currentTimeMillis()).coerceAtLeast(500L),
+                            )
+                        }
                 }
             }
         }
     }
 
     val library by lazy { Library(this) }
+    internal val contextFence = ContextFence()
+    internal val owner by lazy { EnrollmentController(this) }
+    internal val eraseJournal by lazy { EraseJournal(library) }
+    internal val diagnosticsArchive by lazy { DiagnosticArchive(library) }
+    internal val sourceDeletion by lazy { SourceDeletion(library) }
+    internal val eraseTickets by lazy { EraseTickets(library) }
+    @Volatile internal var erasing = false
+    internal val personal by lazy { PersonalStore(this, library) }
     val keys by lazy { Credentials(this) }
     val agent by lazy { Agent(keys) }
     val meeting by lazy { Meeting(this) }
@@ -73,8 +164,20 @@ open class TingCue : Application() {
     private var archiveRequested = false
     var listener: (() -> Unit)? = null
     var notice = ""
+    internal var fileImport: FileImport? = null
     var working = 0
     internal val preparedVoice = PreparedVoice()
+    // Main-thread only. Activity recreation must not reopen a file pending deletion.
+    internal val removingAudio = mutableSetOf<String>()
+
+    var usageRevision = 0L
+        private set
+
+    internal fun usageChanged() {
+        usageRevision++
+        update()
+    }
+
     var documentRevision = 0
         set(value) {
             if (field != value) preparedVoice.clear()
@@ -111,6 +214,21 @@ open class TingCue : Application() {
     fun errorCode(t: Throwable): String {
         val allowed =
             setOf(
+                "imageType",
+                "imageIncomplete",
+                "imageNoise",
+                "insightInvalid",
+                "insightFormat",
+                "CONFLICT",
+                "DUPLICATE_MEMORY",
+                "SOURCE_GONE",
+                "MIC_DENIED",
+                "KEYSTORE_UNAVAILABLE",
+                "UNSUPPORTED",
+                "LIMIT",
+                "STALE",
+                "BUSY",
+                "NO_SPACE",
                 "noKey",
                 "keyDenied",
                 "balance",
@@ -120,6 +238,16 @@ open class TingCue : Application() {
                 "noText",
                 "fileLarge",
                 "fileType",
+                "dataInvalid",
+                "linkInvalid",
+                "linkFailed",
+                "noAudio",
+                "mediaDuration",
+                "mediaFailed",
+                "noSpeech",
+                "ocrFailed",
+                "ocrIncomplete",
+                "importCancelled",
                 "styleLong",
                 "tooManyTasks",
                 "duplicateStyle",
@@ -137,7 +265,7 @@ open class TingCue : Application() {
 
     @Synchronized
     fun retryArchive() {
-        if (!keys.configured()) return
+        if (erasing || !keys.configured()) return
         if (archiving) {
             archiveRequested = true
             return
@@ -179,7 +307,11 @@ open class TingCue : Application() {
         }
     }
 
-    fun preparation(ticket: Long): org.json.JSONObject {
+    fun preparation(
+        ticket: Long,
+        skipPersonal: Boolean = false,
+        revision: Long = contextFence.version,
+    ): org.json.JSONObject {
         // Capture all settings before a slow request. Register rejects a stale draft.
         val topic = this.topic
         val pinned = this.pinned
@@ -188,14 +320,26 @@ open class TingCue : Application() {
         val refs =
             if (topic.isBlank() && pinned.isBlank()) library.recent()
             else library.search(topic, topic, pinned)
-        val draft = agent.preparation(topic, scene, lang, refs, library.preferencesFor(scene, lang))
-        return preparedVoice.register(ticket, draft, refs)
+        val preferences =
+            library.personalContext(scene, lang, topic, pinned, skip = skipPersonal).styles
+        val draft =
+            contextFence.request(revision) { token ->
+                agent.preparation(
+                    topic,
+                    scene,
+                    lang,
+                    refs,
+                    if (!contextFence.blocked) preferences else emptyList(),
+                    token,
+                )
+            } ?: error("stale")
+        return preparedVoice.register(ticket, draft, refs, personalized = preferences.isNotEmpty())
     }
 }
 
 private val personalStyle =
     Regex(
-        """我(?:更)?(?:习惯|希望|喜欢|倾向于).{0,28}(?:先说|先讲|先给|结论|开场|发言|回答|语气|表达|措辞)|\bI (?:prefer|like|usually)\b.{0,40}\b(?:speaking|answer|tone|lead with|start with|conclusion|brief|concise)\b""",
+        """我(?:在?(?:汇报|发言|回答|演讲)时)?(?:更)?(?:习惯|希望|喜欢|倾向于).{0,28}(?:先说|先讲|先给|结论|开场|发言|回答|语气|表达|措辞)|\bI (?:prefer|like|usually)\b.{0,40}\b(?:speaking|answer|tone|lead with|start with|conclusion|brief|concise)\b""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -214,28 +358,75 @@ internal fun styleExample(transcript: String): String? =
                 !quotedStyle.containsMatchIn(it)
         }
 
-// The claim is durable even if the network drops. Never silently bill a second
-// request for the same source. A later edit or opt-out invalidates the result.
+private class StyleAnalysisFailure : Exception("styleUnavailable")
+
+// Authorization runs at the transport boundary, after Python setup. No claim
+// survives a pre-send interruption, and a previously issued request is final.
 internal fun processStyle(
     library: Library,
     consent: Long,
     meetingId: String = "",
     permitted: (Long) -> Boolean,
     idle: () -> Boolean,
-    propose: (String, String) -> String,
+    online: () -> Boolean = { true },
+    now: () -> Long = System::currentTimeMillis,
+    propose: (String, String, () -> Boolean) -> String,
 ): Boolean {
     if (!permitted(consent) || !idle()) return false
-    val task = library.nextStyle(consent, meetingId) ?: return false
-    synchronized(library) {
-        if (!permitted(consent) || !idle() || !library.claimStyle(task)) return false
+    val task = library.nextStyle(consent, meetingId, now()) ?: return false
+    var handled = false
+    var issued = false
+    var declined = false
+    fun ready(send: Boolean): Boolean {
+        if (handled || !idle() || !permitted(consent)) return false
+        val available = online()
+        synchronized(library) {
+            if (handled || !idle() || !permitted(consent)) return false
+            if (task.sample.isBlank() || library.styleSource(task.id) != task.turn) {
+                handled = library.claimStyle(task)
+                return false
+            }
+            if (!idle() || !permitted(consent)) return false
+            if (!available) {
+                handled = library.claimStyle(task, now())
+                return false
+            }
+            if (!send) return true
+            issued = library.claimStyle(task)
+            handled = issued
+            // The durable claim may have waited on disk. Reject late handoffs.
+            return issued && idle() && permitted(consent)
+        }
     }
-    if (task.sample.isBlank() || !library.currentStyleSource(task) || !permitted(consent))
-        return true
-    val suggestion = propose(task.sample, task.lang)
-    if (!StyleEvidence.grounded(task.sample, suggestion, task.lang)) return true
+    if (!ready(false)) return handled
+    val suggestion =
+        try {
+            propose(task.sample, task.lang) {
+                ready(true).also { if (!it && !issued) declined = true }
+            }
+        } catch (_: Exception) {
+            synchronized(library) {
+                if (declined || !idle() || !permitted(consent) || (!issued && handled))
+                    return handled
+                if (!issued) handled = library.claimStyle(task)
+                if (!handled || !library.currentStyleSource(task) || !idle() || !permitted(consent))
+                    return handled
+                library.event("failed", task.id)
+            }
+            throw StyleAnalysisFailure()
+        }
+    if (!issued || !idle() || !StyleEvidence.grounded(task.sample, suggestion, task.lang))
+        return handled
     synchronized(library) {
-        if (permitted(consent) && library.currentStyleSource(task))
-            library.saveCandidate(task.id, task.version, suggestion, consent)
+        if (idle() && permitted(consent) && library.currentStyleSource(task)) {
+            library.transaction {
+                if (!idle() || !permitted(consent)) return@transaction
+                if (library.supportStyle(task, suggestion)) return@transaction
+                library.saveCandidate(task.id, task.version, suggestion, consent)
+                if (library.rows("SELECT changes()") { it.getLong(0) }.single() == 1L)
+                    library.event("candidate", task.id, "style:${task.turn}:${task.revision}")
+            }
+        }
     }
     return true
 }

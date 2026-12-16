@@ -41,18 +41,23 @@ data class Source(
     val offset: Int,
     val project: String = "",
     val updated: Long = 0,
+    val takeaways: String = "",
 ) {
     fun json() =
         obj(
-            "id" to id,
-            "title" to title,
-            "text" to text,
-            "page" to page,
-            "offset" to offset,
-            "project" to project,
-            "updated" to updated,
-        )
+                "id" to id,
+                "title" to title,
+                "text" to text,
+                "page" to page,
+                "offset" to offset,
+                "project" to project,
+                "updated" to updated,
+            )
+            .apply { if (takeaways.isNotBlank()) put("takeaways", takeaways) }
 }
+
+// The meeting owns its project. A later edit to its pinned document cannot move it.
+data class MeetingScope(val project: String, val pin: String, val pinProject: String?)
 
 data class Pending(val id: String, val topic: String, val lang: String, val text: String)
 
@@ -63,9 +68,12 @@ internal data class StyleTask(
     val lang: String,
     val sample: String,
     val turn: Long,
+    val revision: Long,
+    val retries: Long,
 )
 
 class Library(context: Context, name: String = "tingcue.db") {
+    internal val appContext = context.applicationContext
     private val audioRoot =
         File(context.filesDir, if (name == "tingcue.db") "recordings" else "recordings-$name")
     private val path = context.getDatabasePath(name).apply { parentFile?.mkdirs() }.path
@@ -81,17 +89,17 @@ class Library(context: Context, name: String = "tingcue.db") {
         params.forEachIndexed { i, v -> s.bindText(i + 1, v) }
     }
 
-    private fun exec(sql: String, vararg args: String) {
+    internal fun exec(sql: String, vararg args: String) {
         db.prepare(sql).use {
             bind(it, args)
             it.step()
         }
     }
 
-    private fun <T> rows(sql: String, vararg args: String, read: (SQLiteStatement) -> T): List<T> =
+    internal fun <T> rows(sql: String, vararg args: String, read: (SQLiteStatement) -> T): List<T> =
         query(db, sql, args, read)
 
-    private fun <T> readRows(
+    internal fun <T> readRows(
         sql: String,
         vararg args: String,
         read: (SQLiteStatement) -> T,
@@ -108,17 +116,34 @@ class Library(context: Context, name: String = "tingcue.db") {
             buildList { while (s.step()) add(read(s)) }
         }
 
-    private fun <T> transaction(block: () -> T): T {
+    internal fun <T> transaction(block: () -> T): T {
         exec("BEGIN IMMEDIATE")
         try {
             return block().also { exec("COMMIT") }
         } catch (e: Throwable) {
-            exec("ROLLBACK")
+            runCatching { exec("ROLLBACK") }
             throw e
         }
     }
 
     init {
+        try {
+            openDatabase()
+        } catch (t: Throwable) {
+            runCatching { db.close() }
+            throw t
+        }
+    }
+
+    private fun openDatabase() {
+        val upgrading =
+            rows(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('docs','personal_profile')"
+            ) {
+                it.getText(0)
+            } == listOf("docs")
+        if (upgrading)
+            check(rows("PRAGMA quick_check") { it.getText(0) } == listOf("ok")) { "DATABASE" }
         exec("PRAGMA journal_mode=WAL")
         exec("PRAGMA foreign_keys=ON")
         transaction {
@@ -128,6 +153,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             exec(
                 "CREATE TABLE IF NOT EXISTS chunks(n INTEGER PRIMARY KEY,doc TEXT REFERENCES docs(id) ON DELETE CASCADE,body TEXT NOT NULL,page INTEGER NOT NULL,offset INTEGER NOT NULL)"
             )
+            FileInsights.create(this)
             val docColumns = rows("PRAGMA table_info(docs)") { it.getText(1) }
             if ("project" !in docColumns)
                 exec("ALTER TABLE docs ADD COLUMN project TEXT NOT NULL DEFAULT ''")
@@ -185,6 +211,11 @@ class Library(context: Context, name: String = "tingcue.db") {
                     version INTEGER, claimed INTEGER NOT NULL DEFAULT 0
                 )"""
             )
+            val styleColumns = rows("PRAGMA table_info(meeting_style)") { it.getText(1) }
+            for (column in listOf("source_revision", "retries", "retry_at")) {
+                if (column !in styleColumns)
+                    exec("ALTER TABLE meeting_style ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")
+            }
             exec(
                 "CREATE INDEX IF NOT EXISTS waiting_style ON meeting_style(consent,claimed,version)"
             )
@@ -211,9 +242,19 @@ class Library(context: Context, name: String = "tingcue.db") {
             if ("start_sample" !in columns)
                 exec("ALTER TABLE turns ADD COLUMN start_sample INTEGER")
             if ("end_sample" !in columns) exec("ALTER TABLE turns ADD COLUMN end_sample INTEGER")
+            exec("CREATE TABLE IF NOT EXISTS removed_audio(meeting TEXT PRIMARY KEY)")
+            DiagnosticArchive.create(this)
+            createPersonalTables()
+            createOwnerTables()
+            createAttributionTables()
+            createStyleSources()
+            createMemoryTables()
             exec("UPDATE meetings SET state='pending' WHERE state='active'")
+            if (upgrading)
+                check(rows("PRAGMA quick_check") { it.getText(0) } == listOf("ok")) { "DATABASE" }
         }
         recoverRecordings()
+        retryAudioRemovals()
     }
 
     internal fun audioDir(id: String): File {
@@ -260,7 +301,11 @@ class Library(context: Context, name: String = "tingcue.db") {
         )
 
     internal fun parts(id: String): List<AudioPart> =
-        readRows("SELECT start,count FROM recording_segments WHERE meeting=? ORDER BY start", id) {
+        readRows(
+            """SELECT start,count FROM recording_segments JOIN recordings USING(meeting)
+            WHERE meeting=? AND status IN ('ready','interrupted') ORDER BY start""",
+            id,
+        ) {
             val start = it.getLong(0)
             val count = it.getLong(1).toInt()
             AudioPart(File(audioDir(id), "$start-$count.m4a"), start, count)
@@ -277,21 +322,47 @@ class Library(context: Context, name: String = "tingcue.db") {
                 runCatching { deleteAudio(id) }
                 continue
             }
-            val files = audioDir(id).listFiles().orEmpty()
+            val directory = audioDir(id)
+            val files = directory.listFiles() ?: if (directory.exists()) continue else emptyArray()
             files.filter { it.name.endsWith(".part") }.forEach { it.delete() }
+            val parts =
+                files
+                    .mapNotNull { file ->
+                        if (!file.name.endsWith(".m4a") || file.length() == 0L)
+                            return@mapNotNull null
+                        val start =
+                            file.name.substringBefore('-').toLongOrNull() ?: return@mapNotNull null
+                        val count =
+                            file.nameWithoutExtension.substringAfter('-').toIntOrNull()
+                                ?: return@mapNotNull null
+                        if (
+                            start < 0 ||
+                                count !in 1..segmentSamples ||
+                                file.name != "$start-$count.m4a"
+                        )
+                            return@mapNotNull null
+                        AudioPart(file, start, count)
+                    }
+                    .sortedBy { it.start }
+            val recovered = mutableListOf<AudioPart>()
             var end = 0L
+            for (part in parts) {
+                if (part.start != end) break
+                recovered.add(part)
+                end += part.count
+            }
+            // A kill after the atomic rename can leave a duplicate journal. Published AAC wins.
+            // Do not hold a database transaction while the platform encoder drains.
+            // Missing files may later become readable. Only discard duplicated journal data.
+            for (part in recovered) File(directory, "${part.start}.tail").delete()
+            if (parts.size == recovered.size) {
+                runCatching { RecordingTail.restore(directory, end) }
+                    .getOrNull()
+                    ?.let { recovered.add(it) }
+            }
             transaction {
                 exec("DELETE FROM recording_segments WHERE meeting=?", id)
-                for (file in
-                    files
-                        .filter { it.name.matches(Regex("[0-9]+-[0-9]+[.]m4a")) }
-                        .sortedBy { it.name.substringBefore('-').toLong() }) {
-                    val start = file.name.substringBefore('-').toLong()
-                    val count = file.nameWithoutExtension.substringAfter('-').toInt()
-                    if (start != end || count !in 1..segmentSamples || file.length() == 0L) break
-                    segment(id, AudioPart(file, start, count))
-                    end += count
-                }
+                for (part in recovered) segment(id, part)
                 recordingStatus(id, "interrupted")
             }
         }
@@ -392,15 +463,25 @@ class Library(context: Context, name: String = "tingcue.db") {
     fun tasks() =
         jsonList(
             readRows(
-                "SELECT id,title,due,status,coalesce(meeting,'') FROM followups ORDER BY position DESC, rowid DESC"
+                """SELECT f.id,f.title,f.due,f.status,coalesce(f.meeting,''),a.n,a.revision
+                FROM followups f LEFT JOIN commitment c ON c.task=f.id
+                LEFT JOIN turns t ON t.n=c.n AND t.meeting=f.meeting AND t.role='room'
+                LEFT JOIN turn_attribution a ON a.n=t.n AND a.identity='SELF' AND a.quality='clear'
+                ORDER BY f.position DESC, f.rowid DESC"""
             ) {
                 obj(
-                    "id" to it.getText(0),
-                    "title" to it.getText(1),
-                    "due" to it.getText(2),
-                    "status" to it.getText(3),
-                    "meeting" to it.getText(4),
-                )
+                        "id" to it.getText(0),
+                        "title" to it.getText(1),
+                        "due" to it.getText(2),
+                        "status" to it.getText(3),
+                        "meeting" to it.getText(4),
+                    )
+                    .also { task ->
+                        if (!it.isNull(5))
+                            task
+                                .put("sourceTurn", it.getLong(5))
+                                .put("sourceRevision", it.getLong(6))
+                    }
             }
         )
 
@@ -452,13 +533,29 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     @Synchronized
     fun changeTask(args: JSONObject): JSONArray {
-        writeTask(args)
+        transaction { writeTask(args) }
         return tasks()
     }
 
     private fun writeTask(args: JSONObject) {
         val id = args.optString("id")
         val status = args.getString("status")
+        if (id.isNotEmpty() && args.has("sourceTurn")) {
+            check(
+                rows(
+                        """SELECT 1 FROM commitment c JOIN turn_attribution a ON a.n=c.n
+                WHERE c.task=? AND c.n=? AND a.revision=? AND a.identity='SELF' AND a.quality='clear'""",
+                        id,
+                        args.getLong("sourceTurn").toString(),
+                        args.getLong("sourceRevision").toString(),
+                    ) {
+                        true
+                    }
+                    .isNotEmpty()
+            ) {
+                "stale"
+            }
+        }
         if (status == "delete") {
             require(id.isNotBlank())
             exec("DELETE FROM followups WHERE id=?", id)
@@ -478,6 +575,12 @@ class Library(context: Context, name: String = "tingcue.db") {
                     meeting,
                 )
             } else {
+                exec(
+                    """DELETE FROM commitment WHERE task=? AND NOT EXISTS
+                    (SELECT 1 FROM turns t WHERE t.n=commitment.n AND t.meeting=?)""",
+                    id,
+                    meeting,
+                )
                 exec(
                     "UPDATE followups SET title=?,due=?,status=?,meeting=nullif(?,'') WHERE id=?",
                     title,
@@ -529,6 +632,7 @@ class Library(context: Context, name: String = "tingcue.db") {
                 .firstOrNull()
         val doc =
             document(id)?.apply {
+                FileInsights.attach(this@Library, id, this)
                 put(
                     "versions",
                     jsonList(
@@ -558,6 +662,8 @@ class Library(context: Context, name: String = "tingcue.db") {
                         ),
                     )
             }
+        if (doc?.optString("kind") == "meeting")
+            doc.put("speakers", speakers(id)).put("tipInputs", tipInputs(id))
         if (record == null) return doc
         val turns =
             readRows(
@@ -577,6 +683,8 @@ class Library(context: Context, name: String = "tingcue.db") {
                         record.second.ifBlank { if (record.third == "en") "Meeting" else "会议" },
                     "text" to "",
                 ))
+            .put("tipInputs", tipInputs(id))
+            .put("speakers", speakers(id))
             .put(
                 "recording",
                 obj(
@@ -629,7 +737,7 @@ class Library(context: Context, name: String = "tingcue.db") {
                 .map { it.trim() }
                 .filter { it.startsWith("- [ ] ") }
                 .map { it.removePrefix("- [ ] ").trim() }
-                .filter { it.length in 1..240 && !it.contains("【金额待核实】") }
+                .filter { it.length in 1..240 && !it.contains("【金额待核实】") && !personalChecklist(it) }
                 .distinct()
                 .take(20)
                 .forEach { titleText ->
@@ -647,25 +755,43 @@ class Library(context: Context, name: String = "tingcue.db") {
                 rows("SELECT 1 FROM meeting_style WHERE meeting=?", p.id) { true }.isNotEmpty()
         ) {
             // Keep a link to the exact room turn, never a second copy of the transcript.
+            if (!allowed("paused")) {
+                val epoch =
+                    rows("SELECT consent FROM meeting_style WHERE meeting=?", p.id) {
+                            it.getLong(0)
+                        }
+                        .single()
+                considerDecision(p.id, epoch)
+            }
             val source = styleSource(p.id)
             if (source != null)
                 exec(
-                    "UPDATE meeting_style SET version=?,source_turn=? WHERE meeting=?",
+                    """UPDATE meeting_style SET version=?,source_turn=?,
+                    source_revision=(SELECT revision FROM turn_attribution WHERE n=?) WHERE meeting=?""",
                     version.toString(),
+                    source.toString(),
                     source.toString(),
                     p.id,
                 )
         }
+        commitmentDrafts(p.id)
         archived(p.id)
         version
     }
 
     @Synchronized
-    fun addDocument(id: String, title: String, kind: String, pages: List<String>): String =
-        transaction {
-            insertDocument(id, title, kind, pages)
-            id
-        }
+    fun addDocument(
+        id: String,
+        title: String,
+        kind: String,
+        pages: List<String>,
+        project: String = "",
+    ): String = transaction {
+        require(project.length <= 120) { "LIMIT" }
+        if (insertDocument(id, title, kind, pages) != null && project.isNotBlank())
+            exec("UPDATE docs SET project=? WHERE id=?", project, id)
+        id
+    }
 
     private fun insertDocument(
         id: String,
@@ -733,49 +859,63 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     /** Keep original turns immutable. Only active, current text is available to the agent. */
     @Synchronized
-    fun revise(id: String, expected: Long, project: String, enabled: Boolean, text: String?) =
-        transaction {
-            val old =
-                rows("SELECT kind,body,updated FROM docs WHERE id=?", id) {
-                        Triple(it.getText(0), it.getText(1), it.getLong(2))
-                    }
-                    .singleOrNull() ?: error("stale")
-            check(old.third == expected) { "stale" }
-            dismissCandidate(id)
-            exec("DELETE FROM meeting_style WHERE meeting=?", id)
-            val changed = text != null && text != old.second
-            require(!changed || old.first in setOf("note", "meeting")) { "invalid" }
-            require(project.trim().length <= 120) { "invalid" }
-            val body = text ?: old.second
-            require(body.isNotBlank()) { "noText" }
-            require(body.length <= 2_000_000) { "fileLarge" }
-            exec(
-                "INSERT INTO doc_history SELECT id,updated,body,project,enabled FROM docs WHERE id=?",
-                id,
-            )
-            val version = maxOf(System.currentTimeMillis(), expected + 1)
-            exec(
-                "UPDATE docs SET body=?,project=?,enabled=?,updated=? WHERE id=?",
-                body,
-                project.trim(),
-                if (enabled) "1" else "0",
-                version.toString(),
-                id,
-            )
-            if (changed || !enabled)
-                exec("DELETE FROM followups WHERE meeting=? AND status='draft'", id)
-            if (changed) {
-                val title = rows("SELECT title FROM docs WHERE id=?", id) { it.getText(0) }.single()
-                exec("DELETE FROM chunks WHERE doc=?", id)
-                indexPages(id, title, listOf(body))
-            }
+    fun revise(
+        id: String,
+        expected: Long,
+        project: String,
+        enabled: Boolean,
+        text: String?,
+        imageTitle: String? = null,
+    ) = transaction {
+        val old =
+            rows("SELECT kind,body,updated FROM docs WHERE id=?", id) {
+                    Triple(it.getText(0), it.getText(1), it.getLong(2))
+                }
+                .singleOrNull() ?: error("stale")
+        check(old.third == expected) { "stale" }
+        invalidatePersonalSource(id)
+        if (imageTitle != null) {
+            require(old.first == "image" && imageTitle.trim().length in 1..180) { "invalid" }
+            exec("UPDATE docs SET title=? WHERE id=?", imageTitle.trim(), id)
         }
+        val changed = imageTitle != null || (text != null && text != old.second)
+        require(!changed || old.first in setOf("note", "meeting", "image")) { "invalid" }
+        require(project.trim().length <= 120) { "invalid" }
+        val body = text ?: old.second
+        require(body.isNotBlank()) { "noText" }
+        require(body.length <= 2_000_000) { "fileLarge" }
+        exec(
+            "INSERT INTO doc_history SELECT id,updated,body,project,enabled FROM docs WHERE id=?",
+            id,
+        )
+        val version = maxOf(System.currentTimeMillis(), expected + 1)
+        exec(
+            "UPDATE docs SET body=?,project=?,enabled=?,updated=? WHERE id=?",
+            body,
+            project.trim(),
+            if (enabled) "1" else "0",
+            version.toString(),
+            id,
+        )
+        if (changed || !enabled)
+            exec("DELETE FROM followups WHERE meeting=? AND status='draft'", id)
+        if (changed) {
+            val title = rows("SELECT title FROM docs WHERE id=?", id) { it.getText(0) }.single()
+            exec("DELETE FROM chunks WHERE doc=?", id)
+            indexPages(id, title, listOf(body))
+        }
+    }
+
+    private val referenceColumns =
+        "SELECT d.id,d.title,c.body,c.page,c.offset,d.project,d.updated," +
+            "coalesce((SELECT substr(group_concat(rtrim(statement||' '||concept||' '||basis||' '||scope||' '||method),char(10)),1,480) FROM file_insights WHERE chunk=c.n),'') "
 
     fun search(
         question: String,
         topic: String,
         pinned: String = "",
         browse: Boolean = false,
+        meetingScope: MeetingScope? = null,
     ): List<Source> {
         val ignored =
             setOf(
@@ -803,8 +943,9 @@ class Library(context: Context, name: String = "tingcue.db") {
                 s.getLong(4).toInt(),
                 s.getText(5),
                 s.getLong(6),
+                s.getText(7),
             )
-        val columns = "SELECT d.id,d.title,c.body,c.page,c.offset,d.project,d.updated "
+        val columns = referenceColumns
         // Browsing is scoped by the user's exact project filter, including
         // disabled documents for review. Never apply the live three-source
         // budget or merge identical passages from different meetings here.
@@ -824,18 +965,22 @@ class Library(context: Context, name: String = "tingcue.db") {
             )
         }
         val scope =
-            (if (pinned.isNotBlank())
-                readRows(
-                        "SELECT project FROM docs WHERE id=? AND enabled=1 AND project<>''",
-                        pinned,
-                    ) {
-                        it.getText(0)
-                    }
-                    .firstOrNull()
-            else null) ?: topic.trim()
+            meetingScope?.project
+                ?: (if (pinned.isNotBlank())
+                    readRows(
+                            "SELECT project FROM docs WHERE id=? AND enabled=1 AND project<>''",
+                            pinned,
+                        ) {
+                            it.getText(0)
+                        }
+                        .firstOrNull()
+                else null)
+                ?: topic.trim()
         val scoped =
             scope.isNotBlank() &&
-                readRows("SELECT 1 FROM docs WHERE project=? LIMIT 1", scope) { true }.isNotEmpty()
+                (meetingScope != null ||
+                    readRows("SELECT 1 FROM docs WHERE project=? LIMIT 1", scope) { true }
+                        .isNotEmpty())
         // A numeric project suffix must not count as a match for an unrelated date.
         val tokens =
             terms(if (scoped) question else "$question $topic")
@@ -845,7 +990,7 @@ class Library(context: Context, name: String = "tingcue.db") {
         if (scoped && question.trim() == scope && pinned.isBlank()) {
             return readRows(
                 columns +
-                    "FROM docs d JOIN chunks c ON c.n=(SELECT min(n) FROM chunks WHERE doc=d.id) WHERE d.project=? AND d.enabled=1 ORDER BY d.updated DESC,d.rowid DESC LIMIT 3",
+                    "FROM docs d JOIN chunks c ON c.n=coalesce((SELECT chunk FROM file_insights WHERE doc=d.id AND position=0),(SELECT min(n) FROM chunks WHERE doc=d.id)) WHERE d.project=? AND d.enabled=1 ORDER BY d.updated DESC,d.rowid DESC LIMIT 3",
                 scope,
                 read = ::source,
             )
@@ -854,11 +999,15 @@ class Library(context: Context, name: String = "tingcue.db") {
             if (pinned.isBlank()) emptyList()
             else
                 readRows(
-                    columns +
-                        "FROM chunks c JOIN docs d ON d.id=c.doc WHERE d.id=? AND d.enabled=1 ORDER BY c.n LIMIT 1",
-                    pinned,
-                    read = ::source,
-                )
+                        columns +
+                            "FROM chunks c JOIN docs d ON d.id=c.doc WHERE d.id=? AND d.enabled=1 ORDER BY c.n=(SELECT chunk FROM file_insights WHERE doc=d.id AND position=0) DESC,c.n LIMIT 1",
+                        pinned,
+                        read = ::source,
+                    )
+                    .filter {
+                        meetingScope == null ||
+                            (it.id == meetingScope.pin && it.project == meetingScope.pinProject)
+                    }
         val match = tokens.joinToString(" OR ") { "\"" + it + "\"" }
         val limit = 32
         val byDate = "d.updated DESC,d.rowid DESC,c.n"
@@ -870,7 +1019,7 @@ class Library(context: Context, name: String = "tingcue.db") {
                 match,
                 if (scoped) scope else "",
             ) {
-                source(it) to it.getLong(7)
+                source(it) to it.getLong(8)
             }
         val ranked = if (tokens.isEmpty()) emptyList() else matches("bm25(idx),$byDate")
         val found = ranked.map { it.first }
@@ -907,7 +1056,8 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     fun recent(): List<Source> =
         readRows(
-            "SELECT d.id,d.title,c.body,c.page,c.offset,d.project,d.updated FROM docs d JOIN chunks c ON c.n=(SELECT min(n) FROM chunks WHERE doc=d.id) WHERE d.enabled=1 AND d.project='' ORDER BY d.updated DESC LIMIT 3"
+            referenceColumns +
+                "FROM docs d JOIN chunks c ON c.n=coalesce((SELECT chunk FROM file_insights WHERE doc=d.id AND position=0),(SELECT min(n) FROM chunks WHERE doc=d.id)) WHERE d.enabled=1 AND d.project='' ORDER BY d.updated DESC LIMIT 3"
         ) { s ->
             Source(
                 s.getText(0),
@@ -917,13 +1067,14 @@ class Library(context: Context, name: String = "tingcue.db") {
                 s.getLong(4).toInt(),
                 s.getText(5),
                 s.getLong(6),
+                s.getText(7),
             )
         }
 
     fun documents() =
         jsonList(
             readRows(
-                "SELECT id,title,kind,substr(body,1,180),project,enabled,updated FROM docs ORDER BY updated DESC,rowid DESC"
+                "SELECT id,title,kind,coalesce((SELECT statement FROM file_insights WHERE doc=docs.id AND position=0),substr(body,1,180)),project,enabled,updated FROM docs ORDER BY updated DESC,rowid DESC"
             ) {
                 obj(
                     "id" to it.getText(0),
@@ -951,33 +1102,62 @@ class Library(context: Context, name: String = "tingcue.db") {
             .firstOrNull()
 
     @Synchronized
-    fun delete(id: String) {
-        deleteAudio(id)
+    fun delete(id: String): Boolean {
         transaction {
+            check(
+                rows("SELECT 1 FROM meetings WHERE id=? AND state='active'", id) { true }.isEmpty()
+            ) {
+                "BUSY"
+            }
+            val status =
+                rows("SELECT status FROM recordings WHERE meeting=?", id) { it.getText(0) }
+                    .singleOrNull()
+            check(status != "writing") { "BUSY" }
+            if (status != null && status != "deleted") {
+                audioDir(id) // validate the opaque identifier before committing
+                exec("INSERT OR IGNORE INTO removed_audio VALUES(?)", id)
+            }
             exec("DELETE FROM followups WHERE meeting=? AND status='draft'", id)
+            invalidatePersonalSource(id)
             exec("DELETE FROM docs WHERE id=?", id)
             exec("DELETE FROM meetings WHERE id=?", id)
         }
+        return runCatching { finishAudioRemoval(id) }.getOrDefault(false)
     }
 
     fun preferences() = readRows("SELECT text FROM prefs ORDER BY rowid") { it.getText(0) }
 
     internal fun preferenceDetails() =
-        jsonList(
-            readRows(
-                """SELECT p.text,coalesce(s.scene,''),coalesce(s.lang,'')
-            FROM prefs p LEFT JOIN pref_scope s ON p.text=s.text ORDER BY p.rowid"""
-            ) {
-                obj("text" to it.getText(0), "scene" to it.getText(1), "lang" to it.getText(2))
-            }
-        )
+        synchronized(this) {
+            jsonList(
+                rows(
+                    """SELECT p.text,coalesce(s.scene,''),coalesce(s.lang,''),coalesce(m.active,1),m.uid,m.revision,m.doc,coalesce(d.project,'')
+            FROM prefs p LEFT JOIN pref_scope s ON p.text=s.text LEFT JOIN pref_metadata m ON p.text=m.text LEFT JOIN docs d ON d.id=m.doc ORDER BY p.rowid"""
+                ) {
+                    val proofs = styleEvidence(it.getText(4))
+                    obj(
+                        "sources" to jsonList(proofs.map { it.describe() }),
+                        "project" to it.getText(7),
+                        "text" to it.getText(0),
+                        "scene" to it.getText(1),
+                        "lang" to it.getText(2),
+                        "active" to (it.getLong(3) == 1L),
+                        "uid" to it.getText(4),
+                        "revision" to it.getLong(5),
+                        "derived" to !it.isNull(6),
+                    )
+                }
+            )
+        }
 
     // Read only confirmed, applicable rows. More specific and recently edited
     // preferences come last. Never put other scopes on the wire.
     internal fun preferencesFor(scene: String, lang: String) =
         readRows(
             """SELECT p.text FROM prefs p LEFT JOIN pref_scope s ON p.text=s.text
-            WHERE (coalesce(s.scene,'')='' OR s.scene=?)
+            WHERE NOT EXISTS(SELECT 1 FROM pref_metadata m WHERE m.text=p.text AND active=0)
+            AND NOT EXISTS(SELECT 1 FROM personal_consent WHERE feature='paused' AND enabled=1)
+            AND (coalesce(s.scene,'')='' OR s.scene=?)
             AND (coalesce(s.lang,'')='' OR s.lang=?)
             ORDER BY (coalesce(s.scene,'')<>'')+(coalesce(s.lang,'')<>''),p.rowid""",
             scene,
@@ -999,16 +1179,44 @@ class Library(context: Context, name: String = "tingcue.db") {
         )
     }
 
-    // Scan accepted room speech in order so a later retraction can
-    // invalidate the candidate. Keep no extra copy of the transcript.
-    private fun styleSource(id: String): Long? {
+    // Compare the exact sentence that could leave the device. A longer coach
+    // turn or room transcript can wrap it in greetings and other sentences.
+    internal fun eligibleTurns(id: String, observe: (Long, String) -> Unit): Boolean {
         val window = StyleEvidence.Window()
-        db.prepare("SELECT n,body FROM turns WHERE meeting=? AND role='room' ORDER BY n").use { stmt
-            ->
-            stmt.bindText(1, id)
-            while (stmt.step()) window.observe(stmt.getLong(0), stmt.getText(1))
-        }
-        return window.selected
+        val echoes =
+            rows("SELECT body FROM turns WHERE meeting=? AND role='coach'", id) {
+                    StyleEvidence.signature(it.getText(0))
+                }
+                .toHashSet()
+        db.prepare(
+                """SELECT t.n,t.body,coalesce(a.identity='SELF' AND a.quality='clear',0)
+            FROM turns t LEFT JOIN turn_attribution a ON a.n=t.n
+            WHERE t.meeting=? AND t.role='room' ORDER BY t.n"""
+            )
+            .use { stmt ->
+                stmt.bindText(1, id)
+                while (stmt.step()) {
+                    val text = stmt.getText(1)
+                    if (!window.accept(text)) {
+                        if (window.revoked) return false
+                        continue
+                    }
+                    if (stmt.getLong(2) != 1L || StyleEvidence.signature(text) in echoes) continue
+                    val sample = styleExample(text)
+                    if (sample != null) {
+                        val signature = StyleEvidence.signature(sample)
+                        if (echoes.any { signature in it }) continue
+                    }
+                    observe(stmt.getLong(0), text)
+                }
+            }
+        return true
+    }
+
+    internal fun styleSource(id: String): Long? {
+        var selected: Long? = null
+        val valid = eligibleTurns(id) { n, text -> if (StyleEvidence.supported(text)) selected = n }
+        return if (valid) selected else null
     }
 
     // Recheck the original turn for queued work from older app versions.
@@ -1017,10 +1225,12 @@ class Library(context: Context, name: String = "tingcue.db") {
         task.turn == styleSource(task.id) &&
             rows(
                     """SELECT t.body FROM turns t JOIN meeting_style s ON s.meeting=t.meeting
-            JOIN docs d ON d.id=s.meeting WHERE t.meeting=? AND t.n=s.source_turn AND t.n=?
-            AND s.claimed=1 AND s.consent=? AND d.enabled=1 AND d.updated=s.version AND d.updated=?""",
+            JOIN docs d ON d.id=s.meeting JOIN turn_attribution a ON a.n=t.n
+            WHERE t.meeting=? AND t.n=s.source_turn AND t.n=?
+            AND s.source_revision=a.revision AND a.revision=? AND s.claimed=1 AND s.consent=? AND d.enabled=1 AND d.updated=s.version AND d.updated=?""",
                     task.id,
                     task.turn.toString(),
+                    task.revision.toString(),
                     task.consent.toString(),
                     task.version.toString(),
                 ) {
@@ -1030,15 +1240,26 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     // A task may wait through a second meeting or an app restart. Only the
     // original consent epoch and an unchanged, enabled note can release it.
-    internal fun nextStyle(consent: Long, meeting: String = ""): StyleTask? =
+    private val waitingStyle =
+        """
+        FROM meeting_style s JOIN meetings m ON m.id=s.meeting
+        JOIN docs d ON d.id=s.meeting JOIN turns t ON t.n=s.source_turn AND t.meeting=m.id
+        JOIN turn_attribution a ON a.n=t.n AND a.revision=s.source_revision
+        WHERE s.consent=? AND s.claimed=0 AND d.enabled=1 AND d.updated=s.version
+        AND m.state='archived' AND t.role='room' AND a.identity='SELF' AND a.quality='clear'
+    """
+
+    internal fun nextStyle(
+        consent: Long,
+        meeting: String = "",
+        now: Long = System.currentTimeMillis(),
+    ): StyleTask? =
         readRows(
-                """SELECT s.meeting,s.version,m.lang,t.body,t.n
-               FROM meeting_style s JOIN meetings m ON m.id=s.meeting
-               JOIN docs d ON d.id=s.meeting JOIN turns t ON t.n=s.source_turn AND t.meeting=m.id
-               WHERE s.consent=? AND s.claimed=0 AND d.enabled=1 AND d.updated=s.version
-                 AND m.state='archived' AND t.role='room' AND (?='' OR s.meeting=?)
-               ORDER BY s.version,s.meeting LIMIT 1""",
+                """SELECT s.meeting,s.version,m.lang,t.body,t.n,s.source_revision,s.retries
+                $waitingStyle AND s.retry_at<=? AND (?='' OR s.meeting=?)
+                ORDER BY s.version,s.meeting LIMIT 1""",
                 consent.toString(),
+                now.toString(),
                 meeting,
                 meeting,
             ) {
@@ -1049,33 +1270,62 @@ class Library(context: Context, name: String = "tingcue.db") {
                     it.getText(2),
                     styleExample(it.getText(3)).orEmpty(),
                     it.getLong(4),
+                    it.getLong(5),
+                    it.getLong(6),
                 )
             }
             .firstOrNull()
 
-    // Claim before any external call. A crash after this point must not
-    // automatically send the same statement a second time.
+    internal fun nextStyleRetry(consent: Long): Long? =
+        readRows(
+                "SELECT s.retry_at $waitingStyle AND s.retry_at>0 ORDER BY s.retry_at LIMIT 1",
+                consent.toString(),
+            ) {
+                it.getLong(0)
+            }
+            .firstOrNull()
+
+    // Compare the exact version, turn and attempt. A correction can leave the note timestamp
+    // intact.
     @Synchronized
-    internal fun claimStyle(task: StyleTask): Boolean {
+    internal fun claimStyle(task: StyleTask, offlineAt: Long? = null): Boolean = transaction {
+        val retryAt =
+            when {
+                offlineAt == null -> 0L
+                task.retries == 0L -> offlineAt + 15_000L
+                task.retries == 1L -> offlineAt + 60_000L
+                else -> 0L
+            }
         exec(
-            """UPDATE meeting_style SET claimed=1 WHERE meeting=? AND version=? AND consent=?
-            AND claimed=0 AND EXISTS(SELECT 1 FROM docs
-                WHERE id=meeting_style.meeting AND updated=meeting_style.version AND enabled=1)""",
+            """UPDATE meeting_style SET claimed=?,retry_at=?,retries=retries+?
+            WHERE meeting=? AND version=? AND consent=? AND source_turn=? AND source_revision=? AND retries=?
+            AND claimed=0 AND EXISTS(SELECT 1 FROM docs WHERE id=meeting_style.meeting AND updated=meeting_style.version AND enabled=1)
+            AND EXISTS(SELECT 1 FROM turn_attribution a WHERE a.n=meeting_style.source_turn
+                AND a.revision=meeting_style.source_revision AND a.identity='SELF' AND a.quality='clear')""",
+            if (retryAt > 0) "0" else "1",
+            retryAt.toString(),
+            if (retryAt > 0) "1" else "0",
             task.id,
             task.version.toString(),
             task.consent.toString(),
+            task.turn.toString(),
+            task.revision.toString(),
+            task.retries.toString(),
         )
-        return rows("SELECT changes()") { it.getLong(0) }.single() == 1L
+        val changed = rows("SELECT changes()") { it.getLong(0) }.single() == 1L
+        if (changed && offlineAt != null) event(if (retryAt > 0) "retrying" else "offline", task.id)
+        changed
     }
 
     fun candidates(consent: Long = 0L) =
         jsonList(
             readRows(
-                """SELECT d.id,d.title,c.suggestion,coalesce(s.scene,''),coalesce(m.lang,''),coalesce(t.body,'')
+                """SELECT d.id,d.title,c.suggestion,coalesce(s.scene,''),coalesce(m.lang,''),coalesce(t.body,''),coalesce(a.origin,'')
                    FROM style_candidates c JOIN docs d ON d.id=c.doc
                    LEFT JOIN meeting_style s ON s.meeting=c.doc AND s.version=d.updated AND s.consent=c.consent
                    LEFT JOIN meetings m ON m.id=s.meeting
                    LEFT JOIN turns t ON t.n=s.source_turn AND t.meeting=m.id AND t.role='room'
+                   LEFT JOIN turn_attribution a ON a.n=t.n AND a.identity='SELF' AND a.revision=s.source_revision
                    WHERE d.enabled=1 AND c.consent=? ORDER BY d.updated DESC LIMIT 10""",
                 consent.toString(),
             ) {
@@ -1086,17 +1336,60 @@ class Library(context: Context, name: String = "tingcue.db") {
                     "scene" to it.getText(3),
                     "lang" to it.getText(4),
                     "sample" to styleExample(it.getText(5)).orEmpty(),
+                    "origin" to it.getText(6),
                 )
             }
         )
 
     @Synchronized
-    fun dismissCandidate(id: String) = exec("DELETE FROM style_candidates WHERE doc=?", id)
+    fun dismissCandidate(id: String) {
+        exec("DELETE FROM style_candidates WHERE doc=?", id)
+        if (rows("SELECT changes()") { it.getLong(0) }.single() > 0) event("ignored", id)
+    }
 
     @Synchronized
-    fun clearCandidates(before: Long) = transaction {
+    fun clearCandidates(before: Long, record: Boolean = false) = transaction {
         exec("DELETE FROM style_candidates WHERE consent<?", before.toString())
+        exec(
+            "DELETE FROM personal_memory WHERE status='pending' AND id IN(SELECT item FROM memory_source JOIN decision_signal USING(doc) WHERE consent<?)",
+            before.toString(),
+        )
+        exec("DELETE FROM decision_signal WHERE consent<?", before.toString())
         exec("DELETE FROM meeting_style WHERE consent<?", before.toString())
+        if (record) event("revoked")
+    }
+
+    @Synchronized
+    internal fun updatePreference(args: JSONObject, consent: Long) = transaction {
+        styleOperation(args) {
+            val previous = args.optString("old")
+            val candidate = args.optString("candidate")
+            val text = args.optString("text").trim()
+            val scene = args.optString("scene")
+            val lang = args.optString("lang")
+            check(previous.isNotBlank() || text.isNotBlank()) { "invalid" }
+            check(candidate.isBlank() || (previous.isBlank() && text.isNotBlank())) { "invalid" }
+            val group = if (candidate.isBlank()) null else reviewedGroup(args, consent)
+            if (previous.isNotBlank()) {
+                val active =
+                    rows(
+                            "SELECT active FROM pref_metadata WHERE text=? AND uid=? AND revision=?",
+                            previous,
+                            args.getString("uid"),
+                            args.getLong("expectedRevision").toString(),
+                        ) {
+                            it.getLong(0) == 1L
+                        }
+                        .singleOrNull() ?: error("STALE")
+                if (active) checkStyleReplacement(args)
+            } else {
+                check(args.optString("uid").isEmpty() && args.getLong("expectedRevision") == 0L) {
+                    "STALE"
+                }
+                checkStyleReplacement(args)
+            }
+            writePreference(previous, text, candidate, scene, lang, consent, group?.sources)
+        }
     }
 
     @Synchronized
@@ -1107,7 +1400,17 @@ class Library(context: Context, name: String = "tingcue.db") {
         scene: String = "",
         lang: String = "",
         consent: Long = 0L,
-    ) = transaction {
+    ) = transaction { writePreference(previous, value, candidate, scene, lang, consent) }
+
+    private fun writePreference(
+        previous: String,
+        value: String,
+        candidate: String,
+        scene: String,
+        lang: String,
+        consent: Long,
+        approved: List<StyleSource>? = null,
+    ) {
         require(
             scene in setOf("", "briefing", "discussion", "speech") && lang in setOf("", "zh", "en")
         ) {
@@ -1126,11 +1429,29 @@ class Library(context: Context, name: String = "tingcue.db") {
             ) {
                 "stale"
             }
-            dismissCandidate(candidate)
         }
+        val oldInfo =
+            rows(
+                    "SELECT uid,coalesce(doc,''),coalesce(source_turn,0),revision,active FROM pref_metadata WHERE text=?",
+                    previous,
+                ) { s ->
+                    List(5) { s.getText(it) }
+                }
+                .firstOrNull()
+        val proofs =
+            approved
+                ?: oldInfo?.let { styleEvidence(it[0]) }
+                ?: if (candidate.isNotEmpty())
+                    styleGroups(consent)
+                        .firstOrNull { it.sources.any { source -> source.doc == candidate } }
+                        ?.sources
+                        .orEmpty()
+                else emptyList()
+        if (candidate.isNotEmpty()) exec("DELETE FROM style_candidates WHERE doc=?", candidate)
         val prefs = rows("SELECT text FROM prefs ORDER BY rowid") { it.getText(0) }
         if (previous.isNotEmpty()) {
             require(previous in prefs) { "stale" }
+            if (value.isBlank()) event("forgotten", item = oldInfo?.get(0).orEmpty())
             exec("DELETE FROM prefs WHERE text=?", previous)
         }
         if (value.isNotBlank()) {
@@ -1146,9 +1467,44 @@ class Library(context: Context, name: String = "tingcue.db") {
             val text = value.trim()
             require(text == previous || text !in prefs) { "duplicateStyle" }
             exec("INSERT INTO prefs(text) VALUES(?)", text)
+            val uid = oldInfo?.get(0) ?: UUID.randomUUID().toString()
+            val doc = oldInfo?.get(1) ?: candidate
+            val sourceTurn =
+                oldInfo?.get(2)
+                    ?: rows(
+                            "SELECT source_turn FROM meeting_style WHERE meeting=? AND source_turn IS NOT NULL",
+                            candidate,
+                        ) {
+                            it.getText(0)
+                        }
+                        .firstOrNull()
+                        .orEmpty()
+            exec(
+                "INSERT INTO pref_metadata VALUES(?,?,nullif(?,''),nullif(?,''),?,?)",
+                text,
+                uid,
+                doc,
+                sourceTurn,
+                ((oldInfo?.get(3)?.toLong() ?: 0) + 1).toString(),
+                oldInfo?.get(4) ?: "1",
+            )
+            event(if (candidate.isBlank()) "saved" else "accepted", doc, uid)
             if (scene.isNotEmpty() || lang.isNotEmpty())
                 exec("INSERT INTO pref_scope VALUES(?,?,?)", text, scene, lang)
-            exec("DELETE FROM style_candidates WHERE suggestion=?", value.trim())
+            for (proof in proofs) {
+                linkStyle(uid, proof)
+                if (candidate.isNotEmpty())
+                    exec("DELETE FROM style_candidates WHERE doc=?", proof.doc)
+            }
+            if (candidate.isNotEmpty() && proofs.isEmpty() && sourceTurn.isNotEmpty()) {
+                exec(
+                    """INSERT OR IGNORE INTO pref_evidence SELECT ?,s.meeting,s.version,s.source_turn,s.source_revision
+                    FROM meeting_style s JOIN docs d ON d.id=s.meeting AND d.updated=s.version
+                    WHERE s.meeting=? AND s.source_turn IS NOT NULL""",
+                    uid,
+                    candidate,
+                )
+            }
         }
     }
 
@@ -1160,19 +1516,36 @@ class Library(context: Context, name: String = "tingcue.db") {
         pinned: String = "",
         scene: String = "",
         styleConsent: Long? = null,
-    ): String = transaction {
-        // Freeze the selected project now, even if its source is renamed before archiving.
+    ): String {
+        startSession(topic, lang, id, pinned, scene, styleConsent)
+        return id
+    }
+
+    @Synchronized
+    internal fun startSession(
+        topic: String,
+        lang: String,
+        id: String,
+        pinned: String,
+        scene: String,
+        styleConsent: Long?,
+    ): MeetingScope = transaction {
+        // Freeze both reads in the same transaction as the archive's project assignment.
+        val pinProject =
+            if (pinned.isBlank()) null
+            else
+                rows("SELECT project FROM docs WHERE id=? AND enabled=1", pinned) { it.getText(0) }
+                    .singleOrNull()
         val project =
-            rows(
-                    "SELECT project FROM docs WHERE project<>'' AND ((id=? AND enabled=1) OR project=?) ORDER BY (id=?) DESC LIMIT 1",
-                    pinned,
-                    topic.trim(),
-                    pinned,
-                ) {
-                    it.getText(0)
-                }
-                .firstOrNull()
-                .orEmpty()
+            pinProject?.takeIf { it.isNotBlank() }
+                ?: topic
+                    .trim()
+                    .takeIf {
+                        it.isNotBlank() &&
+                            rows("SELECT 1 FROM docs WHERE project=? LIMIT 1", it) { true }
+                                .isNotEmpty()
+                    }
+                    .orEmpty()
         exec(
             "INSERT INTO meetings(id,topic,lang,state,project,started) VALUES(?,?,?,'active',?,?)",
             id,
@@ -1181,16 +1554,47 @@ class Library(context: Context, name: String = "tingcue.db") {
             project,
             System.currentTimeMillis().toString(),
         )
+        exec(
+            "INSERT INTO meeting_context VALUES(?,?,?)",
+            id,
+            scene,
+            java.time.ZoneId.systemDefault().id,
+        )
         if (styleConsent != null) {
             require(scene in setOf("discussion", "briefing", "speech") && lang in setOf("zh", "en"))
             exec(
-                "INSERT INTO meeting_style(meeting,scene,consent) VALUES(?,?,?)",
+                // Eligibility belongs to the capture session, not the later archive job.
+                """INSERT INTO meeting_style(meeting,scene,consent)
+                SELECT ?,?,? WHERE NOT EXISTS (
+                    SELECT 1 FROM personal_consent WHERE feature='paused' AND enabled=1
+                )""",
                 id,
                 scene,
                 styleConsent.toString(),
             )
         }
-        id
+        MeetingScope(project, pinned, pinProject)
+    }
+
+    // The live bridge stays bounded. Page from the beginning so appending speech
+    // cannot shift earlier results. Session-only speech never enters this table.
+    internal fun savedTurns(meeting: String, after: Long): JSONObject {
+        require(after >= 0) { "invalid" }
+        val size = 25
+        val page =
+            readRows(
+                """SELECT n,body,start_sample FROM turns
+            WHERE meeting=? AND role='room' AND n>? ORDER BY n LIMIT ${size + 1}""",
+                meeting,
+                after.toString(),
+            ) {
+                obj(
+                    "n" to it.getLong(0),
+                    "text" to it.getText(1),
+                    "start" to if (it.isNull(2)) null else it.getLong(2),
+                )
+            }
+        return obj("lines" to jsonList(page.take(size)), "more" to (page.size > size))
     }
 
     @Synchronized
@@ -1208,16 +1612,35 @@ class Library(context: Context, name: String = "tingcue.db") {
     }
 
     @Synchronized
-    fun correct(id: String, row: Long, text: String) =
+    fun correct(id: String, row: Long, text: String) = transaction {
         exec(
-            "UPDATE turns SET body=? WHERE meeting=? AND n=? AND role='room'",
+            """UPDATE turns SET body=? WHERE meeting=? AND n=? AND role='room' AND body<>?
+                AND NOT EXISTS(SELECT 1 FROM turn_attribution WHERE n=turns.n AND origin='manual')""",
             text,
             id,
             row.toString(),
+            text,
         )
+        if (rows("SELECT changes()") { it.getLong(0) }.single() == 0L) return@transaction
+        exec(
+            "UPDATE turn_attribution SET identity='UNKNOWN',origin='unassigned',revision=revision+1 WHERE n=?",
+            row.toString(),
+        )
+        if (rows("SELECT 1 FROM docs WHERE id=?", id) { true }.isNotEmpty()) {
+            // Archive text and its derived jobs must become unusable in the same transaction.
+            suspendSummary(id)
+            detachCommitment(row)
+            invalidatePersonalSource(id)
+            event("corrected", id)
+        }
+    }
 
     @Synchronized
-    fun finish(id: String) = exec("UPDATE meetings SET state='pending' WHERE id=?", id)
+    fun finish(id: String, interrupted: Boolean = false) = transaction {
+        exec("UPDATE meetings SET state='pending' WHERE id=? AND state='active'", id)
+        if (interrupted && rows("SELECT changes()") { it.getLong(0) }.single() == 1L)
+            exec("UPDATE meeting_usage SET interrupted=1 WHERE meeting=?", id)
+    }
 
     @Synchronized
     fun pending(): List<Pending> =

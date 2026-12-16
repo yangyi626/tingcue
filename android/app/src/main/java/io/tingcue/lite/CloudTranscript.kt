@@ -37,7 +37,7 @@ internal class CloudTranscript(
 ) {
     private class Slot(val turn: Int?, val edge: Long?) {
         var commit: (() -> Unit)? = null
-        var coach: String? = null
+        var coach: Runnable? = null
         var released = false
         var gap = false
         var withhold: (() -> Unit)? = null
@@ -46,6 +46,17 @@ internal class CloudTranscript(
             // The first fully zero read can lag the last nonzero sample by part of a frame.
             if (!released && edge != null && start - edge in 0L until 640L) gap = true
         }
+    }
+
+    // A row number is stable even with repeated wording, screened gaps and out-of-order ASR.
+    // Keep no text here and bound the mapping to the listening page's last 120 entries.
+    private val persisted = linkedMapOf<Long, Int>()
+
+    fun refreshLine(rows: List<org.json.JSONObject>, n: Long, text: String) {
+        val turn = synchronized(persisted) { persisted[n] } ?: return
+        rows
+            .firstOrNull { it.optInt("turn") == turn && it.optString("role") == "room" }
+            ?.put("text", text)
     }
 
     private val excluded = mutableSetOf<Int>()
@@ -96,6 +107,7 @@ internal class CloudTranscript(
         tailEdge: Long? = null,
         recent: String = "",
         onTailLoss: () -> Unit = {},
+        speaker: () -> Identity = { Identity.UNKNOWN },
         resolved: (String, Boolean, TurnAction) -> Unit,
     ) {
         check(!closed)
@@ -127,8 +139,22 @@ internal class CloudTranscript(
             slot.commit = {
                 if (save && !(suspect && slot.gap)) {
                     metrics?.mark(TurnStep.ARCHIVE_QUEUED)
-                    writes.execute { store.line(meeting, "room", text, range) }
-                    slot.coach?.let { cue -> writes.execute { store.line(meeting, "coach", cue) } }
+                    val identity = speaker()
+                    writes.execute {
+                        val row =
+                            try {
+                                store.roomLine(meeting, text, range, identity)
+                            } catch (_: Exception) {
+                                writeFailed = true
+                                return@execute
+                            }
+                        if (liveTurn != null)
+                            synchronized(persisted) {
+                                persisted[row] = liveTurn
+                                if (persisted.size > 120) persisted.remove(persisted.keys.first())
+                            }
+                    }
+                    slot.coach?.let(writes::execute)
                 }
                 if (liveTurn == null) resolved(text, cloud, action)
             }
@@ -136,8 +162,9 @@ internal class CloudTranscript(
         }
         val tentative = early?.takeUnless { it.token.cancelled }
         if (pcm != null && tentative == null) metrics?.mark(TurnStep.ASR_QUEUED)
+        var submission = if (pcm == null) TurnStage.SCREEN else TurnStage.ASR
         try {
-            network.execute {
+            fun process(direct: Boolean) {
                 val corrected =
                     pcm?.let {
                         try {
@@ -196,13 +223,21 @@ internal class CloudTranscript(
                             } else text.takeIf(String::isNotEmpty)
                         } catch (e: Exception) {
                             metrics?.failed(TurnStage.ASR, e)
-                            if (draft.isBlank()) main.execute { unavailable("cloudAsrFailed") }
+                            if (draft.isBlank()) {
+                                // There is nothing to screen. Release the slot even if all
+                                // screening workers are busy, preserving the first failure.
+                                main.execute {
+                                    unavailable("cloudAsrFailed")
+                                    resolve("", false, TurnAction.DROP)
+                                }
+                                return
+                            }
                             null
                         }
                     }
                 val original = BudgetCheck.checked(draft, corrected)
                 try {
-                    screening.execute {
+                    val screen = Runnable {
                         // Filter once, before recall and archive. Neither a failed half-decision
                         // nor a later coach can restore discarded text.
                         var text = ""
@@ -236,6 +271,7 @@ internal class CloudTranscript(
                         metrics?.mark(TurnStep.DECISION_READY)
                         main.execute { resolve(text, corrected != null, action, sessionOnly) }
                     }
+                    if (direct) screen.run() else screening.execute(screen)
                 } catch (e: RejectedExecutionException) {
                     metrics?.failed(TurnStage.SCREEN, e)
                     main.execute {
@@ -244,23 +280,54 @@ internal class CloudTranscript(
                     }
                 }
             }
+            val upload = Runnable { process(false) }
+            when (tentative?.dispatch(upload)) {
+                EarlyTranscript.Ticket.Dispatch.ATTACHED -> Unit
+                EarlyTranscript.Ticket.Dispatch.SCREEN -> {
+                    submission = TurnStage.SCREEN
+                    screening.execute { process(true) }
+                }
+                else -> network.execute(upload)
+            }
         } catch (e: RejectedExecutionException) {
-            tentative?.cancel()
+            if (submission == TurnStage.ASR) tentative?.cancel()
             if (early != null) metrics?.asr(0, early)
-            metrics?.failed(if (pcm != null) TurnStage.ASR else TurnStage.SCREEN, e)
-            unavailable(if (draft.isBlank() && pcm != null) "cloudAsrFailed" else null)
+            metrics?.failed(submission, e)
+            unavailable(
+                if (draft.isBlank() && submission == TurnStage.ASR) "cloudAsrFailed" else null
+            )
             resolve(draft, false, TurnAction.DROP)
         }
     }
 
-    fun coach(turn: Int, text: String) {
+    fun coach(
+        turn: Int,
+        text: String,
+        sources: List<InputSource> = emptyList(),
+        citation: Citation? = null,
+    ) {
         if (turn in excluded) return
+        val save = Runnable {
+            try {
+                store.recordInputs(meeting, turn, sources, text, citation)
+            } catch (_: Exception) {
+                writeFailed = true
+            }
+        }
         val pending = slots.firstOrNull { it.turn == turn }
-        if (pending != null) pending.coach = text
-        else writes.execute { store.line(meeting, "coach", text) }
+        if (pending != null) pending.coach = save else writes.execute(save)
     }
 
-    fun close() {
+    private var interrupted = false
+
+    // Only the serial persistence executor reads or changes this flag.
+    private var writeFailed = false
+    private var onDrained: ((Boolean) -> Unit)? = null
+
+    fun close(interrupted: Boolean = false, onDrained: ((Boolean) -> Unit)? = null) {
+        if (closed) return
+        this.onDrained = onDrained
+        this.interrupted = interrupted
         closed = true
         drain()
     }
@@ -275,15 +342,29 @@ internal class CloudTranscript(
         }
         if (closed && slots.isEmpty() && !archived) {
             archived = true
+            val completed = onDrained
+            onDrained = null
             writes.execute {
-                store.finish(meeting)
-                archive()
+                // Do not release the foreground service at the last microphone frame.
+                // All admitted screens and ordered local writes must finish first.
+                val finished =
+                    try {
+                        store.finish(meeting, interrupted || writeFailed)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                try {
+                    if (finished) archive()
+                } finally {
+                    if (completed != null) main.execute { completed(finished && !writeFailed) }
+                }
             }
         }
     }
 }
 
-private val filler = Regex("""(?:嗯|呃|额|唔|啊|哦|唉|um|uh|erm|hmm|mhm)+""")
+private val filler = Regex("""(?:嗯|呃|额|唔|啊|哦|唉|um|uhhuh|uh|erm|hmm|mmhmm|mhm)+""")
 
 internal fun isFiller(text: String): Boolean {
     val words = text.filter { it.isLetterOrDigit() }.lowercase()

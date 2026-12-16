@@ -2,7 +2,7 @@ export { clockTime } from "./RecordingWave";
 import { RecordingWave, clockTime } from "./RecordingWave";
 import { Icon } from "./SoundArt";
 import { ConfirmAction } from "./Sheet";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useImperativeHandle, type Ref } from "react";
 import { native } from "./bridge";
 
 export interface RecordingInfo {
@@ -12,6 +12,7 @@ export interface RecordingInfo {
   turns: { n: number; text: string; start: number; end: number }[];
 }
 export function RecordingPanel({
+  ref,
   id,
   audio,
   autoPlay,
@@ -20,6 +21,7 @@ export function RecordingPanel({
   deleted,
   fail,
 }: {
+  ref?: Ref<{ playAt: (ms: number) => void }>;
   id: string;
   audio: RecordingInfo;
   autoPlay?: boolean;
@@ -80,6 +82,11 @@ export function RecordingPanel({
       fail((e as Error).message);
     }
   }
+  useImperativeHandle(ref, () => ({
+    playAt: (ms: number) => {
+      if (idle && available) void start(ms);
+    },
+  }));
   async function pause() {
     try {
       const s = await native<{ position: number }>("playbackState");

@@ -29,6 +29,7 @@ internal class PreparedVoice {
 
     private var epoch = 0L
     private var draftId = ""
+    private var usedPreferences = false
     private var lines = emptyList<Line>()
     private var clips = emptyList<Clip>()
     private var pending: Generation? = null
@@ -55,6 +56,7 @@ internal class PreparedVoice {
     fun clear(): Long {
         epoch++
         draftId = ""
+        usedPreferences = false
         lines = emptyList()
         clips = emptyList()
         rendering.forEach { it.cancel() }
@@ -65,7 +67,12 @@ internal class PreparedVoice {
     }
 
     @Synchronized
-    fun register(ticket: Long, draft: JSONObject, sources: List<Source>): JSONObject {
+    fun register(
+        ticket: Long,
+        draft: JSONObject,
+        sources: List<Source>,
+        personalized: Boolean = false,
+    ): JSONObject {
         check(epoch == ticket && draftId.isEmpty()) { "stale" }
         val questions = draft.getJSONArray("questions")
         require(questions.length() == 2) { "provider" }
@@ -90,6 +97,7 @@ internal class PreparedVoice {
                 }
                 Line(q, answer, quote, source)
             }
+        usedPreferences = personalized
         draftId = UUID.randomUUID().toString()
         return draft.put("draftId", draftId)
     }
@@ -216,9 +224,9 @@ internal class PreparedVoice {
     @Synchronized fun readyId() = draftId.takeIf { it.isNotEmpty() && clips.isNotEmpty() }
 
     @Synchronized
-    fun startSession() {
+    fun startSession(skipPersonal: Boolean = false) {
         // An unfinished download must never join a meeting in progress.
-        if (clips.isEmpty()) clear()
+        if (clips.isEmpty() || (skipPersonal && usedPreferences)) clear()
     }
 
     @Synchronized

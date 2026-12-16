@@ -17,6 +17,7 @@ test("default to recording and denoising, replay a turn, and keep the note after
       lines: [],
       notice: "",
       key: true,
+      styleOptIn: true,
       ui: "zh",
       lang: "zh",
       topic: "",
@@ -64,6 +65,23 @@ test("default to recording and denoising, replay a turn, and keep the note after
           value = {
             ...note,
             text: "会议笔记保留",
+            personalPaused: true,
+            speakers: [
+              {
+                n: 1,
+                revision: 1,
+                identity: "UNKNOWN",
+                origin: "unassigned",
+                text: "会议中的测试发言",
+              },
+              {
+                n: 2,
+                revision: 2,
+                identity: "SELF",
+                origin: "manual",
+                text: "我汇报时先讲结论。",
+              },
+            ],
             recording: {
               status: deleted ? "deleted" : "interrupted",
               gaps: deleted
@@ -152,7 +170,45 @@ test("default to recording and denoising, replay a turn, and keep the note after
   await page.getByText(/^逐句转写/).click();
   await page.getByRole("button", { name: "0:30 ▶" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-seek", "29700");
+  const review = page.getByText(/^核对发言人/);
+  const left = (selector: string) =>
+    page.locator(selector).evaluate((el) => el.getBoundingClientRect().left);
+  await expect(review).toBeVisible();
+  expect(
+    Math.abs(
+      (await left(".turnReview > summary")) -
+        (await left(".timedLines > summary")),
+    ),
+  ).toBeLessThan(1);
+  await review.click();
+  await page.getByRole("button", { name: /会议中的测试发言/ }).click();
+  const editor = page.getByRole("dialog", { name: "核对原句" });
+  await expect(editor).toBeVisible();
+  await expect(editor.locator(":scope > .sheetBody")).toHaveCSS("gap", "16px");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await page.getByRole("button", { name: /我汇报时先讲结论/ }).click();
+  await expect(editor.getByText("个性化已暂停，暂不分析这句。")).toBeVisible();
+  await expect(
+    editor.getByRole("button", { name: "分析这句习惯" }),
+  ).toHaveCount(0);
+  await expect(editor.getByLabel("原句", { exact: true })).toBeEditable();
+  if (process.env.ME_QA)
+    await page.screenshot({
+      animations: "disabled",
+      path: `${process.env.ME_QA}/paused-${test.info().project.name}.png`,
+    });
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
   await page.getByRole("button", { name: "仅删除录音" }).click();
+  const confirmation = page.getByRole("dialog", { name: "仅删除这段录音？" });
+  const insets = await confirmation.locator(".sheetActions").evaluate((el) => {
+    const parent = el.closest("dialog")!.getBoundingClientRect();
+    const row = el.getBoundingClientRect();
+    return Math.min(row.left - parent.left, parent.right - row.right);
+  });
+  expect(insets).toBeGreaterThanOrEqual(14);
+  await expect(confirmation.locator(".sheetClose")).toBeVisible();
   await page.getByRole("button", { name: "确认仅删除录音" }).click();
   await expect(page.getByRole("button", { name: "0:30 ▶" })).toHaveCount(0);
   await expect(page.getByText("回听附近")).toHaveCount(0);

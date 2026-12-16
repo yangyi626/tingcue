@@ -6,6 +6,8 @@ internal data class LiveDecision(
     val action: TurnAction,
     val sentence: String = "",
     val settled: Boolean = false,
+    val referenceIndex: Int? = null,
+    val preparedLine: PreparedVoice.Line? = null,
 ) {
     init {
         require(!settled || action == TurnAction.NOTE)
@@ -56,6 +58,7 @@ internal data class LiveDecision(
             question: String,
             offered: List<PreparedVoice.Line> = emptyList(),
             method: String? = null,
+            referenceCount: Int = 0,
         ): LiveDecision? {
             val result = raw.trim()
             when (result) {
@@ -65,7 +68,10 @@ internal data class LiveDecision(
                 "PASS" -> return LiveDecision(TurnAction.NOTE, settled = true)
             }
             if (!result.startsWith("REPLY|")) return null
-            val body = result.removePrefix("REPLY|").trim()
+            val reply =
+                TaggedReply.decode(result.removePrefix("REPLY|").trim(), referenceCount)
+                    ?: return null
+            val body = reply.text
             val phrase =
                 if (body == "[M]" && offered.isEmpty() && !method.isNullOrBlank()) method
                 else PreparedVoice.resolve(body, offered)
@@ -76,7 +82,13 @@ internal data class LiveDecision(
             )
                 return null
             if (ReplyReview.hasVeto(question)) return LiveDecision(TurnAction.NOTE)
-            return LiveDecision(TurnAction.REPLY, phrase)
+            val prepared = offered.indices.firstOrNull { body == "[P${it+1}]" }?.let { offered[it] }
+            return LiveDecision(
+                TurnAction.REPLY,
+                phrase,
+                referenceIndex = reply.index,
+                preparedLine = prepared,
+            )
         }
     }
 }

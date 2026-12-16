@@ -74,7 +74,6 @@ internal object ReplyReview {
         Regex(
             """^(?:[A-Z][a-z]{1,24})(?:\s+[A-Z][a-z]{1,24})?[,，]\s*(?i:could you|can you|would you|please|what do you|how would you)\b"""
         )
-    private val openGroup = Regex("大家|各位|你们|\\b(everyone|anyone)\\b", RegexOption.IGNORE_CASE)
 
     private val answeredLocation =
         Regex(
@@ -110,11 +109,12 @@ internal object ReplyReview {
         if (last == null && heading.matches(text.trim()) && !headingRequest.containsMatchIn(text))
             return true
         val guest = invited.findAll(text).lastOrNull()
-        if (guest != null && !openGroup.containsMatchIn(text.substring(guest.range.last + 1)))
+        if (guest != null && !TurnRouting.invitesGroup(text.substring(guest.range.last + 1)))
             return true
         val name = englishName.find(text.trim())
         if (
             name != null &&
+                !TurnRouting.invitesGroup(text.trim().substring(name.range.last + 1)) &&
                 text.trim().substringBefore(',') !in
                     setOf(
                         "Okay",
@@ -138,7 +138,7 @@ internal object ReplyReview {
         )
             return true
         val vocative = addressed.findAll(text).lastOrNull()
-        if (vocative != null && !openGroup.containsMatchIn(text.substring(vocative.range.last + 1)))
+        if (vocative != null && !TurnRouting.invitesGroup(text.substring(vocative.range.last + 1)))
             return true
         return last != null && ownAnswer.containsMatchIn(text.substring(last.range.last + 1))
     }

@@ -28,6 +28,12 @@ internal class RecordingWriter(
     private var fill = 0
     @Volatile private var closing = false
     @Volatile private var failed = false
+
+    // The producer only writes beyond the published prefix and never reuses a full buffer.
+    private class Prefix(val start: Long, val data: ShortArray, val size: Int)
+
+    @Volatile private var prefix: Prefix? = null
+    private var offeredStart = 0L
     private val worker = thread(name = "TingCue-recording") { writeLoop() }
 
     fun offer(pcm: ShortArray, count: Int): Boolean {
@@ -43,8 +49,11 @@ internal class RecordingWriter(
                     failed = true
                     return false
                 }
+                offeredStart += segmentSamples
                 current = ShortArray(segmentSamples)
                 fill = 0
+            } else if (fill / RecordingTail.step != (fill - n) / RecordingTail.step) {
+                prefix = Prefix(offeredStart, current, fill)
             }
         }
         return true
@@ -61,18 +70,13 @@ internal class RecordingWriter(
 
     private fun writeLoop() {
         var saved = 0L
+        val tail = RecordingTail(directory)
         fun commit(segment: ShortArray, length: Int) {
-            val file = File(directory, "$saved-$length.m4a")
-            val partial = File(directory, file.name + ".part")
-            try {
-                encode(partial, segment, length)
-                check(partial.renameTo(file))
-                val part = AudioPart(file, saved, length)
-                seal(part)
-                RecordingWaveform.save(part, segment)
-            } finally {
-                partial.delete()
-            }
+            tail.preserve(saved, segment, length)
+            val part = publish(directory, saved, segment, length)
+            tail.sealed(saved)
+            seal(part)
+            RecordingWaveform.save(part, segment)
             saved += length
         }
         try {
@@ -81,6 +85,7 @@ internal class RecordingWriter(
                 val segment = queue.poll(80, TimeUnit.MILLISECONDS)
                 if (segment != null) commit(segment, segment.size)
                 else if ((closing || failed) && queue.isEmpty()) break
+                else prefix?.let { if (it.start == saved) tail.preserve(saved, it.data, it.size) }
             }
             if (fill > 0) commit(current, fill)
         } catch (_: Exception) {
@@ -91,79 +96,94 @@ internal class RecordingWriter(
         }
     }
 
-    private fun encode(file: File, data: ShortArray, length: Int) {
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        try {
-            val format =
-                MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, recordingRate, 1)
-            format.setInteger(
-                MediaFormat.KEY_AAC_PROFILE,
-                MediaCodecInfo.CodecProfileLevel.AACObjectLC,
-            )
-            format.setInteger(MediaFormat.KEY_BIT_RATE, 32000)
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            codec.start()
-            val mux = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    companion object {
+        fun publish(directory: File, start: Long, segment: ShortArray, length: Int): AudioPart {
+            val file = File(directory, "$start-$length.m4a")
+            val partial = File(directory, file.name + ".part")
             try {
-                val info = MediaCodec.BufferInfo()
-                // Some AAC encoders discard a partial input frame and
-                // withhold two frames of real sound at EOS (128 ms at 16 kHz).
-                // Flush with complete codec frames, including the last partial.
-                // The database and capture clock still count only real samples.
-                val frame = 1024
-                val limit = ((length + frame - 1) / frame + 2) * frame
-                var pos = 0
-                var eos = false
-                var track = -1
-                var lastProgress = SystemClock.elapsedRealtime()
-                while (true) {
-                    if (!eos) {
-                        val index = codec.dequeueInputBuffer(5000)
-                        if (index >= 0) {
-                            val buf = requireNotNull(codec.getInputBuffer(index))
-                            buf.clear()
-                            val n = minOf(frame, limit - pos, buf.remaining() / 2)
-                            val real = (length - pos).coerceIn(0, n)
-                            val pcm = buf.order(ByteOrder.nativeOrder()).asShortBuffer()
-                            if (real > 0) pcm.put(data, pos, real)
-                            repeat(n - real) { pcm.put(0.toShort()) }
-                            eos = pos == limit
-                            codec.queueInputBuffer(
-                                index,
-                                0,
-                                n * 2,
-                                pos * 1000000L / recordingRate,
-                                if (eos) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
+                encode(partial, segment, length)
+                check(!file.exists() && partial.renameTo(file))
+                return AudioPart(file, start, length)
+            } finally {
+                partial.delete()
+            }
+        }
+
+        private fun encode(file: File, data: ShortArray, length: Int) {
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            try {
+                val format =
+                    MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, recordingRate, 1)
+                format.setInteger(
+                    MediaFormat.KEY_AAC_PROFILE,
+                    MediaCodecInfo.CodecProfileLevel.AACObjectLC,
+                )
+                format.setInteger(MediaFormat.KEY_BIT_RATE, 32000)
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                codec.start()
+                val mux = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                try {
+                    val info = MediaCodec.BufferInfo()
+                    // Some AAC encoders discard a partial input frame and
+                    // withhold two frames of real sound at EOS (128 ms at 16 kHz).
+                    // Flush with complete codec frames, including the last partial.
+                    // The database and capture clock still count only real samples.
+                    val frame = 1024
+                    val limit = ((length + frame - 1) / frame + 2) * frame
+                    var pos = 0
+                    var eos = false
+                    var track = -1
+                    var lastProgress = SystemClock.elapsedRealtime()
+                    while (true) {
+                        if (!eos) {
+                            val index = codec.dequeueInputBuffer(5000)
+                            if (index >= 0) {
+                                val buf = requireNotNull(codec.getInputBuffer(index))
+                                buf.clear()
+                                val n = minOf(frame, limit - pos, buf.remaining() / 2)
+                                val real = (length - pos).coerceIn(0, n)
+                                val pcm = buf.order(ByteOrder.nativeOrder()).asShortBuffer()
+                                if (real > 0) pcm.put(data, pos, real)
+                                repeat(n - real) { pcm.put(0.toShort()) }
+                                eos = pos == limit
+                                codec.queueInputBuffer(
+                                    index,
+                                    0,
+                                    n * 2,
+                                    pos * 1000000L / recordingRate,
+                                    if (eos) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
+                                )
+                                pos += n
+                                lastProgress = SystemClock.elapsedRealtime()
+                            }
+                        }
+                        val index = codec.dequeueOutputBuffer(info, if (eos) 10000 else 0)
+                        if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            track = mux.addTrack(codec.outputFormat)
+                            mux.start()
+                        } else if (index >= 0) {
+                            if (
+                                info.size > 0 &&
+                                    info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
                             )
-                            pos += n
+                                mux.writeSampleData(
+                                    track,
+                                    requireNotNull(codec.getOutputBuffer(index)),
+                                    info,
+                                )
+                            codec.releaseOutputBuffer(index, false)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                             lastProgress = SystemClock.elapsedRealtime()
                         }
+                        check(SystemClock.elapsedRealtime() - lastProgress < 5000)
                     }
-                    val index = codec.dequeueOutputBuffer(info, if (eos) 10000 else 0)
-                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        track = mux.addTrack(codec.outputFormat)
-                        mux.start()
-                    } else if (index >= 0) {
-                        if (
-                            info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
-                        )
-                            mux.writeSampleData(
-                                track,
-                                requireNotNull(codec.getOutputBuffer(index)),
-                                info,
-                            )
-                        codec.releaseOutputBuffer(index, false)
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
-                        lastProgress = SystemClock.elapsedRealtime()
-                    }
-                    check(SystemClock.elapsedRealtime() - lastProgress < 5000)
+                    mux.stop()
+                } finally {
+                    mux.release()
                 }
-                mux.stop()
             } finally {
-                mux.release()
+                codec.release()
             }
-        } finally {
-            codec.release()
         }
     }
 }

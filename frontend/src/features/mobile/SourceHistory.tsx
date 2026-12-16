@@ -2,7 +2,25 @@
 import { useState } from "react";
 import { native } from "./bridge";
 
+export type TipInput = {
+  turn: number;
+  kind: string;
+  label: string;
+  id: string;
+  updated?: number;
+  cited?: boolean;
+  citation?: {
+    offset: number;
+    length: number;
+    passage: string;
+    answer: string;
+  };
+};
+
 export interface VersionInfo {
+  insights?: import("./FileInsights").Insight[];
+  insightBatches?: number;
+  personalPaused?: boolean;
   kind?: string;
   updated?: number;
   enabled?: boolean;
@@ -14,6 +32,8 @@ export interface VersionInfo {
     project: string;
   }[];
   transcript?: string[];
+  tipInputs?: TipInput[];
+  speakers?: import("./personal/TurnReview").SpeakerTurn[];
 }
 
 export function SourceHistory({
@@ -31,7 +51,10 @@ export function SourceHistory({
   const [project, setProject] = useState(source.project ?? "");
   const [enabled, setEnabled] = useState(source.enabled !== false);
   const [saving, setSaving] = useState(false);
-  const editable = source.kind === "note" || source.kind === "meeting";
+  const editable =
+    source.kind === "note" ||
+    source.kind === "image" ||
+    source.kind === "meeting";
   if (source.updated == null) return null;
   const changed =
     text !== source.text ||

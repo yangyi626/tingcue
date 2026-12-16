@@ -13,6 +13,8 @@ export type Task = {
   due: string;
   status: "draft" | "open" | "done";
   meeting: string;
+  sourceTurn?: number;
+  sourceRevision?: number;
 };
 type Write = Task | { id: string; status: "delete" };
 export const isMeeting = (doc: Doc) =>
@@ -105,10 +107,15 @@ export function TaskEditor({
       }
       hint={
         draft
-          ? l(
-              "来自会议摘要，请核对责任人和截止日期。",
-              "Check the owner and deadline in the meeting summary.",
-            )
+          ? current.sourceTurn != null
+            ? l(
+                "来自标为「我」的发言，请核对原句和截止日期。",
+                "From a turn labeled Me. Check the wording and deadline.",
+              )
+            : l(
+                "来自会议摘要，请核对责任人和截止日期。",
+                "Check the owner and deadline in the meeting summary.",
+              )
           : undefined
       }
       close={close}
@@ -211,7 +218,7 @@ export function TaskRow({
   store: TaskStore;
   l: L;
   source?: Doc;
-  open?: (id: string) => void;
+  open?: (item: Task) => void;
 }) {
   const done = item.status === "done",
     draft = item.status === "draft",
@@ -255,9 +262,12 @@ export function TaskRow({
             </span>
           )}
           {source && open && (
-            <button type="button" onClick={() => open(source.id)}>
+            <button type="button" onClick={() => open(item)}>
               <Icon name="session" size={13} />
-              <span>{source.title}</span>
+              <span>
+                {item.sourceTurn != null ? l("原句 · ", "Quote · ") : ""}
+                {source.title}
+              </span>
             </button>
           )}
           {!item.due && !source && (
@@ -288,7 +298,7 @@ export function TasksPage({
   store: TaskStore;
   l: L;
   docs: Doc[];
-  open: (id: string) => void;
+  open: (item: Task) => void;
 }) {
   const [today, date] = useState(relative(0));
   useEffect(() => {

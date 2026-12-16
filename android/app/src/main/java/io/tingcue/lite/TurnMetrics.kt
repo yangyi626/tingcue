@@ -83,6 +83,13 @@ internal class TurnMetrics(
         profileCount = count ?: -1
     }
 
+    private var ownerCheck: OwnerTiming? = null
+
+    @Synchronized
+    fun owner(timing: OwnerTiming) {
+        ownerCheck = timing
+    }
+
     private var checkedOverlap = false
     private var acoustic: OverlapEvidence? = null
 
@@ -169,26 +176,11 @@ internal class TurnMetrics(
 
     @Synchronized
     fun failed(stage: TurnStage, error: Exception) {
-        val reason =
-            when {
-                error is AsrDurationMismatch -> "AUDIO_LENGTH"
-                error is RejectedExecutionException -> "QUEUE_FULL"
-                error is InterruptedIOException -> "TIMEOUT"
-                error is java.net.UnknownHostException ||
-                    error is java.net.SocketException ||
-                    error is javax.net.ssl.SSLException -> "NETWORK"
-                error is java.io.EOFException -> "INCOMPLETE"
-                stage == TurnStage.PLAYBACK -> "DEVICE"
-                else ->
-                    when (error.message) {
-                        "keyDenied" -> "AUTH"
-                        "balance" -> "BALANCE"
-                        "busy" -> "RATE_LIMIT"
-                        else -> "PROVIDER"
-                    }
-            }
+        val reason = failureReason(stage, error)
         errors[stage] = reason to (now() - end).coerceAtLeast(0L)
     }
+
+    @Synchronized fun failure(stage: TurnStage) = errors[stage]?.first
 
     @Synchronized
     fun appendTo(row: JSONObject): JSONObject {
@@ -210,6 +202,7 @@ internal class TurnMetrics(
         profileCount?.let {
             if (it < 0) row.put("profileUnavailable", true) else row.put("profileCount", it)
         }
+        ownerCheck?.let { row.put("ownerCheck", it.json()) }
         if (checkedOverlap) {
             val evidence = acoustic
             if (evidence == null) row.put("overlapUnavailable", true)
@@ -231,3 +224,24 @@ internal class TurnMetrics(
         return row.put("requests", requests).put("failures", failures)
     }
 }
+
+/** Fixed labels only. Provider response bodies and device exceptions stay off the bridge. */
+internal fun failureReason(stage: TurnStage, error: Exception): String =
+    when {
+        error is AsrDurationMismatch -> "AUDIO_LENGTH"
+        error is RejectedExecutionException -> "QUEUE_FULL"
+        error is InterruptedIOException -> "TIMEOUT"
+        error is java.net.UnknownHostException ||
+            error is java.net.SocketException ||
+            error is javax.net.ssl.SSLException -> "NETWORK"
+        error is java.io.EOFException -> "INCOMPLETE"
+        stage == TurnStage.PLAYBACK -> "DEVICE"
+        else ->
+            when (error.message) {
+                "noKey",
+                "keyDenied" -> "AUTH"
+                "balance" -> "BALANCE"
+                "busy" -> "RATE_LIMIT"
+                else -> "PROVIDER"
+            }
+    }

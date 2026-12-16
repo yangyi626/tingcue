@@ -49,14 +49,25 @@ internal object TurnRouting {
         )
     private val addressedIntro =
         Regex("""(?:请)?(?:你|您)(?:来|先)?(?:回答|发言|说说|谈谈|讲讲|分享|补充)(?:一下)?[。.!！:：\s]*$""")
-    private val released =
+    // A group can be the audience of an assigned answer ("tell everyone").
+    // Only reopen the floor for an actual invitation, never for that mention alone.
+    private val groupInvitation =
         Regex(
-            """(?:大家|各位|其他人|其他同学|全组|全体)(?:都|也|再|一起|来|先|轮流|分别)?(?:觉得|认为|怎么看|说说|回答|谈谈|来选|来投票|有什么|呢|发表|讨论)|(?:轮到|问问|请|交给|改问)(?:大家|各位|其他人|全组)|(?:说|读|念|引用|讲)完了|换个话题|下一个问题|回到正题|\b(?:open (?:it |this )?up|everyone|anyone else|end quote|next question|moving on)\b""",
+            """(?:^|[，,。！？?!；;：:\s])(?:那|那么|现在|接下来|然后|再)?(?:这题|这个问题|这一题)?(?:请|问问|改问|轮到|交给)?(?:大家|各位|你们|其他人|其他同学|全组|全体)[，,\s]*(?:都|也|再|一起|来|先|轮流|分别|还)?(?:觉得|认为|建议|怎么|说说|回答|谈谈|选|投票|有什么|有没有|呢|发表|讨论|能否|是否|会选|想选|还有|可以|要不要|更倾向)|(?:^|[.!?:,;]\s*)(?:(?:now|and|then)\s+)?(?:what (?:does everyone|do (?:you all|the rest of you)) (?:think|suggest|recommend)|(?:everyone|anyone else|folks|team)[, ]+\s*(?:what|how|which|can|would|please)|(?:does|can|would) (?:everyone|anyone else) |anyone else[?]|open (?:it |this )?up\b)""",
             RegexOption.IGNORE_CASE,
         )
 
+    private val released =
+        Regex(
+            """(?:说|读|念|引用|讲)完了|(?:轮到|交给|改问)(?:大家|各位|全组|其他人)(?:了|吧|[，。！？\s]|$)|换个话题|下一个问题|回到正题|\b(?:end quote|next question|moving on|open (?:it |this )?up to (?:everyone|the group))\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    fun invitesGroup(text: String) = groupInvitation.containsMatchIn(text)
+
     fun reserved(previous: String, current: String): Boolean {
-        if (previous.isBlank() || released.containsMatchIn(current)) return false
+        if (previous.isBlank() || released.containsMatchIn(current) || invitesGroup(current))
+            return false
         val assignedToAnother =
             assigned.containsMatchIn(previous) ||
                 (addressedIntro.containsMatchIn(previous) && ReplyReview.hasVeto(previous))
@@ -86,6 +97,7 @@ internal object TurnRouting {
     fun introducing(text: String) =
         introducesQuote.containsMatchIn(text) &&
             !released.containsMatchIn(text) &&
+            !invitesGroup(text) &&
             '?' !in text &&
             '？' !in text
 
@@ -135,5 +147,45 @@ internal object TurnRouting {
                 throw e
             }
         }
+    }
+}
+
+/**
+ * Main thread, one instance per meeting. Retire only the playback rights of older replies. An
+ * out-of-order transcript can still be screened and saved.
+ */
+internal class LiveFloor(
+    private val log: TurnDiagnostics,
+    private val retireBefore: (Int) -> Unit,
+    private val stopPlayer: () -> Unit,
+) {
+    private var newest = 0
+    private var sustained = 0
+
+    fun permits(number: Int) = number >= newest
+
+    private fun advance(number: Int) {
+        if (number <= newest) return
+        newest = number
+        retireBefore(number)
+    }
+
+    fun speaking(number: Int) {
+        if (number <= sustained || !permits(number)) return
+        sustained = number
+        advance(number)
+        if (log.yieldToSpeech(number, screened = false)) stopPlayer()
+    }
+
+    fun screened(number: Int, action: TurnAction) {
+        if (!permits(number) || action == TurnAction.DROP || action == TurnAction.BACKGROUND) return
+        advance(number)
+        if (
+            number == sustained &&
+                action != TurnAction.PARTIAL &&
+                log.yieldToSpeech(number, screened = true)
+        )
+            stopPlayer()
+        else if (log.cancelPendingSpeech()) stopPlayer()
     }
 }

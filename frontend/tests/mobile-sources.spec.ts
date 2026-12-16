@@ -183,7 +183,8 @@ test("Hermes drafts stay pending until explicitly edited and accepted", async ({
     };
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("button", { name: "我的" }).click();
+  await page.getByRole("button", { name: /表达习惯/ }).click();
   await expect(page.getByText("待确认 · 尚未使用")).toBeVisible();
   await expect(page.getByText("忘记", { exact: true })).toHaveCount(0);
   await expect(page.getByText("说话人未经确认")).toBeVisible();

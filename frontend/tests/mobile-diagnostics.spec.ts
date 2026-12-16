@@ -284,8 +284,9 @@ test("diagnostics show skipped and played turns and export only on request", asy
     };
   });
   await page.goto("/");
-  await page.getByText("设置", { exact: true }).click();
+  await page.locator("nav").getByText("我的", { exact: true }).click();
   await expect(page.getByText("TingCue 0.2.0 · Lite")).toBeVisible();
+  await page.getByRole("button", { name: /会话诊断/ }).click();
   await page.getByText("查看上一场").click();
   const player = page.getByRole("region", { name: "播放器延迟" });
   await expect(player.getByText(/判定应答后未提交播报/)).toBeVisible();
@@ -416,4 +417,98 @@ test("diagnostics show skipped and played turns and export only on request", asy
   await page.getByText("查看上一场").click();
   await expect(page.getByText("暂无诊断记录")).toBeVisible();
   await expect(page.locator(".diagnosticCard pre")).toHaveCount(0);
+});
+
+test("local history binds export to the previewed batch and expires an open view", async ({
+  page,
+}, testInfo) => {
+  await page.clock.install({ time: new Date("2026-12-15T07:20:00Z") });
+  await page.addInitScript(() => {
+    const reports = [
+      { batch: "current-qa", ended: Date.now() - 5000 },
+      { batch: "older-qa", ended: Date.now() - 7 * 86400000 + 60000 },
+    ];
+    window.TingCueNative = {
+      call(id, method, payload) {
+        const { batch } = JSON.parse(payload);
+        if (method === "exportDiagnostics") document.body.dataset.batch = batch;
+        if (method === "clearDiagnostics") {
+          reports.length = 0;
+          document.body.dataset.cleared = "yes";
+        }
+        const value =
+          method === "state"
+            ? {
+                phase: "idle",
+                version: "0.2.23",
+                ui: "zh",
+                lang: "zh",
+                topic: "",
+                scene: "discussion",
+                pinned: "",
+                lines: [],
+                refs: [],
+                revision: 0,
+                working: 0,
+                notice: "",
+                key: false,
+                recording: "off",
+                recordingSamples: 0,
+                cue: "",
+                delay: null,
+                diagnosticHistory: true,
+              }
+            : method === "diagnostics.list"
+              ? reports
+              : method === "diagnostics" &&
+                  reports.some((r) => r.batch === batch)
+                ? {
+                    version: "0.2.23",
+                    session: "ENDED",
+                    batch,
+                    turns: [],
+                    recording: "OFF",
+                    recordingMs: 0,
+                    deadObjectRestarts: 0,
+                    silenceRestarts: 0,
+                    earlierTurnsOmitted: 0,
+                  }
+                : method === "list" || method === "prefs"
+                  ? []
+                  : null;
+        window.tingcueReply!({ id, value });
+      },
+    };
+  });
+  await page.goto("/");
+  await page.locator("nav").getByText("我的", { exact: true }).click();
+  await page.getByRole("button", { name: /会话诊断/ }).click();
+  await page.getByText("查看上一场").click();
+  const save = page.getByRole("button", { name: "保存诊断文件" });
+  const preview = page.getByText("预览导出内容");
+  await expect(save).toBeDisabled();
+  await preview.click();
+  await expect(save).toBeEnabled();
+  await expect(page.locator(".diagnosticCard pre")).toContainText("current-qa");
+  await page.getByRole("button", { name: "按结束时间选择会话" }).click();
+  await page.getByRole("radio").nth(1).click();
+  await expect(save).toBeDisabled();
+  await preview.click();
+  const json = page.locator(".diagnosticCard pre");
+  await expect(json).toContainText("older-qa");
+  await expect(json).not.toContainText("ended");
+  await save.click();
+  await expect(page.locator("body")).toHaveAttribute("data-batch", "older-qa");
+  if (process.env.ME_QA)
+    await page.screenshot({
+      path: process.env.ME_QA + "/history-" + testInfo.project.name + ".png",
+    });
+  await page.clock.fastForward(61000);
+  await expect(json).toHaveCount(0);
+  await expect(save).toHaveCount(0);
+  await page.getByText("清空诊断", { exact: true }).click();
+  await expect(page.getByText("清空近 7 天的全部诊断？")).toBeVisible();
+  await page.getByText("确认清空").click();
+  await expect(page.getByText("暂无诊断记录")).toBeVisible();
+  await expect(page.locator("body")).toHaveAttribute("data-cleared", "yes");
 });

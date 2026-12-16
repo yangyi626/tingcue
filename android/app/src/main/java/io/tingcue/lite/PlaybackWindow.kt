@@ -14,7 +14,7 @@ internal class PlaybackWindow {
     }
 
     fun finished(at: Long) {
-        stop = at + 450
+        if (stop == Long.MAX_VALUE) stop = at + 450
     }
 
     fun overlapping(begin: Long, end: Long): String =
