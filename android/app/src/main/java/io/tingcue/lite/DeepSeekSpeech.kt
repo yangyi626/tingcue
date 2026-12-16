@@ -16,17 +16,28 @@ internal fun pcmChunks(
     input: java.io.InputStream,
     copy: SessionVoice.Copy? = null,
     onFirstPacket: () -> Unit = {},
+): Sequence<FloatArray> = readPcm(input, copy, -1L, onFirstPacket)
+
+private fun readPcm(
+    input: java.io.InputStream,
+    copy: SessionVoice.Copy?,
+    contentLength: Long,
+    onFirstPacket: () -> Unit,
 ): Sequence<FloatArray> = sequence {
     val block = ByteArray(3840)
     var carry = 0
+    var bytes = 0L
     var first = true
     while (true) {
         val count = input.read(block, carry, block.size - carry)
         if (count < 0) {
+            if (contentLength >= 0 && bytes != contentLength) throw java.io.EOFException()
             check(carry == 0) { "voiceFailed" }
             copy?.end()
             break
         }
+        bytes += count
+        check(contentLength < 0 || bytes <= contentLength) { "voiceFailed" }
         copy?.append(block, carry, count)
         if (first && count > 0) {
             first = false
@@ -71,12 +82,15 @@ internal class DeepSeekSpeech(
     private var activeTurn: TurnMetrics? = null
     private var activeText: String? = null
 
-    private fun forgetOwner() {
+    private fun forgetOwner(delivered: Boolean = false) {
         observer?.cancel(false)
         observer = null
         remoteToken = null
-        activeTurn = null
-        activeText = null
+        // Keep just the last successful delivery until stop or a new turn.
+        if (!delivered || activeTurn == null) {
+            activeTurn = null
+            activeText = null
+        }
     }
 
     @Synchronized
@@ -133,6 +147,15 @@ internal class DeepSeekSpeech(
         // A second delivery of this exact turn is not a new speaking opportunity.
         // A replay request on a later turn (or an explicit preview) still works.
         if (metrics != null && metrics === activeTurn && activeText == text) return
+        // An obsolete dispatch has no right to interrupt the current output.
+        if (!authorized()) return
+        if (
+            SystemClock.elapsedRealtime() >= expiresAt ||
+                (prepared?.line?.answer == text && prepared.line.withdrawn)
+        ) {
+            finished("expired")
+            return
+        }
         stop()
         val token = generation
         fun active() = token == generation && authorized()
@@ -141,14 +164,18 @@ internal class DeepSeekSpeech(
         activeTurn = metrics
         activeText = text
         val submitted = SystemClock.elapsedRealtime()
+        // Called with the output lock. Revoke ownership before notifying the caller.
+        // A cancelled read may return much later and must not finish the turn twice.
+        fun expire() {
+            if (remoteToken !== request) return
+            val notify = active()
+            stop()
+            if (notify) finished("expired")
+        }
         if (expiresAt != Long.MAX_VALUE) {
             observer =
                 deadlines.schedule(
-                    {
-                        synchronized(this) {
-                            if (remoteToken === request && playing == null) request.cancel()
-                        }
-                    },
+                    { synchronized(this) { if (playing == null) expire() } },
                     (expiresAt - submitted).coerceAtLeast(0L),
                     TimeUnit.MILLISECONDS,
                 )
@@ -166,7 +193,7 @@ internal class DeepSeekSpeech(
                 synchronized(this) {
                     if (!active() || remoteToken !== request) return
                     if (copy != null) session?.played(text, copy)
-                    forgetOwner()
+                    forgetOwner(delivered = error == null)
                     finished(error)
                 }
             }
@@ -198,10 +225,14 @@ internal class DeepSeekSpeech(
                         metrics?.mark(TurnStep.BUNDLED_VOICE)
                         pcmChunks(bundled.inputStream()).iterator()
                     } else {
-                        if (!active()) return@execute
-                        metrics?.request(TurnStage.TTS, request.timing)
+                        synchronized(this) {
+                            if (!active()) return@execute
+                            checkPending()
+                            metrics?.request(TurnStage.TTS, request.timing)
+                        }
                         response = stream(text, request)
-                        pcmChunks(checkNotNull(response.body).byteStream(), copy) {
+                        val body = checkNotNull(response.body)
+                        readPcm(body.byteStream(), copy, body.contentLength()) {
                                 metrics?.mark(TurnStep.FIRST_PACKET)
                             }
                             .iterator()
@@ -234,11 +265,7 @@ internal class DeepSeekSpeech(
                     val expired = !announced && SystemClock.elapsedRealtime() >= expiresAt
                     if (!active() || ready?.line?.withdrawn == true || expired) {
                         if (expired) metrics?.mark(TurnStep.START_EXPIRED)
-                        request.cancel()
-                        runCatching {
-                            sink.pause()
-                            sink.flush()
-                        }
+                        expire()
                     } else if (!announced && sink.playbackHeadPosition > onset - skip) {
                         announced = true
                         observer?.cancel(false)
