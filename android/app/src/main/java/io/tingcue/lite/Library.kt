@@ -83,6 +83,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             c.prepare("PRAGMA query_only=ON").use { it.step() }
         }
     }
+    internal val experienceEpoch = java.util.concurrent.atomic.AtomicLong()
     private val readLock = Any()
 
     private fun bind(s: SQLiteStatement, params: Array<out String>) {
@@ -136,7 +137,9 @@ class Library(context: Context, name: String = "tingcue.db") {
     }
 
     private fun openDatabase() {
-        val upgrading =
+        val schema = rows("PRAGMA user_version") { it.getLong(0) }.single()
+        check(schema in 0L..1L) { "DATABASE" }
+        val upgrading = schema == 0L ||
             rows(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('docs','personal_profile')"
             ) {
@@ -250,6 +253,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             createAttributionTables()
             createStyleSources()
             createMemoryTables()
+            createExperienceTables(schema)
             exec("UPDATE meetings SET state='pending' WHERE state='active'")
             if (upgrading)
                 check(rows("PRAGMA quick_check") { it.getText(0) } == listOf("ok")) { "DATABASE" }
@@ -1369,6 +1373,7 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     @Synchronized
     fun clearCandidates(before: Long, record: Boolean = false) = transaction {
+        revokeExperiments(before)
         exec("DELETE FROM style_candidates WHERE consent<?", before.toString())
         exec(
             "DELETE FROM personal_memory WHERE status='pending' AND id IN(SELECT item FROM memory_source JOIN decision_signal USING(doc) WHERE consent<?)",
@@ -1682,6 +1687,7 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     @Synchronized
     fun close() {
+        experienceEpoch.incrementAndGet()
         synchronized(readLock) {
             reader.close()
             db.close()

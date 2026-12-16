@@ -16,6 +16,7 @@ interface Impact {
   drafts: number;
   diagnostics?: number;
   retained: number;
+  experiences?: number;
   pending: number;
   paused: number;
   learning: number;
@@ -89,6 +90,7 @@ export function SourceDeleteSheet({
         [l("会话诊断", "Session reports"), impact.diagnostics],
         [l("待办草稿", "Task drafts"), impact.drafts],
         [l("未确认的学习建议", "Unconfirmed suggestions"), impact.pending],
+        [l("将删除的经验卡及修订", "Method cards and revisions to delete"), impact.experiences],
         [l("等待分析的任务", "Queued analyses"), impact.learning],
       ] as const)
     : [];
