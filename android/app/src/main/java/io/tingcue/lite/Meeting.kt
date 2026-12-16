@@ -677,6 +677,10 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                         pinAtStart,
                         sceneAtStart,
                         validConsent,
+                        learningRole = temporaryRole.takeIf {
+                            app.learningPort != null && !skipPersonal && app.contextFence.current(epoch) &&
+                                !app.contextFence.blocked
+                        },
                     )
                 }
             }

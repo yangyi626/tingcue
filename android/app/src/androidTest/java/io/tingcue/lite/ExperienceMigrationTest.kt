@@ -35,11 +35,17 @@ internal class ExperienceMigrationTest : DeliveryFixture() {
                 fun exec(sql: String) = old.prepare(sql).use { it.step() }
                 // Restore the v0 table layout, including removal of dependent v2 objects.
                 for (trigger in
-                    listOf("move_anchor", "forget_review", "forget_method", "forget_anchor")) exec(
-                    "DROP TRIGGER $trigger"
-                )
+                    listOf(
+                        "expire_preference",
+                        "unmirror_pref",
+                        "move_anchor",
+                        "forget_review",
+                        "forget_method",
+                        "forget_anchor",
+                    )) exec("DROP TRIGGER $trigger")
                 for (table in
                     listOf(
+                        "hermes_preference",
                         "hermes_feedback",
                         "skill_proof",
                         "skill_draft",

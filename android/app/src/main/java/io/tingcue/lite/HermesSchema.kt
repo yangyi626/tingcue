@@ -115,12 +115,28 @@ internal fun Library.createHermesSchema(version: Long) {
         )
         exec(
             """CREATE TRIGGER move_anchor AFTER UPDATE OF project,enabled ON docs
-            WHEN NEW.project<>OLD.project OR NEW.enabled<>OLD.enabled BEGIN
+            WHEN (OLD.project<>'' AND NEW.project<>OLD.project) OR NEW.enabled<>OLD.enabled BEGIN
             DELETE FROM hermes_session WHERE anchor=OLD.id OR doc=OLD.id;
             END"""
         )
         exec("PRAGMA user_version=$LEARNING_SCHEMA")
     }
+    exec(
+        """CREATE TABLE IF NOT EXISTS hermes_preference(
+        uid TEXT PRIMARY KEY REFERENCES pref_metadata(uid) ON DELETE CASCADE, revision INTEGER NOT NULL)"""
+    )
+    exec(
+        """CREATE TRIGGER IF NOT EXISTS expire_preference AFTER UPDATE OF active,revision ON pref_metadata
+        WHEN NEW.active=0 OR NEW.revision<>OLD.revision BEGIN
+        DELETE FROM hermes_preference WHERE uid=OLD.uid;
+        END"""
+    )
+    exec(
+        """CREATE TRIGGER IF NOT EXISTS unmirror_pref BEFORE DELETE ON hermes_preference BEGIN
+        DELETE FROM hermes_projection WHERE scope='$preferenceRealm';
+        INSERT OR REPLACE INTO hermes_sync(scope,token,op) VALUES('$preferenceRealm',lower(hex(randomblob(16))),'refresh');
+        END"""
+    )
     // A paid request may have left the phone. Recovery never silently resends it.
     exec("UPDATE review_run SET stage='unknown', reason='INTERRUPTED' WHERE stage='sending'")
     exec("UPDATE review_run SET stage='queued' WHERE stage='authorized' AND request_count=0")

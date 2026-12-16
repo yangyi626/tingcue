@@ -71,6 +71,8 @@ internal fun Library.createExperienceTables(version: Long) {
 
 internal fun Library.retireExperiences(doc: String) {
     experienceEpoch.incrementAndGet()
+    // Invalidate both the SQLite mapping and the queued disk projection on a correction.
+    exec("DELETE FROM learning_job WHERE doc=? AND extractor=2",doc)
     exec("DELETE FROM experience_event WHERE source IN (SELECT n FROM turns WHERE meeting=?)", doc)
     // A correction or move keeps the user's edits paused for inspection. Old links remain
     // solely for cascading erasure if the source is later deleted. Never reactivate on enable.
@@ -117,7 +119,7 @@ internal fun Library.revokeExperiments(before: Long) {
         before.toString(),
     )
     exec(
-        """DELETE FROM learning_job WHERE consent<? AND NOT EXISTS(
+        """DELETE FROM learning_job WHERE extractor=1 AND consent<? AND NOT EXISTS(
         SELECT 1 FROM experience_evidence e WHERE e.job=learning_job.id)""",
         before.toString(),
     )

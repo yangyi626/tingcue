@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package io.tingcue.lite
+
+import java.util.UUID
+import org.json.JSONObject
+
+internal val preferenceRealm = learningKey("personal", "style")
+
+internal data class LearningOptions(
+    val profile: String,
+    val revision: Long,
+    val epoch: Long,
+    val keep: Boolean,
+    val reflect: Boolean,
+    val use: Boolean,
+) {
+    fun json() =
+        obj(
+            "revision" to revision,
+            "epoch" to epoch,
+            "keep" to keep,
+            "reflect" to reflect,
+            "use" to use,
+        )
+}
+
+internal fun Library.learningOptions() =
+    rows(
+            "SELECT profile,revision,epoch,keep,reflect,apply_methods FROM hermes_settings WHERE id=1"
+        ) {
+            LearningOptions(
+                it.getText(0),
+                it.getLong(1),
+                it.getLong(2),
+                it.getLong(3) == 1L,
+                it.getLong(4) == 1L,
+                it.getLong(5) == 1L,
+            )
+        }
+        .single()
+
+internal fun Library.canStudy() =
+    rows(
+            """SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM erase_job)
+    AND NOT EXISTS(SELECT 1 FROM personal_consent WHERE feature='paused' AND enabled=1)"""
+        ) {
+            true
+        }
+        .isNotEmpty()
+
+internal fun Library.learningRole(temporary: String): String {
+    if (temporary.isNotBlank()) return learningKey("session", temporary.trim())
+    val roles =
+        rows(
+            """SELECT fields,shared FROM personal_profile WHERE id=1 AND EXISTS
+        (SELECT 1 FROM personal_consent WHERE feature='profile' AND enabled=1)"""
+        ) {
+            val shared = org.json.JSONArray(it.getText(1))
+            if ((0 until shared.length()).any { n -> shared.optString(n) == "role" })
+                JSONObject(it.getText(0)).optString("role").trim()
+            else ""
+        }
+    return learningKey("default", roles.singleOrNull().orEmpty())
+}
+
+internal fun Library.enrollLearningMeeting(doc: String, anchor: String, temporary: String) {
+    val o = learningOptions()
+    if (o.keep && canStudy())
+        exec(
+            "INSERT INTO hermes_session VALUES(?,?,?,?)",
+            doc,
+            anchor,
+            learningRole(temporary),
+            o.epoch.toString(),
+        )
+}
+
+internal fun Library.scheduleProjection(scope: String, op: String = "refresh") {
+    exec("DELETE FROM hermes_projection WHERE scope=?", scope)
+    exec(
+        "INSERT OR REPLACE INTO hermes_sync(scope,token,op) VALUES(?,?,?)",
+        scope,
+        UUID.randomUUID().toString(),
+        op,
+    )
+    experienceEpoch.incrementAndGet()
+}
+
+internal fun Library.eraseHermesSettings() {
+    exec("DELETE FROM hermes_session")
+    exec("DELETE FROM hermes_preference")
+    exec(
+        """INSERT OR REPLACE INTO hermes_sync(scope,token,op)
+        SELECT DISTINCT scope,lower(hex(randomblob(16))),'erase' FROM hermes_projection"""
+    )
+    exec("DELETE FROM hermes_projection")
+    exec("UPDATE hermes_sync SET op='erase', attempts=0")
+    exec(
+        "UPDATE hermes_settings SET keep=0,reflect=0,apply_methods=0,revision=revision+1,epoch=epoch+1"
+    )
+    experienceEpoch.incrementAndGet()
+}
+
+internal fun Library.setLearningOptions(args: JSONObject) =
+    synchronized(this) {
+        transaction {
+            styleOperation(args) {
+                val old = learningOptions()
+                val keep = args.getBoolean("keep")
+                val reflect = args.getBoolean("reflect")
+                val use = args.getBoolean("use")
+                check(
+                    args.getBoolean("confirmed") && old.revision == args.getLong("expectedRevision")
+                ) {
+                    "STALE"
+                }
+                require(!reflect || keep) { "invalid" }
+                val changed = old.keep != keep || old.reflect != reflect
+                if ((!old.keep && keep) || (!old.reflect && reflect) || (!old.use && use))
+                    check(canStudy()) { "BUSY" }
+                // Disabling future learning leaves the choice to continue using approved methods
+                // separate.
+                if (changed) {
+                    exec("DELETE FROM skill_draft")
+                    exec(
+                        """DELETE FROM learning_job WHERE extractor=2 AND NOT EXISTS(
+                    SELECT 1 FROM experience_evidence e WHERE e.job=learning_job.id)"""
+                    )
+                    if (!keep) exec("DELETE FROM hermes_preference")
+                    for (scope in
+                        rows("SELECT DISTINCT scope FROM review_run") {
+                            it.getText(0)
+                        }) scheduleProjection(scope)
+                }
+                exec(
+                    """UPDATE hermes_settings SET keep=?,reflect=?,apply_methods=?,revision=revision+1,epoch=?""",
+                    if (keep) "1" else "0",
+                    if (reflect) "1" else "0",
+                    if (use) "1" else "0",
+                    (old.epoch + if (changed) 1 else 0).toString(),
+                )
+                experienceEpoch.incrementAndGet()
+            }
+        }
+        learningOptions()
+    }
+
+internal data class StudyPair(val sample: DeliverySample, val realm: String, val epoch: Long) {
+    fun ticket() = learningKey(sample.ticket(), realm, epoch.toString())
+}
+
+internal fun Library.studyPair(doc: String, n: Long, revision: Long): StudyPair? {
+    val pair = deliverySample(doc, n, revision) ?: return null
+    val data =
+        rows(
+                """SELECT h.anchor,h.role_key,h.epoch FROM hermes_session h
+        JOIN docs d ON d.id=h.anchor AND d.enabled=1 AND d.project=? WHERE h.doc=?""",
+                pair.scope.project,
+                doc,
+            ) {
+                Triple(it.getText(0), it.getText(1), it.getLong(2))
+            }
+            .singleOrNull() ?: return null
+    val realm =
+        learningKey(
+            data.first,
+            data.second,
+            pair.scope.project,
+            pair.scope.scene,
+            pair.scope.lang,
+            pair.check.name,
+        )
+    return StudyPair(pair, realm, data.third)
+}
+
+internal fun Library.studyPreview(args: JSONObject) =
+    synchronized(this) {
+        val options = learningOptions()
+        check(options.keep && canStudy()) { "BUSY" }
+        val pair =
+            studyPair(args.getString("meeting"), args.getLong("n"), args.getLong("revision"))
+                ?: error("SOURCE_GONE")
+        check(pair.epoch == options.epoch) { "SOURCE_GONE" }
+        pair.sample
+            .payload()
+            .put("ticket", pair.ticket())
+            .put("project", pair.sample.scope.project)
+            .put("goal", pair.sample.check.name)
+            .put("reflect", options.reflect)
+            .put("epoch", options.epoch)
+    }
+
+internal fun Library.queueStudy(args: JSONObject) =
+    synchronized(this) {
+        transaction {
+            val options = learningOptions()
+            val reflect = args.getBoolean("reflect")
+            check(
+                canStudy() &&
+                    options.keep &&
+                    (!reflect || options.reflect) &&
+                    args.getBoolean("confirmed")
+            ) {
+                "STALE"
+            }
+            val p =
+                studyPair(args.getString("meeting"), args.getLong("n"), args.getLong("revision"))
+                    ?: error("SOURCE_GONE")
+            check(p.epoch == options.epoch && p.ticket() == args.getString("ticket")) { "STALE" }
+            val s = p.sample
+            val existing =
+                rows(
+                        """SELECT j.id,j.doc,j.n,j.stage FROM current_observation j JOIN review_run r ON r.job=j.id
+            WHERE r.scope=? AND (j.doc=? OR j.fingerprint=?)""",
+                        p.realm,
+                        s.doc,
+                        s.fingerprint(),
+                    ) {
+                        List(4) { idx -> it.getText(idx) }
+                    }
+                    .firstOrNull()
+            val revision = cards("current=1 AND realm=?", p.realm).singleOrNull()?.revision ?: 0L
+            if (existing != null) {
+                // Explicitly promote a local-only observation, never resend an ambiguous paid run.
+                if (
+                    !reflect ||
+                        existing[1] != s.doc ||
+                        existing[2] != s.turn.toString() ||
+                        existing[3] != "local"
+                )
+                    return@transaction false
+                exec("UPDATE learning_job SET stage='queued' WHERE id=?", existing[0])
+                exec(
+                    "UPDATE review_run SET stage='queued',base_revision=? WHERE job=?",
+                    revision.toString(),
+                    existing[0],
+                )
+                return@transaction true
+            }
+            val id = UUID.randomUUID().toString()
+            val state = if (reflect) "queued" else "local"
+            exec(
+                """INSERT INTO learning_job(id,doc,version,n,revision,prior,prior_revision,consent,extractor,stage,fingerprint,goal,role)
+            VALUES(?,?,?,?,?,?,?,?,2,?,?,?,?)""",
+                id,
+                s.doc,
+                s.version.toString(),
+                s.turn.toString(),
+                s.revision.toString(),
+                s.before.toString(),
+                s.beforeRevision.toString(),
+                p.epoch.toString(),
+                state,
+                s.fingerprint(),
+                s.check.name,
+                if (s.counter) "counter" else "support",
+            )
+            exec(
+                "INSERT INTO review_run(job,scope,base_revision,stage) VALUES(?,?,?,?)",
+                id,
+                p.realm,
+                revision.toString(),
+                state,
+            )
+            scheduleProjection(p.realm)
+            true
+        }
+    }
+
+// A user must explicitly select every preference. A source-bound rule is never copied globally.
+internal fun Library.selectMemory(args: JSONObject) =
+    synchronized(this) {
+        transaction {
+            styleOperation(args) {
+                check(args.getBoolean("confirmed")) { "STALE" }
+                val uid = args.getString("id")
+                val revision = args.getLong("expectedRevision").toString()
+                if (args.getBoolean("enabled")) {
+                    check(learningOptions().keep && canStudy()) { "BUSY" }
+                    exec(
+                        """INSERT OR IGNORE INTO hermes_preference SELECT uid,revision FROM pref_metadata
+                    WHERE uid=? AND revision=? AND active=1 AND doc IS NULL
+                    AND NOT EXISTS(SELECT 1 FROM pref_scope s WHERE s.text=pref_metadata.text AND (s.lang<>'' OR s.scene<>''))""",
+                        uid,
+                        revision,
+                    )
+                    check(
+                        rows(
+                                "SELECT 1 FROM hermes_preference WHERE uid=? AND revision=?",
+                                uid,
+                                revision,
+                            ) {
+                                true
+                            }
+                            .isNotEmpty()
+                    ) {
+                        "STALE"
+                    }
+                } else {
+                    exec("DELETE FROM hermes_preference WHERE uid=? AND revision=?", uid, revision)
+                }
+                scheduleProjection(preferenceRealm)
+            }
+        }
+    }

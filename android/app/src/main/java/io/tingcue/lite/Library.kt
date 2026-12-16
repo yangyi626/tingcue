@@ -1579,6 +1579,7 @@ class Library(context: Context, name: String = "tingcue.db") {
         pinned: String,
         scene: String,
         styleConsent: Long?,
+        learningRole: String? = null,
     ): MeetingScope = transaction {
         // Freeze both reads in the same transaction as the archive's project assignment.
         val pinProject =
@@ -1623,6 +1624,8 @@ class Library(context: Context, name: String = "tingcue.db") {
                 styleConsent.toString(),
             )
         }
+        if (learningRole != null && !pinProject.isNullOrBlank() && scene in setOf("discussion","briefing","speech"))
+            enrollLearningMeeting(id,pinned,learningRole)
         MeetingScope(project, pinned, pinProject)
     }
 

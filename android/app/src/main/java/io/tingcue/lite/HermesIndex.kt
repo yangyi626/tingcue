@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package io.tingcue.lite
+
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class ProjectionObject(
+    val id: String,
+    val version: Long,
+    val kind: String,
+    val data: JSONObject,
+)
+
+private data class PendingIndex(
+    val scope: String,
+    val token: String,
+    val op: String,
+    val options: LearningOptions,
+)
+
+internal fun Library.projectedObjects(
+    scope: String,
+    options: LearningOptions,
+): List<ProjectionObject> {
+    if (scope == preferenceRealm) {
+        if (!options.keep) return emptyList()
+        return rows(
+            """SELECT p.uid,p.revision,p.text FROM hermes_preference h
+            JOIN pref_metadata p ON p.uid=h.uid AND p.revision=h.revision
+            WHERE p.active=1 AND p.doc IS NULL ORDER BY p.uid"""
+        ) {
+            ProjectionObject(it.getText(0), it.getLong(1), "user", obj("value" to it.getText(2)))
+        }
+    }
+    val records = mutableListOf<ProjectionObject>()
+    if (options.keep)
+        records +=
+            rows(
+                """SELECT j.id,j.revision,j.signal,j.body FROM current_observation j
+        JOIN review_run r ON j.id=r.job JOIN hermes_session h ON j.doc=h.doc
+        WHERE r.scope=? AND j.extractor=2 AND j.stage NOT IN ('invalid','ignored') AND j.consent=?
+        ORDER BY j.id LIMIT 129""",
+                scope,
+                options.epoch.toString(),
+            ) {
+                ProjectionObject(
+                    it.getText(0),
+                    it.getLong(1),
+                    "session",
+                    obj("id" to it.getText(0), "other" to it.getText(2), "self" to it.getText(3)),
+                )
+            }
+    return records
+}
+
+private fun Library.stillPending(p: PendingIndex) =
+    learningOptions() == p.options &&
+        rows("SELECT 1 FROM hermes_sync WHERE scope=? AND token=?", p.scope, p.token) { true }
+            .isNotEmpty()
+
+/** Serialize disk updates outside the DB lock. The durable work item is also the read barrier. */
+internal class HermesIndex(private val db: Library, private val port: LearningPort?) {
+    private val files = LearningFiles(db.appContext)
+
+    private fun next(): PendingIndex? =
+        synchronized(db) {
+            db.rows(
+                    """SELECT scope,token,op FROM hermes_sync WHERE attempts<2
+            ORDER BY (op='erase') DESC,attempts,rowid LIMIT 1"""
+                ) {
+                    PendingIndex(it.getText(0), it.getText(1), it.getText(2), db.learningOptions())
+                }
+                .singleOrNull()
+        }
+
+    fun step(idle: () -> Boolean): Boolean {
+        if (!idle()) return false
+        val p = next() ?: return false
+        fun current() = idle() && synchronized(db) { db.stillPending(p) && db.canStudy() }
+        try {
+            // All rows in this realm are already logically stale. Wipe old versions even
+            // on downgrade to a build with no Python and even when learning is paused.
+            files.erase(p.options.profile, p.scope)
+            val records =
+                synchronized(db) {
+                    if (!db.stillPending(p)) return true
+                    db.projectedObjects(p.scope, p.options)
+                }
+            if (records.isEmpty()) {
+                synchronized(db) {
+                    db.exec("DELETE FROM hermes_sync WHERE scope=? AND token=?", p.scope, p.token)
+                }
+                return true
+            }
+            if (port == null || !current()) return false
+            check(records.size <= 128) { "CAPACITY" }
+            val token = UUID.randomUUID().toString()
+            val request =
+                obj(
+                    "token" to token,
+                    "preferences" to
+                        jsonList(
+                            records.filter { it.kind == "user" }.map { it.data.getString("value") }
+                        ),
+                    "sessions" to jsonList(records.filter { it.kind == "session" }.map { it.data }),
+                )
+            check(request.toString().length <= 65536) { "CAPACITY" }
+            val reply = port.execute(p.options.profile, p.scope, "publish", request, ::current)
+            val digest = reply.getString("memory")
+            check(digest.matches(Regex("[a-f0-9]{64}")))
+            synchronized(db) {
+                if (!current()) return true
+                db.transaction {
+                    for (item in records) db.exec(
+                        """INSERT INTO hermes_projection
+                        (profile,scope,kind,object_id,revision,locator,digest,consent)
+                        VALUES(?,?,?,?,?,?,?,?)""",
+                        p.options.profile,
+                        p.scope,
+                        item.kind,
+                        item.id,
+                        item.version.toString(),
+                        token,
+                        digest,
+                        p.options.epoch.toString(),
+                    )
+                    db.exec("DELETE FROM hermes_sync WHERE scope=? AND token=?", p.scope, p.token)
+                }
+            }
+        } catch (_: Exception) {
+            if (!idle()) return false
+            synchronized(db) {
+                db.exec(
+                    "UPDATE hermes_sync SET attempts=attempts+1 WHERE scope=? AND token=?",
+                    p.scope,
+                    p.token,
+                )
+            }
+        }
+        return true
+    }
+
+    /** Scope comes from a selected local source, not from model text. Never return remote text. */
+    fun search(job: String, query: String, idle: () -> Boolean): JSONArray {
+        require(query.isNotBlank() && query.length <= 120) { "invalid" }
+        val state =
+            synchronized(db) {
+                val o = db.learningOptions()
+                check(idle() && o.keep && db.canStudy()) { "BUSY" }
+                val row =
+                    db.rows(
+                            """SELECT scope,locator FROM hermes_projection
+                WHERE profile=? AND object_id=? AND kind='session' AND consent=?""",
+                            o.profile,
+                            job,
+                            o.epoch.toString(),
+                        ) {
+                            it.getText(0) to it.getText(1)
+                        }
+                        .singleOrNull() ?: error("SOURCE_GONE")
+                Triple(o, row.first, row.second)
+            }
+        val (o, scope, token) = state
+        fun current() =
+            idle() &&
+                synchronized(db) {
+                    db.learningOptions() == o &&
+                        db.canStudy() &&
+                        db.rows(
+                                "SELECT 1 FROM hermes_projection WHERE scope=? AND locator=? AND object_id=?",
+                                scope,
+                                token,
+                                job,
+                            ) {
+                                true
+                            }
+                            .isNotEmpty()
+                }
+        val api = port ?: error("UNSUPPORTED")
+        val hits =
+            try {
+                api.execute(
+                        o.profile,
+                        scope,
+                        "search",
+                        obj("token" to token, "queries" to jsonList(listOf(query))),
+                        ::current,
+                    )
+                    .getJSONArray("hits")
+                    .getJSONArray(0)
+            } catch (e: Exception) {
+                synchronized(db) { if (current()) db.scheduleProjection(scope) }
+                error("INDEX_UNAVAILABLE")
+            }
+        return synchronized(db) {
+            check(current()) { "STALE" }
+            jsonList(
+                (0 until minOf(hits.length(), 3)).mapNotNull { index ->
+                    db.rows(
+                            """SELECT j.doc,j.title,j.n,j.revision,j.body FROM hermes_projection p
+                    JOIN current_observation j ON p.object_id=j.id AND j.revision=p.revision
+                    WHERE p.scope=? AND p.locator=? AND p.object_id=? AND p.kind='session'""",
+                            scope,
+                            token,
+                            hits.getString(index),
+                        ) {
+                            obj(
+                                "doc" to it.getText(0),
+                                "title" to it.getText(1),
+                                "n" to it.getLong(2),
+                                "revision" to it.getLong(3),
+                                "body" to it.getText(4),
+                            )
+                        }
+                        .singleOrNull()
+                }
+            )
+        }
+    }
+}

@@ -408,6 +408,7 @@ internal fun Library.eraseUserProfile() =
     synchronized(this) {
         transaction {
             eraseExperiences()
+            eraseHermesSettings()
             exec("DELETE FROM cue_feedback")
             for (table in
                 listOf(

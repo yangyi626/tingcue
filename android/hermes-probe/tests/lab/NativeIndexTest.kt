@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package io.tingcue.lite
+
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Test
+
+internal class NativeIndexTest : StudyFixture() {
+    private val api = (app.applicationContext as HermesApplication).learningPort
+
+    private fun index() = HermesIndex(db, api)
+
+    private fun drain() {
+        var steps = 0
+        while (index().step { true }) check(++steps < 10)
+        assertTrue(db.rows("SELECT * FROM hermes_sync") { true }.isEmpty())
+    }
+
+    private fun current(scope: String): File {
+        val token =
+            db.rows("SELECT DISTINCT locator FROM hermes_projection WHERE scope=?", scope) {
+                    it.getText(0)
+                }
+                .single()
+        return LearningFiles(app).locate(db.learningOptions().profile, scope, token)
+    }
+
+    @Test
+    fun optInMemoryDoesNotFollowUnapprovedEdits() {
+        options()
+        val profile = db.learningOptions().profile
+        fun confirm() {
+            val arg =
+                db.rows("SELECT uid,revision FROM pref_metadata") {
+                        operation(it.getLong(1)).put("id", it.getText(0)).put("enabled", true)
+                    }
+                    .single()
+            db.selectMemory(arg)
+        }
+        try {
+            val original = "先谈成本再谈收益"
+            db.editPreference("", original)
+            assertFalse(index().step { true })
+            confirm()
+            drain()
+            val file = File(current(preferenceRealm), "memories/USER.md")
+            assertTrue(file.readText().contains(original))
+            db.editPreference(original, "先看收益")
+            drain()
+            assertFalse(file.exists())
+            confirm()
+            drain()
+            val latest = File(current(preferenceRealm), "memories/USER.md")
+            assertTrue(latest.readText().contains("先看收益"))
+            db.editPreference("先看收益", "")
+            drain()
+            assertFalse(latest.exists())
+        } finally {
+            LearningFiles(app).erase(profile, preferenceRealm)
+        }
+    }
+
+    @Test
+    fun locatePairRejectDamagedIndexAndForget() {
+        options()
+        val row = record()
+        assertTrue(approve(row, false))
+        val scope = scopes().single()
+        val profile = db.learningOptions().profile
+        val job = jobs().single()
+        try {
+            drain()
+            val old = current(scope)
+            assertTrue(File(old, "state.db").delete())
+            assertTrue(runCatching { index().search(job, "回滚") { true } }.isFailure)
+            drain()
+            assertFalse(old.exists())
+            restart()
+            val hits = index().search(job, "回滚") { true }
+            assertEquals(row.getLong("n"), hits.getJSONObject(0).getLong("n"))
+            val path = current(scope)
+            correct(row.getString("meeting"), row.getLong("n"), "OTHER", 2)
+            assertTrue(runCatching { index().search(job, "回滚") { true } }.isFailure)
+            restart()
+            drain()
+            assertFalse(path.exists())
+            assertTrue(jobs().isEmpty())
+        } finally {
+            LearningFiles(app).erase(profile, scope)
+        }
+    }
+}

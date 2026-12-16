@@ -80,7 +80,7 @@ internal fun Library.queueDelivery(args: JSONObject, consent: Long) =
             check(s.ticket() == args.getString("ticket")) { "STALE" }
             check(
                 cards(
-                        "current=1 AND status='invalid' AND project=? AND scene=? AND lang=? AND goal=?",
+                        "current=1 AND realm='' AND status='invalid' AND project=? AND scene=? AND lang=? AND goal=?",
                         s.scope.project,
                         s.scope.scene,
                         s.scope.lang,
@@ -93,7 +93,7 @@ internal fun Library.queueDelivery(args: JSONObject, consent: Long) =
             // One observation per meeting and goal. Copies with new document IDs also collide.
             if (
                 rows(
-                        """SELECT 1 FROM current_observation WHERE goal=? AND stage<>'invalid' AND
+                        """SELECT 1 FROM current_observation WHERE extractor=1 AND goal=? AND stage<>'invalid' AND
             (doc=? OR (project=? AND scene=? AND lang=? AND fingerprint=?)) LIMIT 1""",
                         s.check.name,
                         s.doc,
@@ -129,7 +129,7 @@ internal fun Library.queueDelivery(args: JSONObject, consent: Long) =
 internal fun Library.nextDeliveryRetry(consent: Long) =
     synchronized(this) {
         rows(
-                "SELECT min(wake) FROM learning_job WHERE consent=? AND stage='queued' HAVING count(*)>0",
+                "SELECT min(wake) FROM learning_job WHERE extractor=1 AND consent=? AND stage='queued' HAVING count(*)>0",
                 consent.toString(),
             ) {
                 it.getLong(0)

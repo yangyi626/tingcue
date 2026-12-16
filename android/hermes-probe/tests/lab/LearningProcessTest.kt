@@ -42,6 +42,27 @@ class LearningProcessTest {
                 runCatching { port.execute(profile, scope, "publish", request, { false }) }
                     .isFailure
             )
+            val tooLarge = UUID.randomUUID().toString()
+            assertTrue(
+                runCatching {
+                        port.execute(
+                            profile,
+                            scope,
+                            "publish",
+                            obj(
+                                "token" to tooLarge,
+                                "preferences" to jsonList(listOf("x".repeat(1400))),
+                            ),
+                            { true },
+                        )
+                    }
+                    .isFailure
+            )
+            assertFalse(files.locate(profile, scope, tooLarge).exists())
+            assertEquals(
+                reopened.getString("memory"),
+                port.execute(profile, scope, "search", request, { true }).getString("memory"),
+            )
             files.erase(profile, scope)
             assertFalse(files.locate(profile, scope, token).exists())
             assertTrue(files.locate(profile, other, token).isDirectory)

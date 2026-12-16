@@ -32,11 +32,17 @@ internal class HermesStorageTest : DeliveryFixture() {
             val old = BundledSQLiteDriver().open(path)
             fun sql(q: String) = old.prepare(q).use { it.step() }
             for (trigger in
-                listOf("move_anchor", "forget_review", "forget_method", "forget_anchor")) sql(
-                "DROP TRIGGER $trigger"
-            )
+                listOf(
+                    "expire_preference",
+                    "unmirror_pref",
+                    "move_anchor",
+                    "forget_review",
+                    "forget_method",
+                    "forget_anchor",
+                )) sql("DROP TRIGGER $trigger")
             for (table in
                 listOf(
+                    "hermes_preference",
                     "hermes_feedback",
                     "skill_proof",
                     "skill_draft",

@@ -51,7 +51,59 @@ def run(runtime, directory, operation, payload, relay):
         _home(Path(str(runtime)), home)
         operation = str(operation)
         if operation in ("publish", "search"):
-            result = {"memory": _profile(home, request, operation == "publish")}
+            write = operation == "publish"
+            result = {"memory": _profile(home, request, write), "hits": _sessions(home, request, write)}
         else:
             raise ValueError("Unsupported operation")
     return json.dumps(result, ensure_ascii=False)
+
+
+def _sessions(home, request, write):
+    """One physical database per scope. Only opaque references return over IPC."""
+    import re
+    import uuid
+    from hermes_state import SessionDB
+    from tools.session_search_tool import session_search
+
+    def keys(text):
+        # Hermes builds use different FTS tokenizers. Derive searchable index terms
+        # from the permitted text only; never forward raw user FTS operators.
+        tokens = []
+        for part in re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.casefold()):
+            if "\u3400" <= part[0] <= "\u9fff":
+                tokens.extend(part[i:i+2] for i in range(max(1, len(part)-1)))
+            else:
+                tokens.append(part)
+        return list(dict.fromkeys("tc" + hashlib.sha256(t.encode()).hexdigest()[:20] for t in tokens))
+
+    sessions = request.get("sessions", [])
+    queries = request.get("queries", [])
+    if len(queries) > 30 or len(sessions) > 128:
+        raise ValueError("Limit exceeded")
+    if not write and not (home / "state.db").is_file():
+        raise ValueError("Missing session database")
+    with contextlib.closing(SessionDB()) as db:
+        if write:
+            for pair in sessions:
+                sid = pair["id"]
+                if str(uuid.UUID(sid)) != sid:
+                    raise ValueError("Invalid reference")
+                db.create_session(sid, "tingcue")
+                # Respect speaker identity. The preceding statement is context only.
+                db.append_message(sid, "assistant", pair["other"])
+                db.append_message(sid, "user", pair["self"])
+                db.append_message(sid, "user", " ".join(keys(pair["self"]+" "+pair["other"])))
+                db.end_session(sid, "finished")
+                if len(db.get_messages(sid)) != 3:
+                    raise ValueError("Incomplete session")
+        results = []
+        for query in queries:
+            if not isinstance(query, str) or len(query) > 120:
+                raise ValueError("Invalid query")
+            terms = keys(query)
+            if not terms:
+                results.append([])
+                continue
+            result = json.loads(session_search(query=" ".join(terms), db=db, limit=3, detail="full"))
+            results.append([row["session_id"] for row in result["results"]][:3])
+        return results
