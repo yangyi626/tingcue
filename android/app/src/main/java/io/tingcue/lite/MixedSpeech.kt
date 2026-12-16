@@ -131,6 +131,17 @@ internal object MixedSpeech {
         else selection
     }
 
+    // The reference must be captured with this segment, before the asynchronous
+    // transcript returns. Run the usual checks on the remaining literal room words.
+    fun withoutPlayback(text: String, playback: String, screen: (String) -> Selection): Selection {
+        val room =
+            PlaybackWindow.roomText(text, playback)
+                ?: return Selection("", mixed = true, uncertain = true)
+        if (room == text) return screen(text)
+        if (room.isBlank() || isFiller(room)) return Selection("", mixed = true)
+        return screen(room).copy(mixed = true)
+    }
+
     fun screen(
         text: String,
         topic: String,
