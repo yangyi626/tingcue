@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package io.tingcue.lite
 
+import java.time.Month
 import org.json.JSONObject
 
 /**
@@ -99,7 +100,13 @@ internal class AnswerFacts(private val input: JSONObject) {
             Regex(
                 """$num\s*(?:[万亿]?(?:美元|欧元|英镑|日元|港元|元)|[万亿](?!人|件|台|份|笔|次|张|吨|公里|个|用户)|(?i: USD\b| dollars?\b| yuan\b))"""
             )
-        val date = Regex("""(?:$num\s*月\s*)?$num\s*[日号]""")
+        val months = Month.values().joinToString("|") { it.name }
+        val date =
+            Regex(
+                """(?:$num\s*月\s*)?$num\s*[日号]|\b($months) +([0-9]{1,2})\b""",
+                RegexOption.IGNORE_CASE,
+            )
+        val withdrawn = Regex("""(?:已|现已|现在|后来)?(?:取消了?|撤回了?|作废|不算了)|(?i:(?:now )?cancelled[.]?)""")
         val clock =
             Regex(
                 """(?:上午|下午|晚上|中午|凌晨|早上)?(?:[0-2]?\d[:：][0-5]\d|(?:\d{1,2}|[零一二两三四五六七八九十]{1,3})点(?:半|[零一二三四五六七八九十\d]{1,3}分)?(?![零一二三四五六七八九十\d]))"""
@@ -109,7 +116,7 @@ internal class AnswerFacts(private val input: JSONObject) {
         val replacement = Regex("""(?:由|从)([\p{IsHan}]{2,4}?)(?:改为|换成|改成)$name(?:$duties)?$""")
         val explicitOwner =
             Regex(
-                """(?:负责人|责任人|审批人|主讲人?|签字人|经办人|跟进人|接手人|收件人|对接人|联系人)(?:是|为|改为|换成|定为|[：:])$name(?=$|[。了]|$duties)|(?:由|交给|归)$name(?:来)?(?=$duties|$|[。了])"""
+                """(?:负责人|责任人|审批人|主讲人?|签字人|经办人|跟进人|接手人|收件人|对接人|联系人)(?:是|为|改为|换成|定为|[：:])\s*$name(?=$|[。了]|$duties)|(?:由|交给|归)$name(?:来)?(?=$duties|$|[。了])"""
             )
         val namedAction = Regex("""^(?:现在|目前|改为|改由|由|最后由)?$name(?:来)?($duties)""")
         val nonName =
@@ -214,7 +221,15 @@ internal class AnswerFacts(private val input: JSONObject) {
             Field.DATE ->
                 AnswerGuard.days(text).map { Value(it, it) } +
                     date.findAll(text).map {
-                        Value(CueEvidence.normalized(it.value.replace('号', '日')), it.value)
+                        val (month, day) = it.destructured
+                        val key =
+                            if (month.isEmpty()) CueEvidence.normalized(it.value.replace('号', '日'))
+                            else
+                                Month.valueOf(month.uppercase()).value.toString() +
+                                    "月" +
+                                    day.toInt() +
+                                    "日"
+                        Value(key, it.value)
                     }
             Field.MONEY ->
                 (money.findAll(text) + currency.findAll(text))
@@ -223,6 +238,11 @@ internal class AnswerFacts(private val input: JSONObject) {
             Field.TIME ->
                 clock
                     .findAll(text)
+                    .filterNot {
+                        // “最难的一点” denotes a point in an argument, not a time.
+                        it.value == "一点" &&
+                            text.getOrNull(it.range.first - 1)?.let { c -> c in "的第这那有多少" } == true
+                    }
                     .map { Value(CueEvidence.normalized(it.value.replace('：', ':')), it.value) }
                     .toList()
             Field.OWNER -> listOfNotNull(owner(text)?.let { Value(it.lowercase(), it) })
@@ -241,6 +261,11 @@ internal class AnswerFacts(private val input: JSONObject) {
         for (part in lines) {
             val line = bullet.replace(part.trim(), "")
             if (line.isEmpty() || correctionMarker.matches(line)) continue
+            if (withdrawn.matches(line) && values(field, prior).isNotEmpty()) {
+                add(Fact("$prior，$line", null, false, true, live))
+                prior = ""
+                continue
+            }
             if (draft) {
                 if (CueEvidence.provisionalHeading.containsMatchIn(line)) pendingHeading = true
                 if (CueEvidence.confirmedHeading.containsMatchIn(line)) pendingHeading = false
@@ -443,7 +468,27 @@ internal class AnswerFacts(private val input: JSONObject) {
         return claims.map { it.key } == expected
     }
 
-    private fun supportsClaims(field: Field, claims: List<Value>, answer: String): Boolean {
+    // A general status question can elicit several milestones. Check a superseded
+    // value only within the clause that actually names the changed item.
+    private fun repeatsOldValue(field: Field, fact: Fact, parts: List<String>): Boolean {
+        val old = fact.before ?: return false
+        val marker = change.find(fact.text) ?: return false
+        val item =
+            subject.matchEntire(fact.text.take(marker.range.first))?.groupValues?.get(1)
+                ?: return false
+        return parts.any { part ->
+            item in part &&
+                !historical.containsMatchIn(part) &&
+                values(field, part).any { it.key == old.key }
+        }
+    }
+
+    private fun supportsClaims(
+        field: Field,
+        claims: List<Value>,
+        answer: String,
+        parts: List<String>,
+    ): Boolean {
         if (field == Field.TIME || field == Field.MONEY) {
             val available = values(field, evidence).map { it.key }.toSet()
             if (claims.any { it.key !in available }) return false
@@ -462,12 +507,15 @@ internal class AnswerFacts(private val input: JSONObject) {
                 field != Field.OWNER &&
                 !(field == Field.DATE && AnswerGuard.days(question).isNotEmpty())
         )
-            return true
+            return selected.none { it.changed && repeatsOldValue(field, it, parts) }
         if (field == Field.MONEY && DiscussionLimits.choice(input) != null) return true
+        // Uncertainty about a different field cannot qualify the claimed value.
         if (
             selected.any { it.pending } &&
-                !tentative.containsMatchIn(answer) &&
-                !uncertain.containsMatchIn(answer)
+                parts.none {
+                    (tentative.containsMatchIn(it) || uncertain.containsMatchIn(it)) &&
+                        (asked(field, it) || values(field, it).isNotEmpty())
+                }
         )
             return false
         val known = selected.mapNotNull { it.value?.key }.toSet()
@@ -487,7 +535,7 @@ internal class AnswerFacts(private val input: JSONObject) {
             val claims = parts.flatMap { values(field, it) }
             if (claims.isEmpty()) {
                 if (!missing(field, answer, parts)) return false
-            } else if (!supportsClaims(field, claims, answer)) return false
+            } else if (!supportsClaims(field, claims, answer, parts)) return false
         }
         return true
     }

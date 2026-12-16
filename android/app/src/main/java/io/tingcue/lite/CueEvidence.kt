@@ -37,18 +37,35 @@ internal object CueEvidence {
             "Schedule",
         )
 
+    private val namedTopic =
+        Regex("""(?:[\p{IsHan}A-Za-z0-9_-]{2,18}项目|Project [A-Z][A-Za-z0-9_-]{1,24})""")
+    private val acknowledgement = Regex("""(?:好的?|嗯|收到|明白|了解|(?i:ok(?:ay)?|got it))[。.!！]?""")
+
     private fun switched(input: JSONObject, projects: Set<String>): Boolean {
-        val bound = projects.singleOrNull() ?: return false
+        // A scoped profile can still be present when retrieval yields no quotes.
+        val bound =
+            (projects.singleOrNull()
+                    ?: input.optString("topic").takeIf {
+                        projects.isEmpty() && namedTopic.matches(it)
+                    }
+                    ?: return false)
+                .removePrefix("Project ")
+                .removeSuffix("项目")
+        if (bound in genericProject) return false
         val q = input.optString("question")
-        val last = input.optString("previous").trimEnd().substringAfterLast('\n')
+        val previous = input.optString("previous").trimEnd()
+        val tail = previous.substringAfterLast('\n')
+        val last =
+            if (acknowledgement.matches(tail))
+                previous.substringBeforeLast('\n').substringAfterLast('\n')
+            else tail
         val switch =
             projectSwitch.findAll(q).lastOrNull()
                 ?: if (q.length <= 24 && !q.contains(bound, true))
                     projectSwitch.findAll(last).lastOrNull()
                 else null
         val intended = switch?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() } ?: return false
-        return intended !in genericProject &&
-            !intended.equals(bound.removePrefix("Project ").removeSuffix("项目"), true)
+        return intended !in genericProject && !intended.equals(bound, true)
     }
 
     fun isolateProject(input: JSONObject): Boolean {
@@ -171,7 +188,8 @@ internal object CueEvidence {
             .findAll(text)
             .filterNot {
                 // 同一笔订单 / 同一件事 identify the same object, not a measured quantity.
-                it.value in setOf("一笔", "一件") && text.getOrNull(it.range.first - 1) == '同'
+                it.value in setOf("一笔", "一件", "一个人", "一人") &&
+                    text.getOrNull(it.range.first - 1) == '同'
             }
             .map { normalized(it.value) }
             .toSet()
@@ -218,7 +236,7 @@ internal object CueEvidence {
         )
     private val clarification =
         Regex(
-            """待核实|尚未|未确认|无法确认|待确认|未确定|[?？]|\b(?:unknown|unconfirmed|undecided|unspecified)\b""",
+            """待核实|尚未|未确认|无法确认|待确认|未确定|未定|还没定|待定|[?？]|\b(?:unknown|unconfirmed|undecided|unspecified)\b""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -246,7 +264,27 @@ internal object CueEvidence {
             .filter { exclusiveQuestion.containsMatchIn(it) && !revisedChoice.containsMatchIn(it) }
     }
 
-    private fun wrongExclusiveItem(sources: List<String>, answer: String): Boolean {
+    private val tentativeChoice =
+        Regex("""(?:暂定|拟定|建议|提议|考虑|可能)[^。；\n]{0,18}(?:只|仅)保留|(?:只|仅)保留[^。；\n]{1,20}(?:吗|[？?])""")
+    private val condition =
+        Regex("""(?:如果|假如|若|一旦|只有|仅在)([\p{IsHan}A-Za-z0-9%]{2,16}?)(?:时|的话|，|,|才|就|只保留|仅保留)""")
+
+    private fun wrongExclusiveItem(
+        sources: List<String>,
+        answer: String,
+        question: String,
+    ): Boolean {
+        for (source in sources) {
+            if (
+                (tentativeChoice.containsMatchIn(source) ||
+                    (provisionalHeading.containsMatchIn(source) &&
+                        !confirmedHeading.containsMatchIn(source))) &&
+                    !tentativeChoice.containsMatchIn(answer)
+            )
+                return true
+            val premise = condition.find(source)?.groupValues?.get(1)
+            if (premise != null && premise !in question && premise !in answer) return true
+        }
         val claim = keptItem.find(answer)?.groupValues?.get(1) ?: return false
         return sources.any { line ->
             keptItem.findAll(line).any { !it.groupValues[1].endsWith(claim) }
@@ -357,7 +395,7 @@ internal object CueEvidence {
                 pendingSource(input) ->
                     " A pending or draft heading applies to all bullets in that section. A date or assignment under it is unconfirmed. Say it is pending, even if the bullet reads like a decision. Respect later confirmed corrections."
                 exclusiveSources(input).isNotEmpty() ->
-                    " The decision is exclusive. Include 只 or 仅 in Chinese or only in English even in a very short answer. Never weaken it for style."
+                    " Check whether an exclusive choice was actually settled for the current conditions. Keep any conditions and 只, 仅 or only even in a short answer. A proposal or question alone leaves the choice open."
                 whenAsked.containsMatchIn(q) &&
                     !comparison.containsMatchIn(q) &&
                     (rescheduled.containsMatchIn(input.optString("previous") + " " + q) ||
@@ -402,7 +440,9 @@ internal object CueEvidence {
                 reducedBudget.matches(input.optString("question").trim()) &&
                 AnswerGuard.empty(sentence, input)
         ) {
-            return "先保留用户完成任务必需的功能，其他功能暂缓。"
+            val q = input.optString("question")
+            return if ("产品" in q || "功能" in q) "先保留用户完成任务必需的功能，其他功能暂缓。"
+            else "先保留交付必需的环节，其他工作暂缓，再按风险排期。"
         }
         return restoreExclusive(sentence, input) ?: facts.correction(sentence)
     }
@@ -508,7 +548,8 @@ internal object CueEvidence {
         if (
             choices.isNotEmpty() &&
                 !clarification.containsMatchIn(sentence) &&
-                (!exclusive.containsMatchIn(sentence) || wrongExclusiveItem(choices, sentence))
+                (!exclusive.containsMatchIn(sentence) ||
+                    wrongExclusiveItem(choices, sentence, input.optString("question")))
         )
             return false
         if (

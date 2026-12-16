@@ -260,4 +260,29 @@ class AnswerBoundaryTest {
         probe("谁负责宣讲", "宣讲由刘芳负责。更正一下，改由李茜负责。", "李茜负责宣讲。", "刘芳负责宣讲。")
         assertTrue(errors.toString(), errors.isEmpty())
     }
+
+    @Test
+    fun tentativeAndConditionalChoicesCannotBecomeSettledDecisions() {
+        val q = "本轮保留什么"
+        val final = "只保留自助退票。"
+        val missing = "保留范围还没定。"
+        val failures = mutableListOf<String>()
+        for ((source, qualified) in
+            listOf(
+                "暂定只保留自助退票。" to "暂定只保留自助退票。",
+                "如果预算减半，本轮只保留自助退票。" to "预算减半时，只保留自助退票。",
+                "本轮只保留自助退票吗？" to missing,
+                "## 待确认\n- 本轮只保留自助退票。" to missing,
+            )) {
+            val input = session(q, "", source)
+            if (CueEvidence.supported(final, input)) failures += "treated as fact $source"
+            if (!CueEvidence.supported(qualified, input)) failures += "lost $qualified"
+        }
+        val resolved = session("如果预算减半，本轮保留什么", "", "如果预算减半，本轮只保留自助退票。")
+        if (!CueEvidence.supported(final, resolved)) failures += "lost exact condition"
+        val conflict = session(q, "", "只保留自助退票。", "只保留人工退票。")
+        if (CueEvidence.supported(final, conflict) || !CueEvidence.supported(missing, conflict))
+            failures += "conflict"
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
 }

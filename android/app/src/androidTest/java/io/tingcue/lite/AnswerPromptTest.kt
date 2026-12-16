@@ -207,4 +207,27 @@ class AnswerPromptTest {
         assertTrue(CueEvidence.supported("经费8万元。", input))
         for (n in 10..17) assertFalse(CueEvidence.supported("经费" + n + "万元。", input))
     }
+
+    @Test
+    fun aNamedTopicCanProtectPrivateContextWhenRetrievalReturnsNoRows() {
+        val personal = PersonalContext(listOf("用我习惯的说法。"), listOf("role" to "QA_PERSONAL"))
+        fun input(topic: String, q: String, previous: String = "") =
+            cueEvidence(q, "briefing", topic, previous, "QA_CUE", emptyList(), 0, personal).input
+        for (data in
+            listOf(
+                input("林泉项目", "切换到南山项目，复核日期呢"),
+                input("Project Cedar", "Who leads Project Willow?"),
+                input("林泉项目", "那验收呢", "现在改问南山项目。\n好的。"),
+            )) {
+            assertTrue(data.toString(), data.optBoolean("projectUncertain"))
+            assertFalse("QA_" in data.toString())
+        }
+        for (data in
+            listOf(
+                input("林泉项目", "切换到林泉项目，复核日期呢"),
+                input("Project Cedar", "What is the Project Budget?"),
+                input("林泉项目", "那验收呢", "现在改问南山项目。\n再回到林泉项目。"),
+                input("本周例会", "只看南山项目，交期呢"),
+            )) assertTrue(data.toString(), data.has("speakerContext"))
+    }
 }

@@ -17,7 +17,7 @@ internal object AnswerGuard {
         )
     private val coaching =
         Regex(
-            """^(?:(?:你|您)可以(?:这样|这么|先)?(?:说|答|回答|开场|用)|建议(?:你|您)(?:先|说|回答|用)|参考回答|回答示例|作为(?:一个)?AI|(?i:you (?:can|could|should) (?:say|answer|start with)|as an ai)\b)"""
+            """^(?:(?:你|您)可以(?:这样|这么|先)?(?:说|答|回答|开场|用|讲(?:一个)?故事)|建议(?:你|您)(?:先|说|回答|用)|参考回答|回答示例|作为(?:一个)?AI|(?i:you (?:can|could|should) (?:say|answer|start with)|as an ai)\b)"""
         )
     private val quotation =
         Regex(
@@ -40,9 +40,14 @@ internal object AnswerGuard {
 
     private val emptyAdvice =
         Regex(
-            """^(?:(?:我(?:们)?|建议|应该|要|可以|需要|先|再|并|然后|综合考虑|结合|根据|实际情况|具体情况|具体分析|合理(?:分配|安排|配置)(?:资源)?|统筹安排|加强沟通|明确目标|保留核心功能|灵活调整|视情况而定|做好规划|大家好|今天我想跟大家分享几个观点|[，,。！!]){1,20}|(?i:(?:we should )?(?:consider all factors|align on priorities|it depends)[.!]?))$"""
+            """^(?:(?:我(?:们)?|建议|认为|觉得|应该|要|可以|需要|优先|先|再|并|然后|综合考虑|各种因素|权衡利弊|从实际出发|结合|根据|实际情况|具体情况|具体分析|合理(?:分配|安排|配置)(?:资源)?|统筹安排|加强沟通|明确目标|保留核心功能|灵活调整|视情况而定|做好规划|大家好|今天我想(?:跟大家)?分享几(?:点|个)(?:看法|观点|想法)|[，,。！!]){1,20}|(?i:(?:we should )?(?:consider all factors|align on priorities|it depends)[.!]?))$"""
         )
     private val punctuation = Regex("""[\s，,。！？?!：:;；.]+""")
+    private val preamble = Regex("""^(?:请问|那|(?:我|你|我们|你们)(?:建议|觉得|认为))""")
+
+    private fun core(line: String) =
+        preamble.replace(punctuation.replace(line, ""), "").trimEnd('呢', '吧')
+
     private val repeatedOwner = Regex("""^(?:那|所以)?(?:谁|哪位)(?:来)?(?:负责|签字|跟进|接手|审批|主讲|开场|确认|对接)$""")
     private val why = Regex("""^(?:那|所以)?(?:为什么|为啥|什么原因|原因呢|(?i:why))$""")
 
@@ -50,12 +55,13 @@ internal object AnswerGuard {
         val plain = punctuation.replace(answer, "")
         val q = punctuation.replace(input.optString("question"), "")
         if (q.isNotEmpty() && q.equals(plain, true)) return true
+        if (answer.endsWith('？') || answer.endsWith('?')) {
+            val subject = core(q)
+            if (subject.isNotEmpty() && subject.equals(core(answer), true)) return true
+        }
         if (repeatedOwner.matches(plain) && (input.optJSONArray("preferences")?.length() ?: 0) == 0)
             return true
-        if (
-            why.matches(q) &&
-                plain.equals(punctuation.replace(input.optString("priorCue"), ""), true)
-        )
+        if (why.matches(q) && core(plain).equals(core(input.optString("priorCue")), true))
             return true
         val parts = sentenceEnd.split(answer).map(String::trim).filter(String::isNotEmpty)
         if (parts.size > 1 && parts.distinct().size == 1) return true
@@ -95,7 +101,7 @@ internal object AnswerGuard {
 
     fun days(text: String) = day.findAll(text).map { canonicalDay(it.value) }.toSet()
 
-    private const val questionWords = """是不是|是否|还是|能否|可不可以|对不对|有没有|能不能"""
+    private const val questionWords = """是不是|是否|能否|可不可以|对不对|有没有|能不能"""
     private const val auxiliaries =
         """(?:is|was|will|do|did|could|can|should|would|are|has|have)\b"""
     private val asked =
@@ -104,7 +110,12 @@ internal object AnswerGuard {
             RegexOption.IGNORE_CASE,
         )
     private val possibleQuestion =
-        Regex("""[?？吗么吧呢]|$questionWords|对不|\b$auxiliaries""", RegexOption.IGNORE_CASE)
+        Regex(
+            """[?？吗么吧呢]|$questionWords|还是|对不|\b(?:$auxiliaries|right|correct)""",
+            RegexOption.IGNORE_CASE,
+        )
+    private val confirmationTag =
+        Regex("""对(?:吧|吗|不对)|是(?:吗|吧|么|不是)|没错吧|没错吗|(?i:right|correct|isn't it)""")
     private val candidate =
         Regex(
             """[\d零〇一二两三四五六七八九十百千万亿]|(?:负责|跟进|签字|对接|主讲|经办|接手|审批|归|由)|\b(?:owns?|leads?|signs?)\b""",
@@ -120,15 +131,22 @@ internal object AnswerGuard {
         val end = text.trimEnd('?', '？', '。', '！', '!', '.')
         val part = clause.split(end).last().trim()
         if (part.isEmpty()) return text
-        if (!asked.containsMatchIn(part) && !text.endsWith('?') && !text.endsWith('？')) return text
-        if (
-            !asked.containsMatchIn(part) &&
-                !candidate.containsMatchIn(part) &&
-                !day.containsMatchIn(part)
-        )
-            return text
+        // “八万，对吧？” questions the preceding clause too. Preserve any earlier,
+        // independent premise. “预算还是八万” has only one value, not two alternatives.
+        if (confirmationTag.matches(part)) {
+            val proposal = end.substringBeforeLast(part).trimEnd().trimEnd('，', ',')
+            return proposal.substringBeforeLast(clause.split(proposal).last(), "")
+        }
+        val choice = part.indexOf("还是")
+        val asking =
+            asked.containsMatchIn(part) ||
+                (choice > 0 &&
+                    (candidate.containsMatchIn(part.take(choice)) ||
+                        day.containsMatchIn(part.take(choice))))
+        if (!asking && !text.endsWith('?') && !text.endsWith('？')) return text
+        if (!asking && !candidate.containsMatchIn(part) && !day.containsMatchIn(part)) return text
         // "Only 5 days, how do we choose?" and similar constraints remain usable.
-        if (openJudgment.containsMatchIn(part) && !asked.containsMatchIn(part)) return text
+        if (openJudgment.containsMatchIn(part) && !asking) return text
         return end.substringBeforeLast(part)
     }
 
