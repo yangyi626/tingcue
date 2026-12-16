@@ -39,6 +39,8 @@ async function setup(page: Page) {
       refs: [],
       imageImport: true,
       knowledgeHub: true,
+      personal: true,
+      twinCenter: true,
       fileInsights: true,
       working: 0,
       recordOnly: false,
@@ -56,6 +58,9 @@ async function setup(page: Page) {
         const args = JSON.parse(payload);
         let value: unknown = [];
         if (method === "state") value = { ...state };
+        if (method === "personal.center") value = { items: [], tips: [] };
+        if (method === "personal.get")
+          value = { fields: {}, flags: {}, revision: 1, welcomed: true };
         if (method === "list") value = docs;
         if (method === "pending") value = 0;
         if (method === "knowledge.graph") value = facts;
@@ -124,8 +129,26 @@ test("library imports and a concept opens its exact source", async ({
   page,
 }) => {
   const click = await setup(page);
+  await click("我的");
+  await expect(page.getByText("分身眼中的我")).toBeVisible();
   await click("知识库");
+  await expect(page.locator(".docSwitch button")).toHaveText([
+    "会议记录",
+    "我的资料",
+    "知识图谱",
+  ]);
+  await expect(page.getByRole("button", { name: "筛选" })).toBeVisible();
   await click("我的资料");
+  for (const name of [
+    "导入图片",
+    "导入文件",
+    "网页链接",
+    "音视频",
+    "数据文件",
+    "写笔记",
+  ]) {
+    await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+  }
   await expect(page.locator(".hubActions")).toBeVisible();
   await capture(page, "hub");
   await click("数据文件");
