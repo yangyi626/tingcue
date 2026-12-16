@@ -194,7 +194,13 @@ class MobileIntegrationTest {
                     {},
                 )
             fun runOne(i: Int, failure: Exception): org.json.JSONObject {
-                val early = EarlyTranscript(inline) { _, _ -> throw failure }
+                val call = okhttp3.OkHttpClient().newCall(
+                    okhttp3.Request.Builder().url("https://example.invalid/").build()
+                )
+                val early = EarlyTranscript(inline) { _, token ->
+                    token.timing.callStart(call)
+                    throw failure
+                }
                 early.frame(3200, 48000, true) { pcm }
                 val ticket = requireNotNull(early.take(false))
                 assertFalse(ticket.canRetry(failure, ticket.queued + 1201))

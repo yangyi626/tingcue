@@ -136,10 +136,7 @@ internal class EarlyTranscript(
         fun canRetry(error: Exception, now: Long = SystemClock.elapsedRealtime()): Boolean =
             !token.cancelled &&
                 now - queued in 0L..1200L &&
-                (error is AsrDurationMismatch ||
-                    error is java.net.SocketException ||
-                    error is java.net.SocketTimeoutException ||
-                    error is java.io.EOFException)
+                (error is AsrDurationMismatch || token.timing.disconnectedBeforeUpload(error))
 
         fun result(): String =
             try {

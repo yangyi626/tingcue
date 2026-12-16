@@ -101,7 +101,16 @@ internal constructor(private val credentials: Credentials, private val http: OkH
                 .tag(TransportTiming::class.java, token.timing)
                 .url("https://api.deepseek.com/v1/tools/asr")
                 .header("Authorization", "Bearer " + credentials.read())
-                .post(form)
+                // A broken connection after transmission has unknown cost. Leave
+                // reconnect decisions to the measured pre-upload path only.
+                .post(
+                    object : okhttp3.RequestBody() {
+                        override fun isOneShot() = true
+                        override fun contentType() = form.contentType()
+                        override fun contentLength() = form.contentLength()
+                        override fun writeTo(sink: okio.BufferedSink) = form.writeTo(sink)
+                    }
+                )
                 .build()
         val call = http.newCall(req)
         call.timeout().timeout(timeout, TimeUnit.SECONDS)

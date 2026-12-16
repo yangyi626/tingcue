@@ -217,6 +217,11 @@ internal class CloudTranscript(
                                         }
                                     } catch (e: Exception) {
                                         if (!tentative.canRetry(e)) throw e
+                                        // A mismatched receipt can only request a different,
+                                        // finalized waveform, never replay the same upload.
+                                        if (e is AsrDurationMismatch &&
+                                            asrInput(cleaned?.audio ?: it).size / 2 == tentative.samples)
+                                            throw e
                                         metrics?.failed(TurnStage.EARLY_ASR, e)
                                         metrics?.mark(TurnStep.ASR_QUEUED)
                                         completeUpload()
