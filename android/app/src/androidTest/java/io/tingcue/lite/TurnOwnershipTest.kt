@@ -137,4 +137,112 @@ class TurnOwnershipTest {
         assertEquals(TurnAction.REPLY, route("十五万元？", "最高能批多少？"))
         assertEquals(TurnAction.REPLY, route("你建议由运营部负责吗？"))
     }
+
+    @Test
+    fun aSpeakingRoleIsNotAnAdverbOrARecipient() {
+        for (modifier in listOf("每组", "每位同事", "每个人", "各组代表", "全体", "每人", "大家", "你", "您")) {
+            for (task in listOf("先说一句。", "来介绍一下自己。", "先讲讲风险。")) {
+                val q = "请$modifier$task"
+                assertEquals(q, TurnAction.REPLY, route(q))
+            }
+        }
+        for (method in
+            listOf(
+                "开始",
+                "准确",
+                "仔细",
+                "立刻",
+                "中文",
+                "普通话",
+                "谨慎",
+                "清楚",
+                "清晰",
+                "亲自",
+                "多角度",
+                "简短",
+                "具体",
+                "详细",
+                "快速",
+                "逐一",
+                "重新",
+                "依次",
+                "按顺序",
+                "用中文",
+                "尽快",
+                "轮流",
+            )) {
+            val q = "请${method}回答。"
+            assertEquals(q, TurnAction.REPLY, route(q))
+        }
+        for (q in listOf("请向运营组说明风险。", "请把财务部说的结论再讲一遍。", "请你给陈经理介绍方案。")) {
+            assertFalse(q, TurnRouting.delegatedToOthers(q))
+        }
+        for (lead in
+            listOf(
+                "请财务负责人先说。",
+                "请李珊讲一下。",
+                "请售后团队先发言。",
+                "请蒋文斌回答。",
+                "Alex, your turn.",
+                "Over to you, Alex.",
+            )) {
+            val q = "什么时候交货？"
+            assertEquals(lead, TurnAction.NOTE, route(q, lead))
+            assertEquals(lead, TurnAction.NOTE, route("$lead $q"))
+            assertEquals(lead, TurnAction.REPLY, route("请大家说一下方案。", lead))
+            assertEquals(lead, TurnAction.REPLY, route("What does everyone think?", lead))
+        }
+    }
+
+    @Test
+    fun keepConcreteOutcomesAndCheckWhichQuestionTheyResolve() {
+        for (line in
+            listOf(
+                "交付日期改到下周五。",
+                "我来验收。",
+                "预算上限是两万元。",
+                "客户已经同意。",
+                "谁来验收？测试团队负责。",
+                "谁去跟进？我刚确认了，是运营组。",
+                "什么时候交？改成周五。",
+                "谁来负责？我自己去。",
+                "如何处理？留到会后再讨论。",
+                "Who decides? I am not finished yet.",
+                "请稍后回答。",
+                "请待会再回答。",
+                "请王芳回答。",
+                "请李明讲一下。",
+            )) {
+            assertEquals(line, TurnAction.NOTE, route(line))
+        }
+        for (line in
+            listOf(
+                "客户已经同意了吗？",
+                "预算上限是两万元，如何分配？",
+                "谁负责？为什么延期？下周三验收。",
+                "为什么延期？谁来验收？因为现在没人了。",
+                "Hold on. Please summarize our options.",
+                "请马上回答。",
+                "等一下，我说完了，现在可以回答了。",
+                "请大家说一下方案。",
+            )) {
+            assertEquals(line, TurnAction.REPLY, route(line))
+        }
+    }
+
+    @Test
+    fun aShortAnswerInTheNextSegmentCannotRepeatThePreviousQuestion() {
+        for ((q, reply) in
+            listOf(
+                "谁来验收？" to "小陈负责。",
+                "为什么要延期？" to "因为供货还没到。",
+                "哪天交？" to "改成周四。",
+                "How much time do we need?" to "We need three days.",
+            )) {
+            assertEquals(reply, TurnAction.NOTE, route(reply, q))
+        }
+        assertEquals(TurnAction.REPLY, route("小陈负责吗？", "谁来验收？"))
+        assertEquals(TurnAction.REPLY, route("改成周四行吗？", "哪天交？"))
+        assertEquals(TurnAction.REPLY, route("那么何时交付？", "为什么要延期？"))
+    }
 }
