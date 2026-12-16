@@ -75,5 +75,36 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(self.run_slots(stage), [("decoded" if stage=="decoded" else "input", 5)])
 
 
+class LongContinuityTests(unittest.TestCase):
+    def test_slow_clock_drift_and_codec_priming_cannot_hide_a_missing_slot(self):
+        from ingress import compare_repetitions
+        loops = 60
+        speech = [1200 + ((i // 5) % 6) * 250 for i in range(95)]
+        question = b"".join(struct.pack("<h", x) * 640 for x in speech)
+        levels = [0] * 25
+        clips = []
+        for i in range(loops):
+            start = len(levels) * 40
+            clips.append(dict(sentFrom=start, sentUntil=start+3800))
+            levels += speech + [0] * (30 + (i % 2))
+        data = dict(input=levels, decoded=[], parts=[], decodedSamples=[], clips=clips)
+        for pos in range(0, len(levels), 750):
+            piece = levels[pos:pos + 750]
+            data["parts"].append(len(piece) * 640)
+            data["decodedSamples"].append((len(piece) + 5) * 640)
+            data["decoded"] += [0] * 3 + piece + [0] * 2
+        def failures():
+            return [(r["stage"], r["turn"]) for r in compare_repetitions(question, data, loops)
+                    if not r["passed"]]
+        self.assertEqual([], failures())
+        self.assertGreater(max(data["codecDelayMs"]), 0)
+        at = clips[35]["sentFrom"] // 40
+        levels[at:at+95] = [0] * 95
+        at = clips[51]["sentFrom"] // 40
+        at += at // 750 * 5 + 3
+        data["decoded"][at:at+95] = [0] * 95
+        self.assertEqual([("input", 36), ("decoded", 52)], failures())
+
+
 if __name__ == "__main__":
     unittest.main()

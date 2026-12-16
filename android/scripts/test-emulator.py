@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--installed", action="store_true", help="Reuse the debug and test APKs already installed on the test emulator")
     parser.add_argument("--ingress", action="store_true", help="Measure input and decoder timing on injected synthetic fixtures without a key")
     parser.add_argument("--continuity", action="store_true", help="Repeat a synthetic utterance across a recording segment boundary without calling an AI provider")
+    parser.add_argument("--continuity-loops", type=int, help="Number of offline 5 s slots, default 8. Use 360 with --continuity --paced for 30 minutes.")
     parser.add_argument("--stop-backlog", action="store_true", help="Pause the reader 320 ms immediately before ending an offline synthetic ingress test")
     parser.add_argument("--paced", action="store_true", help="Use real-time delivery with 20 ms packets for a synthetic microphone comparison")
     parser.add_argument("--hermes-style", action="store_true", help="Exercise a synthetic after-meeting Hermes proposal, scope confirmation and live cue on the Probe build")
@@ -57,6 +58,11 @@ def main():
     parser.add_argument("--attach-early", action="store_true",
                         help="Start a paced synthetic source before opening AudioRecord, then send the same fixture at readiness")
     args = parser.parse_args()
+    if args.continuity_loops is not None:
+        if not args.continuity or not 1 <= args.continuity_loops <= 360:
+            parser.error("--continuity-loops requires --continuity and a count from 1 to 360")
+        if args.continuity_loops > 8 and not args.paced:
+            parser.error("Long microphone checks require --paced")
     if args.discussion_case and args.scene_test != "discussion":
         parser.error("--discussion-case requires --scene-test discussion")
     if args.expect_overlap and (not args.scene_test or args.follow_up_pcm):
@@ -169,7 +175,7 @@ def main():
                     select = ["-e", "class", "io.tingcue.lite.IngressTest", "-e", "ingress", "synthetic"]
                     if args.stop_backlog:
                         select += ["-e", "backlog", "true"]
-                loops = 8
+                loops = args.continuity_loops or 8
                 if args.continuity:
                     select = ["-e", "class", "io.tingcue.lite.AudioContinuityTest", "-e", "continuity", str(loops), "-e", "hum", str(args.steady_hum).lower()]
                 if args.discussion_case:
@@ -343,8 +349,10 @@ def main():
                 data.update(checks=checks)
                 (args.output / "qa-continuity.json").write_text(json.dumps(data))
                 failed = [r for r in checks if not r["passed"]]
+                if failure:
+                    raise RuntimeError(f"Emulator injection failed ({failure}). Do not score this as ASR.")
                 if failed:
-                    raise RuntimeError(f"Missing synthetic speech in a repeated question: {failed}\n{report}")
+                    raise RuntimeError(f"Missing synthetic speech in {len(failed)} checks: {failed[:4]}\n{report}")
             if args.ingress:
                 from ingress import compare
                 trace = subprocess.run(private + ["cat", "cache/qa-ingress.json"], capture_output=True)

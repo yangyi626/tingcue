@@ -66,6 +66,31 @@ def compare(pcm, capture):
                 lostDecoderMs=len(gaps["decoder"])*40, missedSourceBlocks=gaps)
 
 
+def _recording_clock(data):
+    """Remove only codec overhead, independently inside each 30 s AAC part."""
+    if len(data["parts"]) != len(data["decodedSamples"]):
+        raise ValueError("Missing decoded recording part")
+    result, delays = [], []
+    pos = 0
+    for count, samples in zip(data["parts"], data["decodedSamples"]):
+        length = math.ceil(count / 640)
+        frames = math.ceil(samples / 640)
+        audio = data["decoded"][pos:pos + frames]
+        pos += frames
+        if len(audio) != frames or not 0 <= samples - count <= 8192:
+            raise ValueError("Invalid AAC frame count")
+        source = data["input"][len(result):len(result) + length]
+        # The source length is fixed. Only the measured extra codec frames may
+        # be removed. Do not stretch, pad, or borrow blocks from the next part.
+        lag = max(range(frames - length + 1),
+                  key=lambda d: sum(x * audio[i+d] for i,x in enumerate(source)))
+        result.extend(audio[lag:lag+length])
+        delays.append(lag * 40)
+    if pos != len(data["decoded"]):
+        raise ValueError("Unaccounted decoded audio")
+    return result, delays
+
+
 def compare_repetitions(question, data, loops):
     """Independently align each 5 s slot at the reader and after AAC playback.
 
@@ -73,12 +98,21 @@ def compare_repetitions(question, data, loops):
     at the next recording part. No adjacent question may substitute for a loss.
     """
     results = []
+    long_run = loops > 8 and "decodedSamples" in data
+    playback = data["decoded"]
+    if long_run:
+        playback, data["codecDelayMs"] = _recording_clock(data)
+    # Apply the same guest clock to input and playback. A long run can drift
+    # across seconds. Move the next window by at most one 40 ms frame per
+    # successful 5 s slot. Never re-anchor across an absent question.
+    offsets = [0] * loops
     for stage in ("input", "decoded"):
+        signal = data[stage] if stage == "input" else playback
         for i in range(loops):
             # The driver gets a 1 s pre-roll, then one question every 5 s.
             # Allow 400 ms headroom and a bounded, per-slot delayed start.
-            start = 15 + 125*i
-            values = data[stage][start:start+165]
+            start = 15 + 125*i + offsets[i]
+            values = signal[start:start+165]
             if not values:
                 results.append(dict(stage=stage, turn=i+1, passed=False))
                 continue
@@ -90,5 +124,10 @@ def compare_repetitions(question, data, loops):
             check = compare(question, dict(blocks=blocks, clips=spans))
             ok = (check["aligned"] and -200 <= check["lagMs"] <= 1560 and
                   check["lostInputMs"] == 0 and check["lostDecoderMs"] == 0)
+            if long_run:
+                check["clockOffsetMs"] = offsets[i] * 40
+                if stage == "input" and i + 1 < loops:
+                    correction = (check["lagMs"] - 600) // 40 if ok else 0
+                    offsets[i+1] = offsets[i] + max(-1, min(1, correction))
             results.append(dict(stage=stage, turn=i+1, passed=ok, **check))
     return results
