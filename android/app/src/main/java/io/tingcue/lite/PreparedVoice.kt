@@ -465,8 +465,22 @@ internal class PreparedVoice {
                 """原定|暂定|拟定|预计|原计划|可能|尚未|待定|暂时|\b(?:originally|tentatively|tentative|estimated|pending|proposed|expected)\b""",
                 RegexOption.IGNORE_CASE,
             )
+        // A bare digit match is unsafe: 8 people, 8 yuan and 8 million are
+        // different constraints. Err on the side of fresh generation.
         private val quantity =
-            Regex("""[0-9]+(?:[.]\d+)?%?|百分之[一二三四五六七八九十百]+|[一二三四五六七八九十百]+(?:万|亿|元|成|天|日|月|年)""")
+            Regex(
+                """[+-]?[0-9]+(?:[.]\d+)?\s*(?:[万亿]?(?:美元|欧元|元|人|台|张|份|次|件|吨|公里|笔)|[%％万亿年月日号天周]|个月|分钟|小时|days?\b|weeks?\b|USD\b|people\b)?|百分之[一二三四五六七八九十百]+|[零一二两三四五六七八九十百]+(?:[万亿]?(?:美元|元|人|台|次)|万|亿|成|天|日|月|年)""",
+                RegexOption.IGNORE_CASE,
+            )
+        private val conditional =
+            Regex(
+                """若|如果|假设|假如|暂缓|待确认|未定|暂定|\b(?:if|unless|pending|tentative)\b""",
+                RegexOption.IGNORE_CASE,
+            )
+
+        private fun constraints(text: String) =
+            quantity.findAll(text).map { it.value.trim().lowercase() }.toSet() +
+                AnswerGuard.days(text)
 
         // Fresh generation remains available even if a shortcut is unsafe.
         fun offer(input: JSONObject, lines: List<Line>): List<Line> {
@@ -485,13 +499,21 @@ internal class PreparedVoice {
                     .containsMatchIn(question)
             )
                 return emptyList()
-            val numbers = quantity.findAll(question).map { it.value }.toSet()
+            val prior = input.optString("previous").substringAfterLast('\n')
+            if (
+                conditional.containsMatchIn(question) ||
+                    conditional.containsMatchIn(prior) ||
+                    input.optBoolean("projectUncertain") ||
+                    input.has("leadIn")
+            )
+                return emptyList()
+            val required = constraints(question) + constraints(prior)
             val safe =
                 lines.filter { line ->
-                    val known =
-                        quantity.findAll(line.question + " " + line.quote).map { it.value }.toSet()
+                    val known = constraints(line.quote)
                     standalone(line.answer) &&
-                        known.containsAll(numbers) &&
+                        known.containsAll(required) &&
+                        known.containsAll(constraints(line.answer)) &&
                         qualified.findAll(line.quote).all { line.answer.contains(it.value, true) }
                 }
             if (safe.isNotEmpty())

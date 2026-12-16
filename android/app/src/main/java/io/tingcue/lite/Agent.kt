@@ -523,7 +523,7 @@ internal constructor(private val credentials: Credentials, private val http: OkH
             }
             if (generation.cancelled) throw IOException("cancelled")
             if (
-                (task == "live" || task == "extractTasks" || classifies(task)) &&
+                (task == "live" || task == "cue" || task == "extractTasks" || classifies(task)) &&
                     (!completed || !stopped)
             )
                 throw java.io.EOFException("incomplete")

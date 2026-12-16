@@ -42,7 +42,6 @@ internal fun readyProfile(
 class Meeting(private val app: TingCue) {
     private companion object {
         const val staleAfterMs = 6000L
-        val endPunctuation = Regex("[。！？!?]")
     }
 
     private val overlapDetector = OverlapDetector(app.assets)
@@ -1472,7 +1471,6 @@ class Meeting(private val app: TingCue) {
                         }
                     }
                 }
-                var started = false
                 if (token.cancelled || !context.authorized()) return@execute
                 val rawAnswer =
                     app.contextFence.request(context.consent, token) {
@@ -1483,27 +1481,18 @@ class Meeting(private val app: TingCue) {
                             token,
                             metrics,
                             onReference = { referenceIndex = it },
-                        ) { draft ->
-                            if (candidates.isEmpty() && !started && !draft.startsWith("[")) {
-
-                                // A period may still belong to a name, decimal or unit.
-                                // For English declaratives wait for the completed one-line reply.
-                                val end = endPunctuation.find(draft)
-                                if (end != null) {
-                                    started = true
-                                    offer(draft.substring(0, end.range.last + 1).trim())
-                                }
-                            }
-                        }
+                        )
+                        // A complete-looking prefix can still end in a correction, an
+                        // invalid reference or a broken stream. Publish only the final cue.
                     } ?: return@execute
                 val answer = PreparedVoice.resolve(rawAnswer, candidates)
-                if (!started && answer != "[WAIT]" && answer.isNotBlank()) {
+                if (answer != "[WAIT]" && answer.isNotBlank()) {
                     val chosen =
                         candidates.indices
                             .firstOrNull { rawAnswer == "[P${it+1}]" }
                             ?.let { candidates[it] }
                     offer(answer, chosen)
-                } else if (!started)
+                } else
                     app.main.post {
                         if (requests[turnId] === request) {
                             request.waiting = true

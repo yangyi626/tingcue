@@ -42,7 +42,7 @@ internal object AnswerGuard {
             RegexOption.IGNORE_CASE,
         )
 
-    private fun days(text: String) =
+    fun days(text: String) =
         day.findAll(text)
             .map {
                 it.value
