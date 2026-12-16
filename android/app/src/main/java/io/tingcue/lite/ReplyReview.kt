@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 package io.tingcue.lite
 
 /** A question marker can request another model judgment, never authorize playback. */
@@ -11,8 +12,34 @@ internal object ReplyReview {
     // These weak signals may ask for review, but cannot reopen an answered question.
     private val factualFollowup =
         Regex(
-            """周几|星期几|哪天|几号|几点|(?:还剩|还差|预算(?:是|有)?)几万|几(?:分钟|小时|人|天|周|个月)|谁(?:负责|跟进|牵头|对接|接手|开场|主讲|审批|签字)|请(?:你|您)?(?:开个头|开场|发言)"""
+            """周几|星期几|礼拜几|哪天|几号|几点|(?<!为)何时(?!常)|多久|哪[里儿]|为啥|(?:还剩|还差|预算(?:是|有)?)几万|几(?:分钟|小时|人|天|周|个月)|(?:由|归|交给|人是)谁|(?:谁|哪位)(?:负责|跟进|牵头|对接|接手|开场|主讲|审批|签字|主持|确认|联系|管|决定|整理|收件)|是否|是不是|可不可以|要不要|行不行|定了没|能.{1,16}么[。！\s]*$"""
         )
+    private val invitation =
+        Regex(
+            """(?:请(?:你|您|大家)?|(?:你|您)来)(?:(?:围绕|就|接着|关于|从|给)[^，。！？]{1,16})?(?:先|来|简单|做个|说一句|给个|用一句话|做个简短的)?(?:开个头|起个头|开场白?|发言|[说讲谈]两句|讲讲|谈谈|评估|介绍|概括|总结|过渡|收尾|补充)|^(?:用一句话(?:概括|总结)|谈谈|大家说说|怎样|请简述)|(?:^|[，,])(?:给|来)(?:一)?个(?:开场白|开头)"""
+        )
+    private val scopedRequest =
+        Regex(
+            """^(?:我|我们)?(?:现在)?(?:只问|改问|问一下)(?!了)[\p{IsHan}A-Za-z]{0,16}(?:负责人|交期|经费|费用|额度|预算|日期|报价|时间|进度|风险)$"""
+        )
+    private val indirect =
+        Regex(
+            """(?:不(?:知|清楚)|还没定|没说|先(?:确定|核对|确认)|取决于|[他她](?:说|问)|(?:未|还没)(?:决定|确认|确定))|(?:还剩|只剩|还有)几(?:分钟|小时|人|天|周|个月)[了。！\s]*$"""
+        )
+    private val boundary = "，,。！？?!；;\n".toCharArray()
+
+    // A decision in an earlier clause may be followed by a genuinely new request.
+    // Do not extend that exception to an embedded question ("我建议先确定谁负责").
+    private fun openFollowup(text: String): Boolean {
+        val words = text.trimEnd().trimEnd('。', '！', '!')
+        val last = words.substring(words.lastIndexOfAny(boundary) + 1).trim()
+        return (factualFollowup.containsMatchIn(last) ||
+            invitation.containsMatchIn(last) ||
+            scopedRequest.matches(last)) &&
+            !ownAnswer.containsMatchIn(last) &&
+            !indirect.containsMatchIn(last)
+    }
+
     // A clipped heading can match a source perfectly without asking a question.
     private val heading =
         Regex(
@@ -73,7 +100,7 @@ internal object ReplyReview {
 
     private val invited =
         Regex(
-            """(?:请|由|让)(?:[小老阿][\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{1,3}(?:经理|总监|主任|总|老师|同学|工|博士|女士|先生))[,，\s]*(?:来|先|再|您|你)?(?:回答|发言|介绍|说说|谈谈|讲讲|分享|补充)"""
+            """(?:请|由|让)(?:[小老阿][\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{1,3}(?:经理|总监|主任|总|老师|同学|工|博士|女士|先生))[,，\s]*(?:来|先|再|您|你|用一句话)?(?:回答|发言|介绍|说说|谈谈|讲讲|分享|补充|开场|开个头|起个头|[说讲]两句|概括|总结|过渡|收尾)"""
         )
 
     private val englishName =
@@ -95,13 +122,18 @@ internal object ReplyReview {
     // Anchor to the end. A hold or an answer followed by a new request is not final.
     private val closed =
         Regex(
-            """(?:(?:先)?(?:不用|无需|不必|别(?:急着)?|不要)(?:回答|回应|插话|说)|(?:等我|让我)[说讲]完|请先听完|(?:这个)?问题撤回|撤回(?:这个)?问题|我自己(?:说|来|回答)|(?i:never mind|no need to answer|please wait))[了吧。！!.\s]*$"""
+            """(?:(?:先)?(?:不用|无需|不必|别(?:急着)?|不要)(?:回答|回应|插话|说)|(?:等我|让我|先听我)(?:把话)?[说讲]完|请先听完|请先等一下|(?:这个)?问题撤回|撤回(?:这个)?问题|我自己(?:说|来|回答)|(?i:never mind|no need to answer|please wait|wait until (?:I|we) finish|(?:I'm|I’m|I am) not done yet))[了吧。！!.\s]*$"""
         )
     private val example =
-        Regex("""(?:举个例子|(?:示例|例|样)题|原话)(?:是)?[：:，,]\s*[“「"]?[^。！？?!]{1,100}[?？][”」"]?[。.\s]*$""")
+        Regex("""(?:举个例子|(?:示例|例|样)题|原话)(?:是)?[：:，,]\s*[“「"]?[^。！？?!]{1,100}[?？]?[”」"]?[。.\s]*$""")
     private val shortAnswer =
         Regex(
             """[?？]\s*(?:我(?:刚)?(?:看|查|确认)了[，,])?(?:就|是|就是|定在|就定)?(?:不行|可以|没问题|[本下]?(?:周|星期)[一二三四五六日天]|(?:[\d一二三四五六七八九十]+月)?[\d零一二两三四五六七八九十百千万亿.]+(?:万元?|元|人|分钟|小时|日|号|天|%))[。.!！\s]*$"""
+        )
+
+    private val answeredFollowup =
+        Regex(
+            """[？?，,]\s*(?:就|是|定在)?(?:[本下]?(?:周|星期|礼拜)[一二三四五六日天](?:提交|交|开会|开始|交付|上线)|(?:由|归|交给)[\p{IsHan}]{2,5}(?:负责|跟进|处理)?|[\p{IsHan}]{2,4}(?:负责|跟进)|[\d零一二两三四五六七八九十百千万亿.]+(?:万元?|元))[。.!！\s]*$"""
         )
 
     private val answeredAction =
@@ -114,6 +146,18 @@ internal object ReplyReview {
     // REPLY must not overrule a clear addressee or an explicit self-answer.
     fun hasVeto(text: String): Boolean {
         if (TurnRouting.delegatedToOthers(text)) return true
+        val answer = answeredFollowup.find(text)
+        if (answer != null) {
+            val prior = text.take(answer.range.first)
+            val tail = answer.value.drop(1)
+            if (
+                (possibleRequest.containsMatchIn(prior) ||
+                    factualFollowup.containsMatchIn(prior)) &&
+                    !possibleRequest.containsMatchIn(tail) &&
+                    !followup.containsMatchIn(tail)
+            )
+                return true
+        }
         val closing = answeredAction.find(text)?.value?.drop(1)
         if (
             closing != null &&
@@ -178,14 +222,15 @@ internal object ReplyReview {
         val vocative = addressed.findAll(text).lastOrNull()
         if (vocative != null && !TurnRouting.invitesGroup(text.substring(vocative.range.last + 1)))
             return true
-        val request = last ?: factualFollowup.find(text) ?: return false
+        if (openFollowup(text)) return false
+        val request = last ?: factualFollowup.find(text) ?: invitation.find(text) ?: return false
         return ownAnswer.containsMatchIn(text.substring(request.range.last + 1))
     }
 
     private fun eligible(text: String): Boolean {
         if (hasVeto(text)) return false
         if (possibleRequest.containsMatchIn(text)) return true
-        return factualFollowup.containsMatchIn(text) && !ownAnswer.containsMatchIn(text)
+        return openFollowup(text)
     }
 
     fun retryAfterWait(text: String, alreadyRetried: Boolean) = !alreadyRetried && eligible(text)
