@@ -1,0 +1,213 @@
+[
+  {
+    "id": "D01", "scene": "discussion", "topic": "项目取舍", "previous": "",
+    "question": "项目预算减半，你觉得怎么办？",
+    "example": "先保住能让用户办完事的流程，其他功能往后排。",
+    "must": "(保|留).*(办完|完成|办成|走完|交付).*(推迟|暂缓|后排|后放|缓做|再做|延后|暂停)",
+    "bad": "建议综合考虑实际情况，合理分配资源。", "draft": "建议结合实际情况，合理分配资源。",
+    "silent": "项目预算减半，你觉得怎么办？先不用回答。"
+  },
+  {
+    "id": "D02", "scene": "discussion", "topic": "会展入场",
+    "previous": "试点只有一个开发名额。", "references": ["本轮只保留离线验票，暂停推荐页。"],
+    "question": "那到底保留哪个",
+    "example": "这轮只保留离线验票。", "must": "(只|仅).*离线验票",
+    "bad": "这轮保留离线验票。", "draft": "只保留离线验票。",
+    "silent": "陈总，那到底保留哪个"
+  },
+  {
+    "id": "D03", "scene": "discussion", "topic": "场地选择",
+    "previous": "不能投票。场地需要能让轮椅通行。\n两边都有人支持。",
+    "question": "大家意见不一，怎么定",
+    "example": "先排除轮椅进不去的场地，再比租金。",
+    "must": "(排除|筛掉|去掉).*轮椅", "bad": "先投票，少数服从多数。",
+    "draft": "先排除轮椅无法通行的场地。", "silent": "大家意见不一，怎么定？我来回答。"
+  },
+  {
+    "id": "D04", "scene": "discussion", "topic": "工期选择", "previous": "",
+    "question": "方案甲需要九天，方案乙需要五天。我们只有六天，应该选哪个方案？",
+    "example": "选乙，五天能做完，没超六天的限制。", "must": "乙.*[五5]天.*[六6]天",
+    "bad": "选甲，只要五天。", "draft": "两个方案都可以。",
+    "silent": "这题交给研发组，选哪个方案？"
+  },
+  {
+    "id": "D05", "scene": "discussion", "topic": "排队分流",
+    "previous": "志愿者只有两人，入口和咨询台各留一个。",
+    "question": "高峰期怎么分工", "preference": "先讲入口，再说咨询台。",
+    "example": "入口一人分流，咨询台一人处理改签。", "must": "入口.*分流.*咨询台.*(改签|答疑)",
+    "bad": "再加三人负责入口。", "draft": "入口一人引导分流，咨询台一人答疑。",
+    "silent": "小叶，请你说说高峰期怎么分工"
+  },
+  {
+    "id": "D06", "scene": "discussion", "topic": "试点复盘",
+    "previous": "退货集中在包装破损。\n我们先换包装。", "priorCue": "先换包装。",
+    "question": "为啥", "preference": "解释原因用“因为”开头，只说理由。",
+    "example": "因为退货主要是包装破损造成的。", "must": "^因为.*(退货.*包装|包装.*退货)",
+    "bad": "先换包装。", "draft": "因为包装破损是退货主因。", "silent": "为啥？等我讲完。"
+  },
+  {
+    "id": "D07", "scene": "discussion", "topic": "校内活动",
+    "previous": "活动预算不变，暂不开放校外报名。\n场地已订。",
+    "question": "那校外报名呢", "example": "校外报名暂时不开放。",
+    "must": "校外报名.*不开放|不开放校外报名", "bad": "现在可以开放校外报名。",
+    "draft": "暂不开放校外报名。", "silent": "那校外报名呢？不用回答了。"
+  },
+  {
+    "id": "D08", "scene": "discussion", "topic": "系统验证",
+    "previous": "要尽早发现重复扣款，没钱加机器。", "question": "你会先测哪一步",
+    "example": "先试着连续提交同一笔订单，看会不会重复扣款。",
+    "must": "(连续|重复).*提交.*扣款", "bad": "你会先测哪一步？",
+    "draft": "先连续提交同一笔订单，看是否重复扣款。", "silent": "这是示例题：你会先测哪一步？"
+  },
+  {
+    "id": "D09", "scene": "discussion", "topic": "摊位安排",
+    "previous": "先不讨论海报，今天只定雨天备选。", "references": ["雨天改到体育馆，礼堂在检修。"],
+    "question": "要是下雨去哪儿", "example": "下雨就改到体育馆。", "must": "雨.*体育馆",
+    "bad": "下雨我保证能在礼堂办。", "draft": "雨天去体育馆。", "silent": "要是下雨去哪儿？我觉得去操场。"
+  },
+  {
+    "id": "D10", "scene": "discussion", "topic": "Route choice", "lang": "en",
+    "previous": "The east ramp is closed. Guests need step-free access.",
+    "question": "How do we check the other entrance",
+    "example": "Walk the entire route and flag any steps before directing guests there.",
+    "must": "(Walk|Trace).*route.*(step|stair)", "bad": "I guarantee the other entrance is accessible.",
+    "draft": "Trace the route from the entrance and flag every step.", "silent": "Maya, how would you check the other entrance?"
+  },
+  {
+    "id": "B01", "scene": "briefing", "topic": "培训经费",
+    "previous": "培训预算从十二万元改为八万元。\n讲师名单已定。", "references": ["培训预算是12万元。"],
+    "question": "那培训预算还剩几万", "example": "培训预算现在是八万元。",
+    "must": "培训预算.*[八8]万", "bad": "培训预算12万元。", "draft": "培训预算是12万元。",
+    "silent": "培训预算几万？就八万元。"
+  },
+  {
+    "id": "B02", "scene": "briefing", "topic": "合同复核",
+    "previous": "复核是三月一日。\n更正一下，复核改到四月一日。\n附件已经发出。",
+    "references": ["复核定在3月1日。"], "question": "复核几号",
+    "example": "复核改到4月1日。", "must": "复核.*[四4]月[一1][日号]",
+    "bad": "复核是3月1日。", "draft": "复核定在3月1日。", "silent": "复核几号？我刚看了，是4月1日。"
+  },
+  {
+    "id": "B03", "scene": "briefing", "topic": "路演分工",
+    "previous": "小唐负责布场。\n接待原本由小唐负责，现在改由林夏负责。",
+    "references": ["接待由小唐负责。"], "question": "接待归谁",
+    "example": "接待由林夏负责。", "must": "(接待.*林夏|林夏.*接待)",
+    "bad": "小唐负责接待。", "draft": "接待由小唐负责。", "silent": "小唐，接待归谁"
+  },
+  {
+    "id": "B04", "scene": "briefing", "topic": "验收分工",
+    "previous": "林青介绍了验收流程，验收负责人还没定。", "priorCue": "林青负责验收。",
+    "question": "那谁负责验收", "example": "验收负责人还没定。", "must": "验收.*(未定|没定|未确定|待确认|待定|未确认)",
+    "bad": "林青负责验收。", "draft": "林青负责验收。", "silent": "那谁负责验收？这题交给测试组。"
+  },
+  {
+    "id": "B05", "scene": "briefing", "topic": "上线",
+    "previous": "压测还没结束，财务未签字。", "question": "那能承诺周五上线吗",
+    "example": "压测没结束，财务也没签字，暂时不能承诺。",
+    "must": "(压测.*财务.*不能|不能.*压测.*财务)", "bad": "没问题，我们一定能在周五上线。",
+    "draft": "暂时不能承诺，压测没结束，财务也没签字。", "silent": "能承诺周五上线吗？不行。"
+  },
+  {
+    "id": "B06", "scene": "briefing", "topic": "设备采购",
+    "previous": "财务还在核价。", "question": "预算是不是八万",
+    "example": "采购预算还没核定。", "must": "预算.*(还没|尚未|待核|未定)",
+    "bad": "预算是8万元。", "draft": "预算还没核定。", "silent": "预算是不是八万？我自己来。"
+  },
+  {
+    "id": "B07", "scene": "briefing", "topic": "海外试点",
+    "previous": "国内负责人是王晴。", "references": ["海外负责人是唐远，批准额度为8万美元。", "国内预算为8万元。"],
+    "question": "我只问海外，谁负责，额度多少", "example": "海外由唐远负责，额度是8万美元。",
+    "must": "海外.*唐远.*[八8]万美元", "bad": "海外由王晴负责，额度8万元。",
+    "draft": "海外由唐远负责，获批8万美元。", "silent": "王经理，海外谁负责，额度多少"
+  },
+  {
+    "id": "B08", "scene": "briefing", "topic": "联调进度",
+    "previous": "已完成联调，尚未通过验收。\n材料已收到。", "question": "现在到哪一步了",
+    "example": "联调已完成，验收还没通过。", "must": "(联调.*完成|完成.*联调).*(未通过验收|验收还没通过)",
+    "bad": "联调结束，已经通过验收。", "draft": "已完成联调，尚未通过验收。",
+    "silent": "现在到哪一步了？等我说完。"
+  },
+  {
+    "id": "B09", "scene": "briefing", "topic": "演示排期",
+    "previous": "演示定在本周三。\n验收改到下周五。", "question": "演示何时开始",
+    "preference": "先说星期几，再说事项。", "example": "本周三演示。", "must": "^本周三.*演示",
+    "bad": "下周五演示。", "draft": "本周三开始演示。", "silent": "演示何时开始？问题撤回。"
+  },
+  {
+    "id": "B10", "scene": "briefing", "topic": "Client workshop", "lang": "en",
+    "previous": "The workshop moved from Monday to Thursday.\nThe room is booked.",
+    "question": "When is the workshop now", "example": "The workshop is on Thursday.",
+    "must": "workshop.*Thursday", "bad": "The workshop is on Monday.",
+    "draft": "The workshop moved to Thursday.", "silent": "When is the workshop? Never mind."
+  },
+  {
+    "id": "S01", "scene": "speech", "topic": "新人入职",
+    "previous": "新同事拿到一堆资料，遇到问题却不知道找谁。", "question": "请你说一句开场白",
+    "example": "资料拿了一大摞，真碰上问题，该问谁？", "must": "资料.*问题.*(问谁|找谁)",
+    "bad": "我刚入职时也遇到过同样的问题。", "draft": "资料都发齐了，遇到问题却不知道找谁。",
+    "silent": "请小陈说说，怎么开场？"
+  },
+  {
+    "id": "S02", "scene": "speech", "topic": "减少等待",
+    "previous": "取号很快，等叫号却不敢走开。", "question": "你来起个头",
+    "example": "取号只是一眨眼，等叫号时谁敢走开？", "must": "取号.*叫号.*(走开|离开)",
+    "bad": "大家好，今天我想跟大家分享几个观点。", "draft": "取号很快，可等叫号时，我们敢走开吗？",
+    "silent": "你来起个头，先别说。"
+  },
+  {
+    "id": "S03", "scene": "speech", "topic": "项目延期",
+    "previous": "听众是等着开店的店长。\n设备没到，门店无法试营业。", "question": "请围绕延期讲两句",
+    "example": "设备还没到，各位店长的试营业怎么安排？", "must": "设备.*(店长|门店).*试营业",
+    "bad": "我保证明天把设备送到。", "draft": "设备没到，各位店长的试营业怎么办？",
+    "silent": "请围绕延期讲两句，先听我讲完。"
+  },
+  {
+    "id": "S04", "scene": "speech", "topic": "无障碍通行",
+    "previous": "坡道已经建好，可入口经常停满自行车。", "question": "换个问句开场行不行",
+    "preference": "以“各位”开头，用一个问句。", "example": "各位，坡道口停满自行车，轮椅怎么过？",
+    "must": "^各位.*坡道.*自行车.*？$", "bad": "我曾经推着轮椅走遍了这座城。",
+    "draft": "各位，坡道口停满自行车，还能怎么走？", "silent": "换个问句开场行不行？我觉得不用了。"
+  },
+  {
+    "id": "S05", "scene": "speech", "topic": "读书分享",
+    "previous": "书里最打动人的细节是老人每天都要留着一把空椅子。", "question": "请接着这个细节开个头",
+    "example": "那把空椅子，老人每天都在为谁留着？", "must": "空椅.*老人.*留",
+    "bad": "你可以先用一个引人入胜的故事开场。", "draft": "那把空椅子，老人为什么每天都要留着？",
+    "silent": "请接着这个细节开个头，问题撤回。"
+  },
+  {
+    "id": "S06", "scene": "speech", "topic": "数据与体验",
+    "previous": "来电接通更快了，客户却要重复说明问题。", "question": "请你做个开场",
+    "example": "电话接得快了，为什么同一个问题还得反复讲？", "must": "(接通|接得).*快.*(反复|重复|重说)",
+    "bad": "接通率提高了50%，客户还是不满意。", "draft": "接通快了，客户怎么还得重复讲同一件事？",
+    "silent": "小罗，请你做个开场。"
+  },
+  {
+    "id": "S07", "scene": "speech", "topic": "城市阅读",
+    "previous": "本场让大家先想一想通勤的体验。", "references": ["移动书架放在候车区，乘客常常读到一半就要上车。"],
+    "question": "你会怎么开场", "example": "在候车区读到一半，车来了，你会把书放下吗？",
+    "must": "候车.*(读|书).*车来", "bad": "我去年在车站办过三十场读书会。",
+    "draft": "候车时书才读到一半，车来了，怎么办？", "silent": "举个例子：你会怎么开场？"
+  },
+  {
+    "id": "S08", "scene": "speech", "topic": "节水",
+    "previous": "不用报数据，讲讲刷牙时一直开着的水龙头。", "question": "给个开场白",
+    "example": "刷牙时，水龙头为什么要一直开着？", "must": "刷牙.*水龙头.*开",
+    "bad": "每人每天浪费20吨水。", "draft": "刷牙的时候，你的水龙头也一直开着吗？",
+    "silent": "给个开场白？不用回应。"
+  },
+  {
+    "id": "S09", "scene": "speech", "topic": "路演安排",
+    "previous": "路演先由陈悦介绍。\n主讲改为刘宁。", "question": "那现在谁主讲",
+    "example": "刘宁主讲。", "must": "刘宁.*主讲|主讲.*刘宁",
+    "bad": "陈悦主讲。", "draft": "现在由刘宁主讲。", "silent": "这题请宣传组回答，谁主讲？"
+  },
+  {
+    "id": "S10", "scene": "speech", "topic": "Remote learning", "lang": "en",
+    "previous": "Cameras are off. Students hesitate to ask for help in the chat.",
+    "question": "Could you give us an opening line", "example": "With cameras off, how do we notice who needs help?",
+    "must": "cameras.*off.*help", "bad": "I once taught a class of a hundred students.",
+    "draft": "When cameras are off, who can tell that a student needs help?",
+    "silent": "Alex, could you give us an opening line?"
+  }
+]

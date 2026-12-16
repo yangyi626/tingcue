@@ -11,6 +11,44 @@ import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
+/** Intercept every request before transport, including any unexpected fallback. */
+internal fun withAnswerStream(replies: List<String>, run: (Agent) -> Unit) {
+    val pending = ArrayDeque(replies)
+    val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+    val key = Credentials(ctx, UUID.randomUUID().toString())
+    val http =
+        OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                check(pending.isNotEmpty()) { "unexpected model request" }
+                val parts = pending.removeFirst().chunked(6)
+                val events = buildString {
+                    for ((i, chunk) in parts.withIndex()) {
+                        val choice = obj("delta" to obj("content" to chunk))
+                        if (i == parts.lastIndex) choice.put("finish_reason", "stop")
+                        append("data: ")
+                            .append(obj("choices" to jsonList(listOf(choice))))
+                            .append("\n\n")
+                    }
+                    append("data: [DONE]\n\n")
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("ok")
+                    .body(events.toResponseBody())
+                    .build()
+            }
+            .build()
+    try {
+        key.save("offline-placeholder")
+        run(Agent(key, http))
+        assertTrue("unused responses: " + pending.size, pending.isEmpty())
+    } finally {
+        key.erase()
+    }
+}
+
 class AnswerPromptTest {
     private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
     private val key = Credentials(ctx, UUID.randomUUID().toString())
@@ -82,26 +120,8 @@ class AnswerPromptTest {
 
     @Test
     fun aSettledOrOffTopicTurnNeverSpendsTheExtraReview() {
-        val responses =
-            ArrayDeque(listOf("PASS", "BACKGROUND", "DROP", "NOTE", "REPLY", "接待由林夏负责。"))
-        val http =
-            OkHttpClient.Builder()
-                .addInterceptor { chain ->
-                    val text = responses.removeFirst()
-                    val event =
-                        """{"choices":[{"delta":{"content":"$text"},"finish_reason":"stop"}]}"""
-                    Response.Builder()
-                        .request(chain.request())
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(200)
-                        .message("ok")
-                        .body("data: $event\n\ndata: [DONE]\n\n".toResponseBody())
-                        .build()
-                }
-                .build()
-        try {
-            key.save("offline-placeholder")
-            val agent = Agent(key, http)
+        withAnswerStream(listOf("PASS", "BACKGROUND", "DROP", "NOTE", "REPLY", "接待由林夏负责。")) { agent
+            ->
             var reviews = 0
             val q = "接待归谁"
             val data = obj("question" to q, "scene" to "briefing", "previous" to "接待由林夏负责。")
@@ -123,9 +143,6 @@ class AnswerPromptTest {
                 } else assertEquals(0, reviews)
             }
             assertEquals(1, reviews)
-            assertTrue(responses.isEmpty())
-        } finally {
-            key.erase()
         }
     }
 
