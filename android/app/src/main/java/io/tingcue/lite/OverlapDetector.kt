@@ -14,8 +14,10 @@ internal data class OverlapEvidence(
     val longestFrames: Int,
     val workMs: Long,
 ) {
+    // Roughly half a second of continuous, high-confidence double talk can obscure
+    // a short question even when the rest of a ten-second window is clean.
     val detected
-        get() = sharePermille >= 150 && longestFrames >= 14
+        get() = (sharePermille >= 150 && longestFrames >= 14) || longestFrames >= 30
 
     // Strong overlap can preserve a correct answer while corrupting a name or time.
     val sessionOnly
@@ -54,26 +56,44 @@ internal class OverlapDetector(private val assets: AssetManager) {
         val start = SystemClock.elapsedRealtime()
         if (!OverlapRuntime.ready(assets)) return null
         val raw = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        // The encoder was trained on 10 s windows. Cover long turns without
-        // stitching local speaker IDs or missing an overlap at a window edge.
-        val width = minOf(count, 160000)
-        val step = width - 16000
-        var offset = 0
-        var strongest: OverlapEvidence? = null
-        while (true) {
-            val wave = FloatArray(width) { raw.get(offset + it) / 32768f }
-            val score = summarize(FloatBuffer.wrap(OverlapRuntime.predict(wave) ?: return null))
-            if (
-                strongest == null || score.detected || score.sharePermille > strongest.sharePermille
-            )
-                strongest = score
-            if (score.detected || offset + width == count) break
-            offset = minOf(offset + step, count - width)
-        }
+        val strongest =
+            scan(count) { offset, width ->
+                val wave = FloatArray(width) { raw.get(offset + it) / 32768f }
+                OverlapRuntime.predict(wave)?.let { summarize(FloatBuffer.wrap(it)) }
+            }
         return strongest?.copy(workMs = SystemClock.elapsedRealtime() - start)
     }
 
     companion object {
+        // Speaker numbers and runs are local to a window. Do not sum shared frames.
+        // A moderate first hit still needs the tail checked before granting archive rights.
+        internal fun scan(count: Int, window: (Int, Int) -> OverlapEvidence?): OverlapEvidence? {
+            require(count in 16000..(22 * 16000))
+            val width = minOf(count, 160000)
+            // Inspect the final request first. At most three windows, with at least
+            // one second in common even at the longest capture boundary.
+            val last = count - width
+            val offsets =
+                when {
+                    last == 0 -> intArrayOf(0)
+                    last <= width - 16000 -> intArrayOf(last, 0)
+                    else -> intArrayOf(last, 0, last / 2)
+                }
+            var best: OverlapEvidence? = null
+            for (offset in offsets) {
+                val score = window(offset, width) ?: return best?.takeIf { it.detected }
+                if (score.sessionOnly) return score
+                if (
+                    best == null ||
+                        (score.detected && !best.detected) ||
+                        (score.detected == best.detected &&
+                            score.sharePermille > best.sharePermille)
+                )
+                    best = score
+            }
+            return best
+        }
+
         fun summarize(logProb: FloatBuffer): OverlapEvidence {
             val frames = logProb.remaining() / 7
             require(frames > 0 && logProb.remaining() == frames * 7)
