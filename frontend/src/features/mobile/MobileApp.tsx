@@ -278,6 +278,9 @@ function cueNotice(state: MobileState, l: PickText) {
   }
 }
 
+const ExperienceLibrary = lazy(async () => ({
+  default: (await import("./personal/ExperienceLibrary")).ExperienceLibrary,
+}));
 const DocumentReader = lazy(() => import("./DocumentReader"));
 
 export function MobileApp() {
@@ -478,7 +481,7 @@ export function MobileApp() {
     length = 0,
     autoPlay = false,
     target?: {
-      task?: Task;
+      task?: Pick<Task, "sourceTurn" | "sourceRevision">;
       link?: PassageLink;
       returnTo?: string;
       startMs?: number;
@@ -1395,28 +1398,62 @@ export function MobileApp() {
           />
         )}
         {page === "library" && (
-          <MobileLibrary
-            jobs={reviews}
-            sourceDeletion={!!s.sourceDeletion}
-            hub={!!s.knowledgeHub}
-            imageImport={!!s.imageImport}
-            cloudOcr={!!s.cloudOcr}
-            scan={s.scan}
-            hasKey={s.key}
-            tasks={tasks.items}
-            docs={docs}
-            pinnedId={s.pinned}
-            working={s.working}
-            pending={pending}
-            l={l}
-            fail={fail}
-            open={open}
-            select={(id) => {
-              prefs({ pinned: s.pinned === id ? "" : id });
-              if (s.pinned !== id) nav("session");
-            }}
-            idle={s.phase === "idle"}
-          />
+          <>
+            {s.deliveryLab && (
+              <Suspense fallback={null}>
+                <ExperienceLibrary
+                  l={l}
+                  revision={s.revision}
+                  open={(proof) =>
+                    "quote" in proof
+                      ? void open(proof.doc, 0, 0, false, {
+                          link: {
+                            id: proof.doc,
+                            updated: proof.version,
+                            citation: {
+                              offset: proof.offset,
+                              length: proof.quote.length,
+                              passage: proof.quote,
+                            },
+                          },
+                        })
+                      : void open(proof.doc, 0, 0, false, {
+                          link: { id: proof.doc, updated: proof.version },
+                          task:
+                            proof.identity && proof.identity !== "SELF"
+                              ? undefined
+                              : {
+                                  sourceTurn: proof.n,
+                                  sourceRevision: proof.revision,
+                                },
+                        })
+                  }
+                />
+              </Suspense>
+            )}
+            <MobileLibrary
+              jobs={reviews}
+              sourceDeletion={!!s.sourceDeletion}
+              hub={!!s.knowledgeHub}
+              imageImport={!!s.imageImport}
+              cloudOcr={!!s.cloudOcr}
+              scan={s.scan}
+              hasKey={s.key}
+              tasks={tasks.items}
+              docs={docs}
+              pinnedId={s.pinned}
+              working={s.working}
+              pending={pending}
+              l={l}
+              fail={fail}
+              open={open}
+              select={(id) => {
+                prefs({ pinned: s.pinned === id ? "" : id });
+                if (s.pinned !== id) nav("session");
+              }}
+              idle={s.phase === "idle"}
+            />
+          </>
         )}
 
         {page === "settings" && (
@@ -1708,6 +1745,7 @@ export function MobileApp() {
                   }
                   playAt={(ms) => recordingPlayer.current?.playAt(ms)}
                   l={l}
+                  deliveryLab={s.deliveryLab}
                   canLearn={!!s.styleOptIn && s.key && idle}
                   paused={!!reader.personalPaused}
                   refresh={() => open(reader.id)}

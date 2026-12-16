@@ -57,6 +57,13 @@ internal class SourceDeletion(
                         "SELECT coalesce(max(updated),0) FROM docs JOIN recording_notes ON doc=id WHERE meeting=?"
                     ),
                 )
+                .put(
+                    "experiences",
+                    count(
+                        """SELECT count(DISTINCT e.item) FROM
+                    experience_evidence e JOIN learning_job j ON j.id=e.job WHERE j.doc=?"""
+                    ),
+                )
                 .put("pinned", id == pinned)
                 .put("diagnostics", count("SELECT count(*) FROM diagnostic_report WHERE meeting=?"))
                 .put("turns", count("SELECT count(*) FROM turns WHERE meeting=? AND role='room'"))
@@ -88,8 +95,11 @@ internal class SourceDeletion(
                 .put(
                     "learning",
                     count(
-                        "SELECT count(*) FROM meeting_style WHERE meeting=? AND claimed=0 AND source_turn IS NOT NULL"
-                    ),
+                        "SELECT count(*) FROM learning_job WHERE doc=? AND stage IN ('queued','sending')"
+                    ) +
+                        count(
+                            "SELECT count(*) FROM meeting_style WHERE meeting=? AND claimed=0 AND source_turn IS NOT NULL"
+                        ),
                 )
                 .put(
                     "tips",

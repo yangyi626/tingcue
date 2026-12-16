@@ -10,6 +10,9 @@ import java.util.concurrent.Executors
 
 open class TingCue : Application() {
     open val hasHermes = false
+    internal open val deliveryLab = false
+    internal open fun analyzeDelivery(payload: String, authorize: () -> Boolean): String =
+        error("styleUnavailable")
 
     open fun suggestStyle(sample: String, lang: String): String =
         agent.generate("style", obj("sample" to sample.take(1800)), lang)
@@ -119,7 +122,19 @@ open class TingCue : Application() {
             try {
                 if (idle() && keys.configured() && !library.allowed("paused")) {
                     handled = proposeStyle()
-                    if (!handled) wake = library.nextStyleRetry(styleConsent)
+                    if (!handled && deliveryLab) {
+                        val epoch = contextFence.version
+                        handled = library.processDelivery(
+                            consent,
+                            { idle() && styleOptIn && styleConsent == consent && !erasing && contextFence.current(epoch) },
+                            ::connected,
+                            analyze = ::analyzeDelivery,
+                        )
+                    }
+                    if (!handled) wake = listOfNotNull(
+                        library.nextStyleRetry(styleConsent),
+                        if (deliveryLab) library.nextDeliveryRetry(consent) else null,
+                    ).minOrNull()
                 }
             } catch (error: Exception) {
                 handled = error is StyleAnalysisFailure

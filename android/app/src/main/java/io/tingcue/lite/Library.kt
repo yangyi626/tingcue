@@ -83,6 +83,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             c.prepare("PRAGMA query_only=ON").use { it.step() }
         }
     }
+    internal val experienceEpoch = java.util.concurrent.atomic.AtomicLong()
     private val readLock = Any()
 
     private fun bind(s: SQLiteStatement, params: Array<out String>) {
@@ -136,7 +137,9 @@ class Library(context: Context, name: String = "tingcue.db") {
     }
 
     private fun openDatabase() {
-        val upgrading =
+        val schema = rows("PRAGMA user_version") { it.getLong(0) }.single()
+        check(schema in 0L..1L) { "DATABASE" }
+        val upgrading = schema == 0L ||
             rows(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('docs','personal_profile')"
             ) {
@@ -250,6 +253,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             createAttributionTables()
             createStyleSources()
             createMemoryTables()
+            createExperienceTables(schema)
             exec("UPDATE meetings SET state='pending' WHERE state='active'")
             if (upgrading)
                 check(rows("PRAGMA quick_check") { it.getText(0) } == listOf("ok")) { "DATABASE" }
@@ -1160,6 +1164,8 @@ class Library(context: Context, name: String = "tingcue.db") {
             invalidatePersonalSource(id)
             exec("DELETE FROM docs WHERE id=?", id)
             exec("DELETE FROM meetings WHERE id=?", id)
+            exec("""DELETE FROM learning_job WHERE stage='invalid' AND NOT EXISTS(
+                SELECT 1 FROM experience_evidence WHERE job=learning_job.id)""")
         }
         return runCatching { finishAudioRemoval(id) }.getOrDefault(false)
     }
@@ -1222,11 +1228,11 @@ class Library(context: Context, name: String = "tingcue.db") {
     // turn or room transcript can wrap it in greetings and other sentences.
     internal fun eligibleTurns(id: String, observe: (Long, String) -> Unit): Boolean {
         val window = StyleEvidence.Window()
-        val echoes =
-            rows("SELECT body FROM turns WHERE meeting=? AND role='coach'", id) {
-                    StyleEvidence.signature(it.getText(0))
-                }
-                .toHashSet()
+        val coach = rows("SELECT n,body FROM turns WHERE meeting=? AND role='coach'", id) {
+            it.getLong(0) to StyleEvidence.signature(it.getText(1))
+        }
+        val echoes = coach.mapTo(hashSetOf()) { it.second }
+        val firstCue = coach.minOfOrNull { it.first } ?: Long.MAX_VALUE
         db.prepare(
                 """SELECT t.n,t.body,coalesce(a.identity='SELF' AND a.quality='clear',0)
             FROM turns t LEFT JOIN turn_attribution a ON a.n=t.n
@@ -1240,7 +1246,10 @@ class Library(context: Context, name: String = "tingcue.db") {
                         if (window.revoked) return false
                         continue
                     }
-                    if (stmt.getLong(2) != 1L || StyleEvidence.signature(text) in echoes) continue
+                    // A reworded cue may have no lexical overlap. Until validated, don't
+                    // count any subsequent utterance as independent preference evidence.
+                    if (stmt.getLong(0) > firstCue || stmt.getLong(2) != 1L ||
+                        StyleEvidence.signature(text) in echoes) continue
                     val sample = styleExample(text)
                     if (sample != null) {
                         val signature = StyleEvidence.signature(sample)
@@ -1388,6 +1397,7 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     @Synchronized
     fun clearCandidates(before: Long, record: Boolean = false) = transaction {
+        revokeExperiments(before)
         exec("DELETE FROM style_candidates WHERE consent<?", before.toString())
         exec(
             "DELETE FROM personal_memory WHERE status='pending' AND id IN(SELECT item FROM memory_source JOIN decision_signal USING(doc) WHERE consent<?)",
@@ -1701,6 +1711,7 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     @Synchronized
     fun close() {
+        experienceEpoch.incrementAndGet()
         synchronized(readLock) {
             reader.close()
             db.close()

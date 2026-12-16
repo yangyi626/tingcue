@@ -227,6 +227,7 @@ internal class PersonalStore(
                     val revision = old.getLong("revision")
                     check(revoke || revision == args.getLong("expectedRevision")) { "STALE" }
                     if (consent) {
+                        library.experienceEpoch.incrementAndGet()
                         require(feature in setOf("profile", "paused"))
                         library.exec(
                             """INSERT INTO personal_consent(feature,enabled,epoch) VALUES(?,?,1)
@@ -356,13 +357,15 @@ internal class EraseTickets(
                         "labels" to count("turn_attribution WHERE identity<>'UNKNOWN'"),
                         "learned" to
                             count("personal_memory WHERE origin='derived' AND status<>'pending'") +
-                                count("pref_metadata WHERE doc IS NOT NULL"),
+                                count("pref_metadata WHERE doc IS NOT NULL") +
+                                count("experience WHERE current=1 AND status<>'pending'"),
                         "drafts" to
                             count(
                                 "followups WHERE status='draft' AND id IN (SELECT task FROM commitment)"
                             ),
                         "candidates" to
                             count("style_candidates") +
+                                count("experience WHERE current=1 AND status='pending'") +
                                 count("personal_memory WHERE status='pending' AND origin='derived'"),
                     )
                 } else
@@ -373,9 +376,11 @@ internal class EraseTickets(
                         "tasks" to count("followups"),
                         "documents" to count("docs WHERE kind<>'meeting'"),
                         "memories" to
-                            count("personal_memory WHERE status<>'pending'") + count("prefs"),
+                            count("personal_memory WHERE status<>'pending'") + count("prefs") +
+                                count("experience WHERE current=1 AND status<>'pending'"),
                         "candidates" to
                             count("style_candidates") +
+                                count("experience WHERE current=1 AND status='pending'") +
                                 count("personal_memory WHERE status='pending'"),
                         "recordings" to library.rows(recordingCountSql) { it.getLong(0) }.single(),
                     )
@@ -401,6 +406,7 @@ internal class EraseTickets(
 internal fun Library.eraseUserProfile() =
     synchronized(this) {
         transaction {
+            eraseExperiences()
             for (table in
                 listOf(
                     "pref_metadata",

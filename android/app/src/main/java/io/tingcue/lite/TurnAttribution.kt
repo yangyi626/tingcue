@@ -73,6 +73,7 @@ internal fun Library.suspendSummary(meeting: String) {
 }
 
 internal fun Library.invalidatePersonalSource(meeting: String, keepCommitments: Boolean = false) {
+    retireExperiences(meeting)
     invalidateMemories(meeting)
     removeStyleSource(meeting)
     exec("DELETE FROM style_candidates WHERE doc=?", meeting)
@@ -276,6 +277,7 @@ internal fun Library.learningSummary(consent: Long) =
 internal fun Library.eraseSpeakerHistory() =
     synchronized(this) {
         transaction {
+            eraseExperiences()
             exec(
                 "DELETE FROM followups WHERE status='draft' AND id IN (SELECT task FROM commitment)"
             )
