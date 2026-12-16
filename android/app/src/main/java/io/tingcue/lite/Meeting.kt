@@ -1,6 +1,9 @@
 package io.tingcue.lite
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.*
 import android.os.SystemClock
 import java.util.UUID
@@ -79,6 +82,7 @@ class Meeting(private val app: TingCue) {
         sessionVoice = if (phase == "active" || phase == "connecting") SessionVoice() else null
     }
 
+    private var routeReceiver: BroadcastReceiver? = null
     private var preflight: Generation? = null
     internal val previewing
         get() = previewFocus != null
@@ -732,13 +736,34 @@ class Meeting(private val app: TingCue) {
             AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(attributes)
                 .setOnAudioFocusChangeListener(
-                    { change -> if (change < 0 && phase != "idle") stop("focusLost") },
+                    { change ->
+                        if (change < 0 && session == id && phase != "idle") stop("focusLost")
+                    },
                     app.main,
                 )
                 .build()
         if (audio.requestAudioFocus(focus!!) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             stop("focusLost")
             return
+        }
+        // Android can switch to the loudspeaker while the next packet is still
+        // downloading. Cancel queued and playing answers without stopping capture.
+        val receiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY &&
+                        id == session && phase == "active") {
+                        floor.routeLost(turn)
+                        app.message("routeLost")
+                    }
+                }
+            }
+        runCatching {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (android.os.Build.VERSION.SDK_INT >= 33)
+                app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else app.registerReceiver(receiver, filter)
+            routeReceiver = receiver
         }
         runCatching {
             voiceFeatures.execute {
@@ -1708,6 +1733,8 @@ class Meeting(private val app: TingCue) {
         capture = null
         lines.removeAll { it.optString("asr") == "unscreened" }
         requests.keys.toList().forEach(::cancelRequest)
+        routeReceiver?.let { runCatching { app.unregisterReceiver(it) } }
+        routeReceiver = null
         focus?.let { audio.abandonAudioFocusRequest(it) }
         focus = null
         speech.stop()

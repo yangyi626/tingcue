@@ -183,6 +183,14 @@ internal class LiveFloor(
         retireBefore(number)
     }
 
+    // The old route is no longer valid. Retire all captured turns including any
+    // that have not reached screening yet. Capture and ordered writes continue.
+    fun routeLost(current: Int) {
+        advance(current + 1)
+        log.routeLost()
+        stopPlayer()
+    }
+
     fun speaking(number: Int) {
         if (number <= sustained || !permits(number)) return
         sustained = number

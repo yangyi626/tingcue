@@ -160,8 +160,12 @@ const errors: Record<string, [string, string]> = {
   voiceLoading: ["正在准备语音…", "Preparing speech…"],
   voicePlaying: ["正在播放试听。", "Playing the sample."],
   voiceComplete: ["试听播放结束。", "Sample playback finished."],
+  routeLost: [
+    "音频输出已切换，本轮播报已取消。后续提示可能外放，请检查耳机。",
+    "Audio output changed. This cue was cancelled. Check your headphones before the next cue.",
+  ],
   focusLost: [
-    "音频被其他应用占用，会话已暂停。",
+    "音频被其他应用占用，会话已结束。请在方便时重新开始。",
     "Audio focus was interrupted. Restart when ready.",
   ],
   transcriptSaveFailed: [

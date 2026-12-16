@@ -75,6 +75,9 @@ internal class MicPump(
                 continue
             }
 
+            // Stop can race an empty poll too. Take the same one-shot tail snapshot
+            // as a stop between polls, without waiting or reopening a failed recorder.
+            if (stopped() && n == 0) continue
             if (stopped()) break
             if (n == 0 && at - lastSample < stallMs) {
                 // Poll near the next block boundary, with a shorter wait for a nearly full block.

@@ -167,7 +167,7 @@ class MicPumpTest {
 
     @Test
     fun stopDuringAReadOrTheLastEmitDoesNotSkipTheSnapshot() {
-        for (first in listOf(37, 640)) {
+        for (first in listOf(0, 37, 640)) {
             val original = ShortArray(7501) { (it + 1).toShort() }
             var stop = false
             var calls = 0

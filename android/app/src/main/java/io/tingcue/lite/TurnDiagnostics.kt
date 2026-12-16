@@ -64,6 +64,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
     private var readErrors = 0
     private var stalls = 0
     private var silence = 0
+    private var routeLosses = 0
     private var stopReason = "ACTIVE"
     private var playing: Trace? = null
 
@@ -209,6 +210,11 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
         return true
     }
 
+    fun routeLost() {
+        routeLosses++
+        interruptSpeech()
+    }
+
     fun interruptSpeech() {
         playing?.interrupt("REPLACED")
         playing = null
@@ -269,6 +275,7 @@ internal class TurnDiagnostics(private val cloud: Boolean, private val recorded:
             "readErrorRestarts" to readErrors,
             "stallRestarts" to stalls,
             "silenceRestarts" to silence,
+            "routeLosses" to routeLosses,
             "earlierTurnsOmitted" to removed,
             "playerBaseline" to PlayerBaseline.summarize(rows),
             "turns" to jsonList(rows),
