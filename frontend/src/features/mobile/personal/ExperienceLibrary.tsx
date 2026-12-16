@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useState } from "react";
+import {
+  DecisionTrail,
+  eventLabel,
+  type Activity,
+  type Turn,
+  type Quote,
+} from "./MethodReview";
 import { native } from "../bridge";
 import { Sheet, ConfirmAction } from "../Sheet";
 import { errorText, type Localize } from "./profile";
@@ -132,12 +139,17 @@ type Card = Revision & {
   expires: number;
   sources: Proof[];
   history: Revision[];
+  events?: Activity[];
 };
 type Board = {
   cards: Card[];
   jobs: { id: string; title: string; project: string; stage: string }[];
 };
-type Props = { revision: number; l: Localize; open: (proof: Proof) => void };
+type Props = {
+  revision: number;
+  l: Localize;
+  open: (proof: Turn | Quote) => void;
+};
 
 function label(key: string, l: Localize) {
   const words: Record<string, [string, string]> = {
@@ -240,6 +252,30 @@ function BoardSheet({
       lock(false);
     }
   }
+  async function feedback(c: Card, kind: string, undo?: Activity) {
+    if (busy) return;
+    lock(true);
+    say("");
+    try {
+      set(
+        await native<Board>("experience.feedback", {
+          id: c.id,
+          expectedRevision: undo?.revision ?? c.revision,
+          kind,
+          undo: !!undo,
+          confirmed: true,
+          meeting: undo?.source?.doc,
+          n: undo?.source?.n,
+          version: undo?.source?.version,
+          revision: undo?.source?.revision,
+        }),
+      );
+    } catch (e) {
+      say(errorText(e, l));
+    } finally {
+      lock(false);
+    }
+  }
   const cards = board?.cards.filter((c) =>
     [
       c.project,
@@ -327,6 +363,14 @@ function BoardSheet({
             value={query}
             onChange={(e) => search(e.target.value)}
           />
+          <DecisionTrail
+            key={revision}
+            l={l}
+            go={(q) => {
+              close();
+              open(q);
+            }}
+          />
           {!board && !error && (
             <p role="status">{l("正在读取…", "Loading…")}</p>
           )}
@@ -356,7 +400,75 @@ function BoardSheet({
               <p>
                 {l("不适用条件", "Exceptions")} · {c.boundary}
               </p>
-              <p>{l("结果未知", "Outcome unknown")}</p>
+              {!c.events?.some(
+                (e) =>
+                  e.revision === c.revision &&
+                  ["RESOLVED", "UNRESOLVED"].includes(e.kind),
+              ) && <p>{l("结果未知", "Outcome unknown")}</p>}
+              <details>
+                <summary>{l("个人复盘", "Personal review")}</summary>
+                <p>
+                  {l(
+                    "反馈只代表你的评价。请在后续会议中核对本人原句，再关联实际结果。",
+                    "Feedback records your view. Link verified speech from a later meeting to record an outcome.",
+                  )}
+                </p>
+                {c.status === "active" && (
+                  <div className="methodActions">
+                    {["ADOPTED", "USEFUL", "KNOWN", "WRONG", "DISTURBING"].map(
+                      (kind) => (
+                        <button
+                          key={kind}
+                          disabled={
+                            busy ||
+                            c.events?.some(
+                              (e) =>
+                                e.revision === c.revision &&
+                                e.kind === kind &&
+                                e.round === 0,
+                            )
+                          }
+                          onClick={() => void feedback(c, kind)}
+                        >
+                          {eventLabel(kind, l)}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                )}
+                {c.events?.map((e) => (
+                  <section
+                    className="methodEdge"
+                    key={[e.revision, e.kind, e.round].join("/")}
+                  >
+                    <strong>
+                      v{e.revision} · {eventLabel(e.kind, l)}
+                    </strong>
+                    {e.source && (
+                      <button
+                        onClick={() => {
+                          if (e.source) {
+                            close();
+                            open(e.source);
+                          }
+                        }}
+                      >
+                        {e.source.title} · #{e.source.n} · {e.source.response} ›
+                      </button>
+                    )}
+                    {(e.round === 0 ||
+                      e.kind === "RESOLVED" ||
+                      e.kind === "UNRESOLVED") && (
+                      <button
+                        disabled={busy}
+                        onClick={() => void feedback(c, e.kind, e)}
+                      >
+                        {l("撤销", "Undo")}
+                      </button>
+                    )}
+                  </section>
+                ))}
+              </details>
               <details>
                 <summary>
                   {l("经验图谱与原句", "Method history and quotes")} ·{" "}

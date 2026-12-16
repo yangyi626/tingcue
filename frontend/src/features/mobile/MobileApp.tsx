@@ -5,7 +5,6 @@ import { RecordingAction, ReviewDefaults, useReviews } from "./RecordingReview";
 import { MobileLibrary } from "./MobileLibrary";
 import { TaskEditor, TaskRow, TasksPage, useTasks, type Task } from "./Tasks";
 import { TipSources, liveLink, type PassageLink } from "./TipSources";
-import { ExperienceLibrary } from "./personal/ExperienceLibrary";
 import { TurnReview } from "./personal/TurnReview";
 import { MePage } from "./personal/MePage";
 import { listeningLabel } from "./Diagnostics";
@@ -275,6 +274,9 @@ function cueNotice(state: MobileState, l: PickText) {
   }
 }
 
+const ExperienceLibrary = lazy(async () => ({
+  default: (await import("./personal/ExperienceLibrary")).ExperienceLibrary,
+}));
 const DocumentReader = lazy(() => import("./DocumentReader"));
 
 export function MobileApp() {
@@ -1394,19 +1396,36 @@ export function MobileApp() {
         {page === "library" && (
           <>
             {s.deliveryLab && (
-              <ExperienceLibrary
-                l={l}
-                revision={s.revision}
-                open={(proof) =>
-                  void open(proof.doc, 0, 0, false, {
-                    link: { id: proof.doc, updated: proof.version },
-                    task: {
-                      sourceTurn: proof.n,
-                      sourceRevision: proof.revision,
-                    },
-                  })
-                }
-              />
+              <Suspense fallback={null}>
+                <ExperienceLibrary
+                  l={l}
+                  revision={s.revision}
+                  open={(proof) =>
+                    "quote" in proof
+                      ? void open(proof.doc, 0, 0, false, {
+                          link: {
+                            id: proof.doc,
+                            updated: proof.version,
+                            citation: {
+                              offset: proof.offset,
+                              length: proof.quote.length,
+                              passage: proof.quote,
+                            },
+                          },
+                        })
+                      : void open(proof.doc, 0, 0, false, {
+                          link: { id: proof.doc, updated: proof.version },
+                          task:
+                            proof.identity && proof.identity !== "SELF"
+                              ? undefined
+                              : {
+                                  sourceTurn: proof.n,
+                                  sourceRevision: proof.revision,
+                                },
+                        })
+                  }
+                />
+              </Suspense>
             )}
             <MobileLibrary
               jobs={reviews}

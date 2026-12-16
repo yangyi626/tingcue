@@ -51,6 +51,7 @@ private fun Library.describeCard(c: MethodCard): JSONObject {
         "expires" to c.expires,
         "sources" to jsonList(evidence),
         "history" to jsonList(history),
+        "events" to reviewEvents(c),
     )
 }
 
@@ -102,6 +103,10 @@ internal fun TingCue.experienceCall(method: String, args: JSONObject): Any {
                 check(library.rows("SELECT changes()") { it.getLong(0) }.single() == 1L) { "STALE" }
                 library.deliveryBoard()
             }
+        "experience.trail" ->
+            library.decisionTrail(args.getString("project"), args.getString("query"))
+        "experience.choices" -> library.outcomeChoices(args)
+        "experience.feedback" -> library.personalFeedback(args)
         "experience.list" -> library.deliveryBoard()
         else -> error("invalid")
     }

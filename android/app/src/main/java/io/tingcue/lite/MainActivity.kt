@@ -414,6 +414,7 @@ class MainActivity : Activity() {
                             }
                         }
                         "experience.list", "experience.preview", "experience.queue",
+                        "experience.trail", "experience.choices", "experience.feedback",
                         "experience.review", "experience.cancel" ->
                             background(id) { tc.experienceCall(method, args) }
                         "memory.list" -> background(id) { tc.library.memories() }

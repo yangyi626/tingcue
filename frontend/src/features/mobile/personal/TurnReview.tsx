@@ -1,8 +1,14 @@
-import { LearnPair } from "./ExperienceLibrary";
-import { Fragment, useState } from "react";
+import { Fragment, lazy, Suspense, useState } from "react";
 import { native } from "../bridge";
 import { Picker, Sheet } from "../Sheet";
 import type { Localize } from "./profile";
+
+const LearnPair = lazy(async () => ({
+  default: (await import("./ExperienceLibrary")).LearnPair,
+}));
+const LinkOutcome = lazy(async () => ({
+  default: (await import("./MethodReview")).LinkOutcome,
+}));
 
 export type SpeakerTurn = {
   n: number;
@@ -200,16 +206,34 @@ export function TurnReview({
                   {l("分析这句习惯", "Analyze this statement")}
                 </button>
                 {deliveryLab && (
-                  <LearnPair
-                    key={selected.n}
-                    meeting={meeting}
-                    n={selected.n}
-                    revision={selected.revision}
-                    l={l}
-                  />
+                  <Suspense fallback={null}>
+                    <LearnPair
+                      key={selected.n}
+                      meeting={meeting}
+                      n={selected.n}
+                      revision={selected.revision}
+                      l={l}
+                    />
+                  </Suspense>
                 )}
               </>
             ))}
+          {deliveryLab &&
+            !paused &&
+            selected.identity === "SELF" &&
+            identity === "SELF" &&
+            selected.origin === "manual" &&
+            selected.text === body && (
+              <Suspense fallback={null}>
+                <LinkOutcome
+                  key={selected.n}
+                  meeting={meeting}
+                  n={selected.n}
+                  revision={selected.revision}
+                  l={l}
+                />
+              </Suspense>
+            )}
           {status && <p role="status">{status}</p>}
         </Sheet>
       )}
