@@ -22,6 +22,59 @@ internal object MediaTranscript {
         progress: FileImport,
         transcribe: (ByteArray, Generation) -> String,
     ): String {
+        val output = StringBuilder()
+        decode(fd, start, length, progress::checkActive) { input ->
+            val duration = input.getLong(MediaFormat.KEY_DURATION)
+            require(duration in 1..maxSeconds * 1000000L) { "mediaDuration" }
+            val secs = ((duration + 999999) / 1000000).toInt()
+            val parts = (secs + seconds - 1) / seconds
+            progress.authorizeMedia(secs, parts)
+            var part = 0
+            SpeechChunks(seconds, parts) { pcm ->
+                val time = part * seconds
+                val text =
+                    try {
+                        progress.segment(++part) { token -> transcribe(pcm, token).trim() }
+                    } finally {
+                        pcm.fill(0)
+                    }
+                if (text.isNotBlank()) {
+                    output
+                        .append(String.format(Locale.ROOT, "[%02d:%02d] ", time / 60, time % 60))
+                        .appendLine(text)
+                }
+            }
+        }
+        require(output.isNotBlank()) { "noSpeech" }
+        return output.toString().trim()
+    }
+
+    // A saved segment is already bounded by the local recorder. Never read a caller-supplied path.
+    fun decodeRecording(part: AudioPart, active: () -> Unit): ByteArray {
+        require(part.count in 1..segmentSamples) { "recordingFailed" }
+        var result: ByteArray? = null
+        java.io.FileInputStream(part.file).use { stream ->
+            decode(stream.fd, 0, part.file.length(), active) {
+                SpeechChunks(31, 1) { bytes ->
+                    check(
+                        result == null && bytes.size >= (part.count - 2048).coerceAtLeast(1) * 2
+                    ) {
+                        "recordingFailed"
+                    }
+                    result = bytes
+                }
+            }
+        }
+        return result ?: error("recordingFailed")
+    }
+
+    private fun decode(
+        fd: FileDescriptor,
+        start: Long,
+        length: Long,
+        active: () -> Unit,
+        prepare: (MediaFormat) -> SpeechChunks,
+    ) {
         val extractor = MediaExtractor()
         try {
             if (length < 0) extractor.setDataSource(fd)
@@ -35,30 +88,7 @@ internal object MediaTranscript {
                 } ?: error("noAudio")
             extractor.selectTrack(index)
             val input = extractor.getTrackFormat(index)
-            val duration = input.getLong(MediaFormat.KEY_DURATION)
-            require(duration in 1..maxSeconds * 1000000L) { "mediaDuration" }
-            val secs = ((duration + 999999) / 1000000).toInt()
-            val parts = (secs + seconds - 1) / seconds
-            progress.authorizeMedia(secs, parts)
-            val output = StringBuilder()
-            var part = 0
-            val audio =
-                SpeechChunks(seconds, parts) { pcm ->
-                    val time = part * seconds
-                    val text =
-                        try {
-                            progress.segment(++part) { token -> transcribe(pcm, token).trim() }
-                        } finally {
-                            pcm.fill(0)
-                        }
-                    if (text.isNotBlank()) {
-                        output
-                            .append(
-                                String.format(Locale.ROOT, "[%02d:%02d] ", time / 60, time % 60)
-                            )
-                            .appendLine(text)
-                    }
-                }
+            val audio = prepare(input)
             val codec = MediaCodec.createDecoderByType(input.getString(MediaFormat.KEY_MIME)!!)
             try {
                 codec.configure(input, null, null, 0)
@@ -67,7 +97,7 @@ internal object MediaTranscript {
                 var eof = false
                 var stalled = 0
                 while (true) {
-                    progress.checkActive()
+                    active()
                     check(++stalled < 500) { "mediaFailed" }
                     if (!eof) {
                         val slot = codec.dequeueInputBuffer(10000)
@@ -116,8 +146,6 @@ internal object MediaTranscript {
             } finally {
                 codec.release()
             }
-            require(output.isNotBlank()) { "noSpeech" }
-            return output.toString().trim()
         } finally {
             extractor.release()
         }

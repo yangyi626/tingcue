@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { test, expect, type Page } from "@playwright/test";
+async function setup(page: Page) {
+  await page.addInitScript(() => {
+    const organizer = {
+      revision: 0,
+      current: "",
+      latest: "",
+      auto: false,
+      defaults: { summary: true, insights: true, tasks: true },
+    };
+    const state = {
+      ui: "zh",
+      lang: "zh",
+      scene: "discussion",
+      phase: "idle",
+      key: true,
+      notice: "",
+      lines: [],
+      refs: [],
+      knowledgeHub: true,
+      fileInsights: true,
+      working: 0,
+      recordOnly: false,
+      recording: "off",
+      recordingSamples: 0,
+      revision: 1,
+      topic: "",
+      pinned: "",
+      cue: "",
+      organizer,
+    };
+    const old = {
+      id: "old",
+      kind: "recording",
+      audioMs: 45000,
+      title: "上周项目讨论",
+      text: "已有纪要",
+      excerpt: "已有纪要",
+      started: Date.now(),
+      updated: Date.now(),
+      recording: { samples: 720000, status: "ready", turns: [] },
+    };
+    const quote = "下周一核对预算";
+    const memo = {
+      id: "rec-old",
+      kind: "file",
+      title: "项目整理",
+      text: "[00:30] " + quote,
+      excerpt: quote,
+      updated: Date.now(),
+      insightBatches: 1,
+      insights: [
+        { statement: "核对预算", concept: "预算", page: 2, offset: 8, quote },
+      ],
+    };
+    const calls: { method: string; args: Record<string, unknown> }[] = [];
+    let phase = "";
+    Object.assign(window, { calls });
+    window.TingCueNative = {
+      call(id, method, payload) {
+        const args = JSON.parse(payload);
+        let value: unknown = [];
+        let changed = false;
+        if (method === "state")
+          value = { ...state, organizer: { ...organizer } };
+        if (method === "list") value = phase === "saved" ? [old, memo] : [old];
+        if (method === "pending") value = 0;
+        if (method === "recordingWaveform")
+          value = args.preview ? null : [1, 5, 7];
+        if (method === "read") value = args.id === old.id ? old : memo;
+        if (
+          method === "playRecording" ||
+          method === "start" ||
+          (method.startsWith("review.") && method !== "review.list")
+        )
+          calls.push({ method, args });
+        if (method === "start") {
+          Object.assign(state, {
+            phase: "active",
+            recordOnly: true,
+            recording: "writing",
+            recordingSamples: 720000,
+          });
+          changed = true;
+        }
+        if (method === "stop") {
+          Object.assign(state, {
+            phase: "idle",
+            recordOnly: false,
+            recording: "ready",
+          });
+          organizer.latest = old.id;
+          changed = true;
+        }
+        if (method === "review.defaults") {
+          organizer.auto = args.auto;
+          changed = true;
+        }
+        if (method === "review.list")
+          value = phase
+            ? [
+                {
+                  id: old.id,
+                  ticket: "v1",
+                  phase,
+                  done: 1,
+                  total: 2,
+                  issue: "",
+                  doc: memo.id,
+                  options: organizer.defaults,
+                },
+              ]
+            : [];
+        if (method === "review.start") {
+          phase = args.ticket ? "review" : "speech";
+          organizer.current = args.ticket ? "" : old.id;
+          changed = true;
+        }
+        if (method === "review.pause") {
+          phase = "paused";
+          organizer.current = "";
+          changed = true;
+        }
+        if (method === "review.draft")
+          value = {
+            segments: [{ n: 0, ms: 30000, text: quote }],
+            tasks: [{ n: 0, title: quote }],
+            summary: "项目讨论",
+            insights: [{ n: 0, statement: "需核对预算", concept: "预算" }],
+          };
+        if (method === "review.save") {
+          phase = "saved";
+          state.revision++;
+          value = memo.id;
+          changed = true;
+        }
+        window.tingcueReply!({ id, value });
+        if (changed) {
+          organizer.revision++;
+          window.dispatchEvent(new Event("tingcue-update"));
+        }
+      },
+    };
+  });
+  await page.goto("/");
+  return (name: string) =>
+    page.getByRole("button", { name, exact: true }).click({ timeout: 3500 });
+}
+const calls = (page: Page) => page.evaluate(() => Reflect.get(window, "calls"));
+test("existing recording needs consent, resumes a checkpoint and saves reviewed edits", async ({
+  page,
+}) => {
+  const click = await setup(page);
+  await click("知识库");
+  await click("录音详情");
+  await click("一键智能整理");
+  await click("稍后处理");
+  expect(await calls(page)).toEqual([]);
+  await click("一键智能整理");
+  await click("发送并整理");
+  await click("暂停整理");
+  await click("继续整理");
+  await click("确认继续");
+  await click("核对并保存");
+  await page.getByLabel("笔记标题").fill("项目整理");
+  await page.getByLabel("要点 1").fill("核对预算");
+  await page.getByRole("button", { name: "回听 0:30" }).first().click();
+  await click("移除待办");
+  if (process.env.ME_QA)
+    await page.screenshot({
+      animations: "disabled",
+      path:
+        process.env.ME_QA + "/review-" + page.viewportSize()?.width + ".png",
+    });
+  await click("确认保存到知识库");
+  await expect(page.locator(".documentReader")).toBeVisible();
+  expect(await calls(page)).toMatchObject([
+    { method: "review.start", args: { id: "old", confirmed: true } },
+    { method: "review.pause" },
+    {
+      method: "review.start",
+      args: { id: "old", ticket: "v1", confirmed: true },
+    },
+    { method: "review.draft" },
+    { method: "playRecording", args: { id: "old", ms: 30000 } },
+    {
+      method: "review.save",
+      args: {
+        id: "old",
+        title: "项目整理",
+        tasks: [],
+        insights: [{ statement: "核对预算" }],
+      },
+    },
+  ]);
+  await click("知识要点");
+  await click("查看原文 1");
+  await click("回听 00:30");
+  await expect
+    .poll(async () => (await calls(page)).at(-1))
+    .toMatchObject({ method: "playRecording", args: { id: "old", ms: 30000 } });
+  await expect(page.getByText("查看整理笔记")).toBeVisible();
+});
+test("record-only completion stays local until requested and automatic processing is opt-in", async ({
+  page,
+}) => {
+  const click = await setup(page);
+  await click("纯录音");
+  await click("开始录音");
+  await click("结束录音");
+  await expect(page.getByText("一键智能整理")).toBeVisible();
+  expect(await calls(page)).toEqual([
+    { method: "start", args: { recordOnly: true } },
+  ]);
+  await page.locator(".reviewPrefs").click();
+  await page.getByLabel("今后纯录音结束后自动整理").check();
+  await click("同意并开启");
+  await expect(page.getByText(/结束后自动发送/)).toBeVisible();
+  expect(await calls(page)).toMatchObject([
+    { method: "start" },
+    { method: "review.defaults", args: { auto: true, confirmed: true } },
+  ]);
+});

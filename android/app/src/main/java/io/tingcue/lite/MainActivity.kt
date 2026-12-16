@@ -217,6 +217,7 @@ class MainActivity : Activity() {
             "owner" to true,
             "meetingId" to m.meetingId,
             "recordOnly" to m.recordOnly,
+            "organizer" to tc.reviews.state(),
             "cueTurn" to m.visibleTurn,
             "cueStatus" to m.cueStatus(),
             "cueIssue" to m.cueIssue(),
@@ -261,6 +262,7 @@ class MainActivity : Activity() {
     }
 
     private fun removeAudio(id: Int, doc: String, wholeMeeting: Boolean, job: () -> Any?) {
+        tc.reviews.pause(doc)
         check(tc.removingAudio.add(doc)) { "BUSY" }
         if (playback.id == doc) playback.stop()
         waveVersion.incrementAndGet()
@@ -268,7 +270,11 @@ class MainActivity : Activity() {
             try {
                 job()
             } finally {
-                tc.main.post { tc.removingAudio.remove(doc) }
+                tc.main.post {
+                    tc.removingAudio.remove(doc)
+                    if (tc.reviews.latest == doc) tc.reviews.latest = null
+                    tc.reviews.changed()
+                }
             }
         }
         if (wholeMeeting) editContext(id, job = remove) else background(id, remove)
@@ -870,7 +876,8 @@ class MainActivity : Activity() {
                                         savingReport = null
                                     }
                                     tc.meeting.sourceRemoved(doc)
-                                    if (doc == tc.pinned)
+                                    tc.meeting.sourceRemoved("rec-" + doc)
+                                    if (doc == tc.pinned || tc.pinned == "rec-" + doc)
                                         tc.settings.edit().remove("pinned").apply()
                                     if (!complete) tc.message("recordingFailed")
                                 }
@@ -1051,6 +1058,52 @@ class MainActivity : Activity() {
                             tc.fileImport?.cancel()
                             tc.update()
                             reply(id)
+                        }
+                        "review.list" -> background(id) { tc.reviews.store.list() }
+                        "review.defaults" -> {
+                            tc.reviews.configure(args)
+                            reply(id, true)
+                        }
+                        "review.start" -> {
+                            tc.reviews.start(
+                                args.getString("id"),
+                                args.optString("ticket"),
+                                args,
+                                args.optBoolean("confirmed"),
+                            )
+                            reply(id, true)
+                        }
+                        "review.pause" -> {
+                            tc.reviews.pause(args.getString("id"))
+                            reply(id, true)
+                        }
+                        "review.draft" ->
+                            background(id) {
+                                tc.reviews.store.draft(
+                                    args.getString("id"),
+                                    args.getString("ticket"),
+                                )
+                            }
+                        "review.discard" ->
+                            background(id) {
+                                check(args.optBoolean("confirmed")) { "invalid" }
+                                tc.reviews.store
+                                    .discard(args.getString("id"), args.getString("ticket"))
+                                    .also { tc.main.post { tc.reviews.changed() } }
+                            }
+                        "review.save" -> {
+                            check(
+                                tc.meeting.phase == "idle" &&
+                                    !tc.startingMeeting &&
+                                    args.optBoolean("confirmed")
+                            ) {
+                                "BUSY"
+                            }
+                            editContext(id) {
+                                tc.reviews.store
+                                    .save(args.getString("id"), args.getString("ticket"), args)
+                                    .also { tc.main.post { tc.reviews.changed() } }
+                            }
                         }
                         "knowledge.graph" -> background(id) { FileInsights.graph(tc.library) }
                         "link.cancel" -> {
@@ -1235,6 +1288,7 @@ class MainActivity : Activity() {
             "BUSY"
         }
         tc.erasing = true
+        tc.reviews.reset()
         cancelRefinement()
         playback.stop()
         waveVersion.incrementAndGet()
@@ -1399,6 +1453,7 @@ class MainActivity : Activity() {
         showKeySheet(en, tc.keys.configured()) { value ->
             runCatching {
                     tc.preparedVoice.clear()
+                    tc.reviews.reset()
                     tc.keys.save(value)
                     if (value.isNotBlank()) tc.retryArchive()
                     tc.update()

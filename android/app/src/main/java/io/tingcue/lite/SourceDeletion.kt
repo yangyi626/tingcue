@@ -49,6 +49,14 @@ internal class SourceDeletion(
                 if (audio.isEmpty() || audio == "deleted") 0L
                 else audioDir(id).walkTopDown().filter { it.isFile }.sumOf { it.length() }
             row.put("audioBytes", bytes)
+                .put("reviewDraft", count("SELECT count(*) FROM recording_jobs WHERE meeting=?"))
+                .put("reviewDoc", count("SELECT count(*) FROM recording_notes WHERE meeting=?"))
+                .put(
+                    "reviewVersion",
+                    count(
+                        "SELECT coalesce(max(updated),0) FROM docs JOIN recording_notes ON doc=id WHERE meeting=?"
+                    ),
+                )
                 .put("pinned", id == pinned)
                 .put("diagnostics", count("SELECT count(*) FROM diagnostic_report WHERE meeting=?"))
                 .put("turns", count("SELECT count(*) FROM turns WHERE meeting=? AND role='room'"))

@@ -29,7 +29,9 @@ function dateLabel(d: Doc, l: PickText) {
     day: "numeric",
   });
 }
+import { ReviewCenter, type ReviewJob } from "./RecordingReview";
 export function MobileLibrary({
+  jobs,
   hub,
   imageImport,
   cloudOcr,
@@ -47,6 +49,7 @@ export function MobileLibrary({
   select,
   idle,
 }: {
+  jobs?: ReviewJob[];
   hub: boolean;
   imageImport: boolean;
   cloudOcr: boolean;
@@ -200,6 +203,9 @@ export function MobileLibrary({
         />
       ) : (
         <>
+          {meetings && jobs && (
+            <ReviewCenter jobs={jobs} docs={docs} l={l} open={open} />
+          )}
           <section className="libraryTools">
             <div className="findDocs">
               <label className="fieldBlock searchField">

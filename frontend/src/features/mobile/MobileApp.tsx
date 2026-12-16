@@ -1,6 +1,7 @@
 import { RefineImage } from "./ImageNote";
 import { SavedTurns } from "./SavedTurns";
 import { PersonalCheck } from "./personal/PersonalCheck";
+import { RecordingAction, ReviewDefaults, useReviews } from "./RecordingReview";
 import { MobileLibrary } from "./MobileLibrary";
 import { TaskEditor, TaskRow, TasksPage, useTasks, type Task } from "./Tasks";
 import { TipSources, liveLink, type PassageLink } from "./TipSources";
@@ -308,6 +309,7 @@ export function MobileApp() {
         title: string;
         text: string;
         autoPlay?: boolean;
+        startMs?: number;
         sourceTurn?: number;
         returnTo?: string;
         offset: number;
@@ -378,6 +380,7 @@ export function MobileApp() {
     };
   }, [visibleCue, meeting, turn]);
   const ready = !!s;
+  const reviews = useReviews(s, fail);
   const tasks = useTasks(ready, s?.revision, fail);
   useEffect(() => {
     if (!ready) return;
@@ -454,7 +457,12 @@ export function MobileApp() {
     offset = 0,
     length = 0,
     autoPlay = false,
-    target?: { task?: Task; link?: PassageLink; returnTo?: string },
+    target?: {
+      task?: Task;
+      link?: PassageLink;
+      returnTo?: string;
+      startMs?: number;
+    },
   ) {
     try {
       const d = await native<
@@ -521,6 +529,7 @@ export function MobileApp() {
           offset: range?.offset ?? offset,
           length: range?.length ?? length,
           autoPlay,
+          startMs: target?.startMs,
           returnTo,
           sourceTurn:
             task?.sourceTurn ??
@@ -581,6 +590,10 @@ export function MobileApp() {
     .filter((q) => quoteTickets.includes(q.ticket))
     .map((q) => q.ticket);
   const idle = s.phase === "idle";
+  const latestRecording = docs.find((d) => d.id === s.organizer?.latest);
+  const reviewProps = s.organizer
+    ? { s: { ...s, organizer: s.organizer }, l, fail }
+    : undefined;
   const recordingOnly = idle ? localMode : !!s.recordOnly;
   const history = s.lines.filter((line) => !roomOnly || line.role === "room");
   const output = s.lang === "zh" ? l("中文", "Chinese") : l("英文", "English");
@@ -755,16 +768,26 @@ export function MobileApp() {
                 </h1>
                 <output>{clockTime(idle ? 0 : s.recordingSamples / 16)}</output>
                 <p>
-                  {l(
-                    "仅保存在本机，不上传、不转写、不播报。",
-                    "Saved on device. No upload, transcription or spoken cues.",
-                  )}
+                  {s.organizer?.auto
+                    ? l(
+                        "录音中不播报。结束后自动发送给 DeepSeek 整理，按量计费。",
+                        "No live cues. On completion, audio is sent to DeepSeek for paid processing.",
+                      )
+                    : l(
+                        "仅保存在本机，不上传、不转写、不播报。",
+                        "Saved on device. No upload, transcription or spoken cues.",
+                      )}
                 </p>
                 <small>
-                  {l(
-                    "结束后可在「知识库 → 会议记录」回放",
-                    "Play it back in Library → Meetings.",
-                  )}
+                  {s.organizer
+                    ? l(
+                        "在「知识库 → 会议记录」可回放和整理",
+                        "Replay and organize in Library → Meetings.",
+                      )
+                    : l(
+                        "结束后可在「知识库 → 会议记录」回放",
+                        "Play it back in Library → Meetings.",
+                      )}
                 </small>
                 <button
                   type="button"
@@ -785,6 +808,18 @@ export function MobileApp() {
                       ? l("保存中…", "Saving…")
                       : l("结束录音", "Stop recording")}
                 </button>
+                {idle && reviewProps && <ReviewDefaults {...reviewProps} />}
+                {idle && reviewProps && reviews && latestRecording && (
+                  <RecordingAction
+                    {...reviewProps}
+                    jobs={reviews}
+                    key={latestRecording.id}
+                    id={latestRecording.id}
+                    title={latestRecording.title}
+                    ms={latestRecording.audioMs ?? 0}
+                    open={open}
+                  />
+                )}
               </section>
             ) : (
               <section className={`mobileCue phase-${s.phase}`}>
@@ -1349,6 +1384,7 @@ export function MobileApp() {
         )}
         {page === "library" && (
           <MobileLibrary
+            jobs={reviews}
             sourceDeletion={!!s.sourceDeletion}
             hub={!!s.knowledgeHub}
             imageImport={!!s.imageImport}
@@ -1569,6 +1605,17 @@ export function MobileApp() {
               key={reader.id}
               file={reader}
               idle={idle}
+              replay={
+                idle &&
+                reviews?.some(
+                  (j) =>
+                    j.doc === reader.id &&
+                    docs.some((d) => d.id === j.id && d.audioMs),
+                )
+                  ? (startMs) =>
+                      void open(reader.id.slice(4), 0, 0, true, { startMs })
+                  : undefined
+              }
               hasKey={!!s.key}
               canExtract={!!s.fileInsights}
               l={l}
@@ -1593,10 +1640,29 @@ export function MobileApp() {
                   ref={recordingPlayer}
                   audio={reader.recording}
                   autoPlay={reader.autoPlay}
+                  startMs={reader.startMs}
                   en={s.ui === "en"}
                   idle={idle}
                   fail={fail}
                   deleted={() => void open(reader.id)}
+                />
+              )}
+              {reviewProps && reviews && reader.recording && (
+                <RecordingAction
+                  {...reviewProps}
+                  jobs={reviews}
+                  id={reader.id}
+                  title={reader.title}
+                  ms={
+                    reader.recording.status === "deleted"
+                      ? 0
+                      : reader.recording.samples / 16
+                  }
+                  interrupted={reader.recording.status === "interrupted"}
+                  open={(id) =>
+                    void open(id, 0, 0, false, { returnTo: reader.id })
+                  }
+                  replay={(ms) => recordingPlayer.current?.playAt(ms)}
                 />
               )}
               {!!reader.tipInputs?.length && (

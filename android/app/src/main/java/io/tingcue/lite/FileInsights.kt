@@ -259,90 +259,97 @@ internal object FileInsights {
 
     // Update only the search terms. Citation offsets and page numbers always address the original.
     fun save(db: Library, id: String, version: Long, items: JSONArray) =
-        synchronized(db) {
-            db.transaction {
-                val title =
-                    db.rows(
-                            "SELECT title FROM docs WHERE id=? AND updated=? AND kind IN ('file','markdown')",
-                            id,
-                            version.toString(),
-                        ) {
-                            it.getText(0)
-                        }
-                        .singleOrNull() ?: error("STALE")
-                val count =
-                    db.rows("SELECT count(*) FROM chunks WHERE doc=?", id) { it.getLong(0) }
-                        .single()
-                require(items.length() <= maxItems * ((count + batchSize - 1) / batchSize)) {
-                    invalid
-                }
-                val affected =
-                    db.rows("SELECT DISTINCT chunk FROM file_insights WHERE doc=?", id) {
-                            it.getLong(0)
-                        }
-                        .toMutableSet()
-                db.exec("DELETE FROM file_insights WHERE doc=?", id)
-                val seen = mutableSetOf<String>()
-                for (i in 0 until items.length()) {
-                    val row = items.getJSONObject(i)
-                    val statement = row.getString("statement").trim()
-                    val quote = row.getString("quote")
-                    val offset = row.getInt("offset")
-                    val chunk = row.getLong("chunk")
-                    val source =
-                        db.rows(
-                                "SELECT body,offset FROM chunks WHERE n=? AND doc=?",
-                                chunk.toString(),
-                                id,
-                            ) {
-                                it.getText(0) to it.getLong(1).toInt()
-                            }
-                            .singleOrNull() ?: error("STALE")
-                    require(
-                        statement.length in 1..240 &&
-                            '\u0000' !in statement &&
-                            seen.add(statement) &&
-                            quote.isNotBlank() &&
-                            quote.length <= 280 &&
-                            source.first.startsWith(quote, offset - source.second)
-                    ) {
-                        invalid
-                    }
-                    affected.add(chunk)
-                    db.exec(
-                        "INSERT INTO file_insights(doc,position,chunk,statement,quote,start,concept,basis,scope,method) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        id,
-                        i.toString(),
-                        chunk.toString(),
-                        statement,
-                        quote,
-                        offset.toString(),
-                        *logic(row, true).toTypedArray(),
-                    )
-                }
-                for (n in affected) {
-                    val content =
-                        db.rows(
-                                """SELECT c.body,coalesce(group_concat(i.statement||' '||i.concept||' '||i.basis||' '||i.scope||' '||i.method,' '),'') FROM chunks c
-                    LEFT JOIN file_insights i ON c.n=i.chunk WHERE c.n=? GROUP BY c.n""",
-                                n.toString(),
-                            ) {
-                                it.getText(0) + " " + it.getText(1)
-                            }
-                            .single()
-                    db.exec(
-                        "UPDATE idx SET words=? WHERE rowid=?",
-                        terms(title + " " + content).joinToString(" "),
-                        n.toString(),
-                    )
-                }
-                db.invalidatePersonalSource(id)
-                db.exec(
-                    "UPDATE docs SET updated=? WHERE id=?",
-                    maxOf(version + 1, System.currentTimeMillis()).toString(),
+        synchronized(db) { db.transaction { saveReviewed(db, id, version, items) } }
+
+    internal fun saveReviewed(
+        db: Library,
+        id: String,
+        version: Long,
+        items: JSONArray,
+        recording: Boolean = false,
+    ): Boolean {
+        val title =
+            db.rows(
+                    "SELECT title FROM docs WHERE id=? AND updated=? AND kind IN ('file','markdown')",
                     id,
-                )
-                true
-            }
+                    version.toString(),
+                ) {
+                    it.getText(0)
+                }
+                .singleOrNull() ?: error("STALE")
+        val count =
+            db.rows("SELECT count(*) FROM chunks WHERE doc=?", id) { it.getLong(0) }.single()
+        require(
+            items.length() <=
+                (if (recording) maxOf(count, 1L) * maxItems
+                else maxItems * ((count + batchSize - 1) / batchSize))
+        ) {
+            invalid
         }
+        val affected =
+            db.rows("SELECT DISTINCT chunk FROM file_insights WHERE doc=?", id) { it.getLong(0) }
+                .toMutableSet()
+        db.exec("DELETE FROM file_insights WHERE doc=?", id)
+        val seen = mutableSetOf<String>()
+        for (i in 0 until items.length()) {
+            val row = items.getJSONObject(i)
+            val statement = row.getString("statement").trim()
+            val quote = row.getString("quote")
+            val offset = row.getInt("offset")
+            val chunk = row.getLong("chunk")
+            val source =
+                db.rows(
+                        "SELECT body,offset FROM chunks WHERE n=? AND doc=?",
+                        chunk.toString(),
+                        id,
+                    ) {
+                        it.getText(0) to it.getLong(1).toInt()
+                    }
+                    .singleOrNull() ?: error("STALE")
+            require(
+                statement.length in 1..240 &&
+                    '\u0000' !in statement &&
+                    seen.add(statement) &&
+                    quote.isNotBlank() &&
+                    quote.length <= 280 &&
+                    source.first.startsWith(quote, offset - source.second)
+            ) {
+                invalid
+            }
+            affected.add(chunk)
+            db.exec(
+                "INSERT INTO file_insights(doc,position,chunk,statement,quote,start,concept,basis,scope,method) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                id,
+                i.toString(),
+                chunk.toString(),
+                statement,
+                quote,
+                offset.toString(),
+                *logic(row, true).toTypedArray(),
+            )
+        }
+        for (n in affected) {
+            val content =
+                db.rows(
+                        """SELECT c.body,coalesce(group_concat(i.statement||' '||i.concept||' '||i.basis||' '||i.scope||' '||i.method,' '),'') FROM chunks c
+                    LEFT JOIN file_insights i ON c.n=i.chunk WHERE c.n=? GROUP BY c.n""",
+                        n.toString(),
+                    ) {
+                        it.getText(0) + " " + it.getText(1)
+                    }
+                    .single()
+            db.exec(
+                "UPDATE idx SET words=? WHERE rowid=?",
+                terms(title + " " + content).joinToString(" "),
+                n.toString(),
+            )
+        }
+        db.invalidatePersonalSource(id)
+        db.exec(
+            "UPDATE docs SET updated=? WHERE id=?",
+            maxOf(version + 1, System.currentTimeMillis()).toString(),
+            id,
+        )
+        return true
+    }
 }

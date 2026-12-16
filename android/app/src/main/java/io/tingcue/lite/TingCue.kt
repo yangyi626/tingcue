@@ -45,7 +45,10 @@ open class TingCue : Application() {
     internal var startingMeeting = false
         set(value) {
             field = value
-            if (value) listeningEpoch++
+            if (value) {
+                listeningEpoch++
+                reviews.pause()
+            }
         }
 
     internal fun styleWindow(): () -> Boolean {
@@ -146,6 +149,7 @@ open class TingCue : Application() {
         }
     }
 
+    internal val reviews by lazy { ReviewRunner(this) }
     val library by lazy { Library(this) }
     internal val contextFence = ContextFence()
     internal val owner by lazy { EnrollmentController(this) }

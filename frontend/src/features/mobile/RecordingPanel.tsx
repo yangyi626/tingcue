@@ -16,6 +16,7 @@ export function RecordingPanel({
   id,
   audio,
   autoPlay,
+  startMs = 0,
   en,
   idle,
   deleted,
@@ -25,6 +26,7 @@ export function RecordingPanel({
   id: string;
   audio: RecordingInfo;
   autoPlay?: boolean;
+  startMs?: number;
   en: boolean;
   idle: boolean;
   deleted: () => void;
@@ -38,9 +40,12 @@ export function RecordingPanel({
   useEffect(() => {
     let cancelled = false;
     if (autoPlay && idle && available && duration > 0) {
-      void native("playRecording", { id, ms: 0 })
+      void native("playRecording", { id, ms: startMs })
         .then(() => {
-          if (!cancelled) play(true);
+          if (!cancelled) {
+            seek(startMs);
+            play(true);
+          }
         })
         .catch((e: Error) => {
           if (!cancelled) fail(e.message);
@@ -50,7 +55,7 @@ export function RecordingPanel({
       cancelled = true;
       void native("stopRecordingPlayback").catch(() => {});
     };
-  }, [autoPlay, id, available, duration, fail, idle]);
+  }, [autoPlay, startMs, id, available, duration, fail, idle]);
   useEffect(() => {
     if (!playing) return;
     let active = true;
@@ -184,8 +189,8 @@ export function RecordingPanel({
             label={l("仅删除录音", "Delete audio only")}
             title={l("仅删除这段录音？", "Delete this recording?")}
             hint={l(
-              "本地录音将永久删除，转写和笔记会保留。",
-              "The recording will be permanently removed. Your transcript and notes will stay.",
+              "录音与未确认的整理草稿将永久删除，已保存的转写和笔记会保留。",
+              "Audio and unconfirmed recording drafts will be removed. Saved transcripts and notes stay.",
             )}
             confirm={l("确认仅删除录音", "Confirm audio deletion")}
             onConfirm={async () => {

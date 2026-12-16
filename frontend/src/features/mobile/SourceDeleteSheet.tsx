@@ -7,6 +7,8 @@ interface Impact {
   token: string;
   title: string;
   meeting: boolean;
+  reviewDraft?: number;
+  reviewDoc?: number;
   audioBytes: number;
   audio: string;
   turns: number;
@@ -81,6 +83,8 @@ export function SourceDeleteSheet({
     ? ([
         [l("转写原句", "Transcript entries"), impact.turns],
         [l("历史版本", "Previous versions"), impact.versions],
+        [l("录音整理草稿", "Recording drafts"), impact.reviewDraft],
+        [l("录音整理笔记", "Recording notes"), impact.reviewDoc],
         [l("录音与波形", "Audio & waveform"), audio ? size : ""],
         [l("会话诊断", "Session reports"), impact.diagnostics],
         [l("待办草稿", "Task drafts"), impact.drafts],

@@ -18,6 +18,7 @@ export interface MobileState {
   diagnosticHistory?: boolean;
   imageImport?: boolean;
   cloudOcr?: boolean;
+  organizer?: import("./RecordingReview").OrganizerState;
   recordOnly?: boolean;
   knowledgeHub?: boolean;
   scan?:

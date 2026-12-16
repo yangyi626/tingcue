@@ -243,6 +243,7 @@ class Library(context: Context, name: String = "tingcue.db") {
                 exec("ALTER TABLE turns ADD COLUMN start_sample INTEGER")
             if ("end_sample" !in columns) exec("ALTER TABLE turns ADD COLUMN end_sample INTEGER")
             exec("CREATE TABLE IF NOT EXISTS removed_audio(meeting TEXT PRIMARY KEY)")
+            RecordingReview.create(this)
             DiagnosticArchive.create(this)
             createPersonalTables()
             createOwnerTables()
@@ -375,6 +376,7 @@ class Library(context: Context, name: String = "tingcue.db") {
                 .firstOrNull() ?: return
         if (status == "deleted") return
         check(status != "writing") { "recordingFailed" }
+        exec("DELETE FROM recording_jobs WHERE meeting=?", id)
         recordingStatus(id, "deleting")
         val directory = audioDir(id)
         check(!directory.exists() || directory.deleteRecursively()) { "recordingFailed" }
@@ -537,7 +539,7 @@ class Library(context: Context, name: String = "tingcue.db") {
         return tasks()
     }
 
-    private fun writeTask(args: JSONObject) {
+    internal fun writeTask(args: JSONObject) {
         val id = args.optString("id")
         val status = args.getString("status")
         if (id.isNotEmpty() && args.has("sourceTurn")) {
@@ -793,7 +795,7 @@ class Library(context: Context, name: String = "tingcue.db") {
         id
     }
 
-    private fun insertDocument(
+    internal fun insertDocument(
         id: String,
         title: String,
         kind: String,
@@ -897,6 +899,19 @@ class Library(context: Context, name: String = "tingcue.db") {
             version.toString(),
             id,
         )
+        if (old.first == "meeting") {
+            for (child in
+                rows("SELECT doc FROM recording_notes WHERE meeting=?", id) { it.getText(0) }) {
+                invalidatePersonalSource(child)
+                exec(
+                    "UPDATE docs SET project=?,enabled=CASE WHEN ?='0' THEN 0 ELSE enabled END,updated=max(updated+1,CAST(? AS INTEGER)) WHERE id=?",
+                    project.trim(),
+                    if (enabled) "1" else "0",
+                    version.toString(),
+                    child,
+                )
+            }
+        }
         if (changed || !enabled)
             exec("DELETE FROM followups WHERE meeting=? AND status='draft'", id)
         if (changed) {
@@ -1118,6 +1133,11 @@ class Library(context: Context, name: String = "tingcue.db") {
                 exec("INSERT OR IGNORE INTO removed_audio VALUES(?)", id)
             }
             exec("DELETE FROM followups WHERE meeting=? AND status='draft'", id)
+            for (child in
+                rows("SELECT doc FROM recording_notes WHERE meeting=?", id) { it.getText(0) }) {
+                invalidatePersonalSource(child)
+                exec("DELETE FROM docs WHERE id=?", child)
+            }
             invalidatePersonalSource(id)
             exec("DELETE FROM docs WHERE id=?", id)
             exec("DELETE FROM meetings WHERE id=?", id)

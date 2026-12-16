@@ -18,6 +18,7 @@ type Props = {
     length: number;
   };
   canExtract: boolean;
+  replay?: (ms: number) => void;
   idle: boolean;
   hasKey: boolean;
   l: (zh: string, en: string) => string;
@@ -29,6 +30,7 @@ type Props = {
 export default function DocumentReader({
   file,
   canExtract,
+  replay,
   idle,
   hasKey,
   l,
@@ -59,6 +61,13 @@ export default function DocumentReader({
   const source = from == null ? undefined : items[from];
   const offset = source?.offset ?? file.offset;
   const length = source?.quote.length ?? file.length;
+  const recordingStamp = file.id.startsWith("rec-")
+    ? (at: number) =>
+        file.text
+          .slice(Math.max(0, at - 17), at)
+          .match(/\[(\d+:\d{2})\]\s*$/)?.[1]
+    : undefined;
+  const stamp = recordingStamp?.(offset);
   const showRaw = view === "raw" || !preview;
   const hasList =
     !!items.length &&
@@ -106,6 +115,7 @@ export default function DocumentReader({
         id={file.id}
         updated={file.updated}
         pdf={pdf}
+        recordingStamp={recordingStamp}
         items={items}
         batches={file.insightBatches}
         idle={idle}
@@ -213,11 +223,24 @@ export default function DocumentReader({
             {l("返回要点 ", "Back to insight ")}
             {from + 1}
           </button>
-          <span>
-            {pdf
-              ? l("第 " + source.page + " 页", "Page " + source.page)
-              : l("原文定位", "Source excerpt")}
-          </span>
+          {stamp && replay ? (
+            <button
+              onClick={() => {
+                const [m, s] = stamp.split(":").map(Number);
+                replay((m * 60 + s) * 1000);
+              }}
+            >
+              <Icon name="audio" size={16} />
+              {l("回听 ", "Play ")}
+              {stamp}
+            </button>
+          ) : (
+            <span>
+              {pdf
+                ? l("第 " + source.page + " 页", "Page " + source.page)
+                : l("原文定位", "Source excerpt")}
+            </span>
+          )}
         </div>
       )}
       <div

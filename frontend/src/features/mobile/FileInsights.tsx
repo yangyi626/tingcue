@@ -23,6 +23,7 @@ type Props = {
   id: string;
   updated: number;
   pdf: boolean;
+  recordingStamp?: (offset: number) => string | undefined;
   items: Insight[];
   batches: number;
   idle: boolean;
@@ -37,6 +38,7 @@ export function FileInsights({
   id,
   updated,
   pdf,
+  recordingStamp,
   items,
   batches,
   idle,
@@ -58,9 +60,11 @@ export function FileInsights({
     ? l("重新提炼", "Extract again")
     : l("提炼知识", "Extract insights");
   const origin = (item: Insight) =>
-    pdf || item.page > 1
-      ? l("第 " + item.page + " 页", "Page " + item.page)
-      : l("原文", "Source");
+    recordingStamp
+      ? (recordingStamp(item.offset) ?? l("原文", "Source"))
+      : pdf || item.page > 1
+        ? l("第 " + item.page + " 页", "Page " + item.page)
+        : l("原文", "Source");
   function cancel() {
     const ticket = pending.current;
     pending.current = "";
@@ -254,7 +258,9 @@ export function FileInsights({
                   <span className="insightCopy" id={"insight-" + i}>
                     {item.statement}
                     <LogicDetails item={item} l={l} />
-                    {(pdf || item.page > 1) && <small>{origin(item)}</small>}
+                    {(recordingStamp || pdf || item.page > 1) && (
+                      <small>{origin(item)}</small>
+                    )}
                   </span>
                   <Icon name="right" size={17} />
                 </button>

@@ -8,6 +8,7 @@ import "./knowledge-hub.css";
 type L = (zh: string, en: string) => string;
 type Source = Pick<Doc, "id" | "title"> & { kind?: string };
 export function sourceType(doc: Source, l: L) {
+  if (doc.id.startsWith("rec-")) return l("录音整理", "Recording notes");
   if (doc.id.startsWith("web-")) return l("网页", "Web");
   if (doc.id.startsWith("media-")) return l("音视频转写", "Transcript");
   if (doc.kind === "markdown") return "Markdown";

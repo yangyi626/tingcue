@@ -593,6 +593,8 @@ class Meeting(private val app: TingCue) {
                         if (issue.isNotEmpty()) app.notice = issue
                         else if (recording == "ready") app.notice = "localSaved"
                         onClosed()
+                        if (recordingSamples > 0L)
+                            app.reviews.finished(session, recording == "ready" && issue.isEmpty())
                         app.update()
                     }
                 }
