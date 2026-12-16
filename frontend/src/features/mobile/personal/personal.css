@@ -350,3 +350,37 @@
   font-size: 14px;
   justify-content: center;
 }
+
+.mobileApp .meUsage {
+  background: linear-gradient(125deg, #f5f9ff, #edf3ff);
+  box-shadow: none;
+  padding: 18px 12px 14px;
+}
+.meUsage .meStats {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+}
+.meUsage .meStats strong {
+  color: var(--ink);
+}
+.meUsage .meSince {
+  color: var(--muted);
+}
+.meAbout {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.meAbout strong {
+  font-size: 21px;
+}
+.meAbout small,
+.meSupport small {
+  color: var(--muted);
+}
+.mobileApp .meSupport {
+  padding: 10px 0 0;
+}

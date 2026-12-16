@@ -1,8 +1,8 @@
 .tcCenter {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 11px;
-  padding-top: 13px;
+  gap: 10px;
+  padding-top: 12px;
 }
 .tcCenter
   :is(.tcIdentity, .tcSummary, .tcLine, .tcChoices, .tcLinks, .tcEmpty)
@@ -17,7 +17,7 @@
   padding: 0;
   font-size: 13px;
   font-weight: 500;
-  min-height: 40px;
+  min-height: 44px;
   line-height: 1.45;
 }
 .tcIdentity {
@@ -33,7 +33,7 @@
   text-align: left;
 }
 .tcName strong,
-.tcName span:last-of-type {
+.tcName span:not(.tcPortrait) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -41,9 +41,12 @@
 .tcName strong {
   color: var(--ink);
   font-size: 18px;
-  max-width: 65%;
+  max-width: calc(100% - 30px);
   flex-shrink: 0;
   margin-right: 4px;
+}
+.tcName strong:has(+ span) {
+  max-width: 65%;
 }
 .tcPortrait {
   position: absolute;
@@ -97,7 +100,7 @@
   box-shadow:
     0 6px 24px #32589c18,
     inset 0 0 0 1px #ffffffb8;
-  padding: 7px 16px 8px;
+  padding: 6px 16px;
 }
 .tcLine,
 .tcLine h2,
@@ -111,7 +114,7 @@
   justify-content: space-between;
 }
 .tcCenter section:not(.tcSummary) > .tcLine:first-child {
-  margin: 0 3px 3px;
+  margin: 0 3px 1px;
 }
 .tcLine h2,
 .tcPending h3 {
@@ -159,9 +162,6 @@
 .tcFact b {
   color: var(--blue);
   font-weight: 620;
-  text-decoration: underline;
-  text-decoration-color: #cddaff;
-  text-underline-offset: 3px;
 }
 .tcCenter .tcSummary .tcProof {
   justify-content: flex-start;
@@ -178,7 +178,7 @@
   border-top: 1px solid var(--line);
   gap: 0;
   padding-top: 7px;
-  margin: 3px -5px 0;
+  margin: 3px 0 0;
 }
 .tcCounts button,
 .tcChoices button,
@@ -201,7 +201,6 @@
   font-size: 16px;
   color: var(--ink);
 }
-.tcBlank,
 .tcPending small,
 .tcLine > span,
 .tcEntry small,
@@ -209,9 +208,6 @@
   font-size: 13px;
   line-height: 1.6;
   color: var(--muted);
-}
-.tcBlank {
-  padding-block: 17px;
 }
 .tcPending {
   padding-top: 15px;
@@ -280,11 +276,37 @@
   margin-left: auto;
   color: var(--muted);
 }
+.tcEmpty {
+  padding: 6px 0 12px;
+}
 .tcEmpty p {
   font-size: 15px;
   line-height: 1.6;
-  margin: 6px 0 0;
+  margin: 0 0 12px;
 }
+.tcCenter .tcEmpty button {
+  padding: 8px 13px;
+  border-radius: 13px;
+  background: #edf3ff;
+  font-size: 14px;
+  font-weight: 600;
+}
+.tcCounts svg {
+  color: #8292b0;
+}
+.tcCenter .tcSummary .tcCounts button {
+  gap: 3px;
+}
+.tcSummary .tcLine h2 {
+  min-height: 44px;
+}
+.tcSummary .tcLine {
+  margin-bottom: 2px;
+}
+.tcCenter .tcSummary .tcCounts button:active {
+  background: #edf3ff;
+}
+
 .tcReview .tcTip {
   box-shadow: inset 0 0 0 1px var(--line);
 }

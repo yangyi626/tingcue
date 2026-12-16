@@ -185,7 +185,7 @@ export function ExperienceLibrary({ l, revision, open }: Props) {
         aria-haspopup="dialog"
       >
         {l("我的经验", "My methods")}{" "}
-        <span>{l("交付评审 · 实验", "Delivery reviews · Lab")} ›</span>
+        <span>{l("交付评审", "Delivery reviews")} ›</span>
       </button>
       {shown && (
         <BoardSheet
@@ -294,7 +294,7 @@ function BoardSheet({
       variant="methods"
       title={l("我的经验", "My methods")}
       hint={l(
-        "项目交付评审 · 仅本机核对，未接入会中播报",
+        "交付评审经验仅供本机回顾，不会在会议中播报。",
         "Delivery reviews · Local review only. No live playback.",
       )}
       back={l("关闭", "Close")}

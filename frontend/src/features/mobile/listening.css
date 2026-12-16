@@ -230,14 +230,6 @@
   gap: 3px;
   font-weight: 400;
 }
-.optionRow small {
-  background: #edf2ff;
-  color: #355ecc;
-  border-radius: 6px;
-  padding: 2px 5px;
-  margin-left: -5px;
-  font-size: 11px;
-}
 .mobileApp .optionRow input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
@@ -354,9 +346,6 @@
   font-size: 12px;
   margin-top: -5px;
 }
-.listeningStatus span + span {
-  margin-left: auto;
-}
 .listeningStatus[data-voice="true"] svg {
   color: var(--blue);
 }
@@ -404,10 +393,6 @@
 .cueNotice svg {
   flex: none;
   margin-top: 2px;
-}
-.cueDelay {
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
 }
 .cueText,
 .cuePlaceholder {
@@ -744,9 +729,32 @@
   display: block;
   margin-top: 4px;
 }
-.mobileCue .routeHint {
-  text-align: center;
-  font-size: 11px;
+/* Leave room above the fixed navigation for the complete start button. */
+.mobileApp[data-tab="session"] .mobileCue.phase-idle {
+  gap: 10px;
+}
+.mobileCue.phase-idle .soundArt {
+  height: clamp(80px, calc(50dvh - 300px), 220px);
+}
+.mobileCue.phase-idle .audioOptions .optionRow {
+  min-height: clamp(44px, 6dvh, 56px);
+}
+.mobileCue .cloudHint {
+  line-height: 1.55;
+}
+.mobileApp .mobileCue.phase-idle .prepShortcut {
+  padding-block: 8px;
+}
+@media (max-height: 815px) {
+  .mobileApp[data-tab="session"] .mobileHead {
+    height: 58px;
+  }
+  .mobileApp[data-tab="session"] .mobileCue.phase-idle {
+    gap: 8px;
+  }
+  .mobileApp[data-tab="session"] .mobileMain > .mobileStack {
+    gap: 10px;
+  }
 }
 .mobileBoot {
   display: flex;
@@ -803,8 +811,16 @@
   }
 }
 @media (max-height: 710px) {
-  .soundArt {
-    height: 90px;
+  .mobileApp[data-tab="session"] .mobileMain > .mobileStack,
+  .mobileApp[data-tab="session"] .mobileCue.phase-idle {
+    gap: 6px;
+  }
+  .mobileCue.phase-idle .soundArt {
+    height: 68px;
+    margin-bottom: 2px;
+  }
+  .mobileCue.phase-idle .readyIntro h1 {
+    margin-bottom: 2px;
   }
   .mobileApp .stagePrimary,
   .mobileApp .stageSecondary {
@@ -822,11 +838,6 @@
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
-}
-.mobileApp .appVersion {
-  font-size: 12px;
-  color: var(--muted);
-  text-align: center;
 }
 .mobileApp .pinnedPill {
   min-height: 38px;

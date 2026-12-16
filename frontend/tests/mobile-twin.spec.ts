@@ -1,7 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
 
-async function center(page: Page, empty = false) {
-  await page.addInitScript((empty) => {
+async function center(
+  page: Page,
+  scenario: "empty" | "single" | "multiple" = "single",
+) {
+  await page.addInitScript((scenario) => {
+    const empty = scenario === "empty";
+    const multiple = scenario === "multiple";
     const sources = [
       { doc: "m1", title: "发布评审", sample: "我先说一下结论。" },
       { doc: "m2", title: "项目例会", sample: "先讲结论，再说理由。" },
@@ -42,6 +47,7 @@ async function center(page: Page, empty = false) {
             ],
           },
         ];
+    if (multiple) items.push({ ...items[3], id: "s3", text: "先说时间安排" });
     const tips = empty
       ? []
       : [
@@ -61,6 +67,7 @@ async function center(page: Page, empty = false) {
         let value: unknown = [];
         if (method === "state")
           value = {
+            version: "0.2.36",
             personal: true,
             twinCenter: true,
             phase: "idle",
@@ -93,9 +100,9 @@ async function center(page: Page, empty = false) {
         if (method === "personal.stats")
           value = {
             since: 1765785600000,
-            meetings: 3,
-            tips: 1,
-            ms: 3000,
+            meetings: empty ? 0 : 3,
+            tips: empty ? 0 : 1,
+            ms: empty ? 0 : 3000,
             interrupted: 0,
           };
         if (method === "personal.center") value = { items, tips };
@@ -123,11 +130,14 @@ async function center(page: Page, empty = false) {
         window.tingcueReply!({ id, value: structuredClone(value) });
       },
     };
-  }, empty);
+  }, scenario);
   await page.goto("/");
   await page
     .getByRole("navigation")
-    .getByRole("button", { name: empty ? "Me" : "我的", exact: true })
+    .getByRole("button", {
+      name: scenario === "empty" ? "Me" : "我的",
+      exact: true,
+    })
     .click();
 }
 
@@ -155,12 +165,11 @@ test("portrait has distinct evidence, versioned edits, review and persistent ind
   await page.getByText("先介绍结论").click();
   await button("暂停使用").click();
   await expect(page.locator(".tcSummary")).not.toContainText("先介绍结论");
-  await button("查看全部").click();
-  await page.getByRole("dialog").getByText("先说清楚风险范围").click();
+  await expect(button("查看全部")).toHaveCount(0);
+  await button("去核对").click();
   await expect(page.getByText("我习惯先把风险范围说清楚。")).toBeVisible();
   await button("确认记录").click();
-  await expect(page.getByRole("dialog").getByText("暂无记录")).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(page.getByRole("heading", { name: /待你确认/ })).toHaveCount(0);
   await expect(page.locator(".tcSummary")).toContainText("先说清楚风险范围");
   await button("有帮助").click();
   await expect(button("标记采用")).toHaveAttribute("aria-pressed", "false");
@@ -180,19 +189,43 @@ test("portrait has distinct evidence, versioned edits, review and persistent ind
   await expect(button("有帮助")).toHaveAttribute("aria-pressed", "false");
   await button("系统设置").click();
   await expect(dialog.getByText("00:00:03")).toBeVisible();
+  await expect(dialog).not.toContainText(/Probe|会话诊断|实验/);
+  await dialog.getByText("关于 TingCue").click();
+  await expect(page.getByText("版本 0.2.36")).toBeVisible();
+  await expect(page.getByRole("button", { name: /会话诊断/ })).toBeVisible();
+  await page.keyboard.press("Escape");
   await dialog.getByText("数据与隐私").click();
   await expect(page.getByText("暂停全部个性化")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog.getByText("00:00:03")).toBeVisible();
 });
 
+test("reviewing one of several pending items leaves the others available", async ({
+  page,
+}) => {
+  await center(page, "multiple");
+  await page.getByRole("button", { name: "查看全部" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("先说清楚风险范围").click();
+  await page.getByRole("button", { name: "确认记录", exact: true }).click();
+  await expect(dialog.getByText("先说时间安排")).toBeVisible();
+  await expect(dialog.getByText("先说清楚风险范围")).toHaveCount(0);
+});
+
 test("fresh Lite profile has no fabricated evidence and still allows setup", async ({
   page,
 }) => {
-  await center(page, true);
-  await expect(page.getByText("Add a speaking preference")).toBeVisible();
-  await expect(page.locator(".tcCounts b")).toHaveText(["0", "0", "0"]);
+  await center(page, "empty");
+  await expect(page.getByText("Set speaking preferences")).toBeVisible();
+  await expect(page.locator(".tcCounts button")).toHaveCount(3);
+  await expect(page.locator(".tcCounts b")).toHaveCount(0);
+  await expect(page.getByText("Recent cue")).toHaveCount(0);
+  await expect(page.getByText("For review")).toHaveCount(0);
   await expect(page.locator(".tcTip,.tcProof")).toHaveCount(0);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.locator(".meStats")).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await page.getByText("Learning & privacy").click();
   await expect(page.getByText("Pause all personalization")).toBeVisible();
 });

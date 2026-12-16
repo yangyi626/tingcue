@@ -7,7 +7,6 @@ import { TaskEditor, TaskRow, TasksPage, useTasks, type Task } from "./Tasks";
 import { TipSources, liveLink, type PassageLink } from "./TipSources";
 import { TurnReview } from "./personal/TurnReview";
 import { MePage } from "./personal/MePage";
-import { listeningLabel } from "./Diagnostics";
 import {
   RecordingPanel,
   clockTime,
@@ -34,6 +33,11 @@ const errors: Record<string, [string, string]> = {
   usageFailed: [
     "聆听统计未完整保存。",
     "Listening statistics may be incomplete.",
+  ],
+  changedSource: ["来源已移除或更改", "Source changed or removed"],
+  changedTaskQuote: [
+    "这条原句已更改或移除，请重新查看待办。",
+    "This quote changed or was removed. Reopen your tasks.",
   ],
   diagnosticsSaved: ["已保存诊断文件。", "Diagnostics saved."],
   noKey: [
@@ -209,6 +213,39 @@ const errors: Record<string, [string, string]> = {
 
 type PickText = (zh: string, en: string) => string;
 type MobileTab = "session" | "tasks" | "library" | "settings";
+
+// Keep timing and per-segment classifications in the session report.
+// During a meeting, surface the microphone state and actionable warnings.
+function listeningStatus(state: MobileState, l: PickText) {
+  switch (state.listening) {
+    case "STARTING":
+      return l("正在连接麦克风…", "Connecting to the microphone…");
+    case "NO_FRAMES":
+      return l(
+        "麦克风已中断，请检查连接",
+        "Microphone interrupted. Check the connection.",
+      );
+    case "ZERO":
+      return l(
+        "听不到声音，请检查麦克风是否静音",
+        "No sound. Check whether the microphone is muted.",
+      );
+    case "FAINT":
+      return l(
+        "声音较轻，请靠近麦克风",
+        "Low volume. Move closer to the microphone.",
+      );
+    case "BEHIND":
+      return l(
+        "转写稍有延迟，仍在聆听",
+        "Transcription is catching up. Still listening.",
+      );
+    case "SPEECH":
+      return l("正在聆听", "Listening");
+    default:
+      return l("等待发言", "Waiting for speech");
+  }
+}
 
 // The most recent segment may already belong to another speaker. Only attach
 // a playback outcome to the cue that actually owns the player.
@@ -468,12 +505,13 @@ export function MobileApp() {
     }
   }
   const code = error || s.notice;
-  const message =
-    code in errors
-      ? l(...errors[code])
-      : Object.hasOwn(words, code)
-        ? t(code as Message)
-        : code;
+  const message = Object.hasOwn(errors, code)
+    ? l(...errors[code])
+    : Object.hasOwn(words, code)
+      ? t(code as Message)
+      : code
+        ? l(...errors.operationFailed)
+        : "";
 
   async function open(
     id: string,
@@ -513,7 +551,7 @@ export function MobileApp() {
                 range.passage)))
       ) {
         if (returnTo) await open(returnTo);
-        else fail(l("来源已移除或更改", "Source changed or removed"));
+        else fail("changedSource");
         return;
       }
       if (
@@ -525,12 +563,7 @@ export function MobileApp() {
             turn.identity === "SELF",
         )
       ) {
-        fail(
-          l(
-            "这条原句已更改或移除，请重新查看待办。",
-            "This quote changed or was removed. Reopen your tasks.",
-          ),
-        );
+        fail("changedTaskQuote");
         return;
       }
       // A quote can seek to a recording only when exactly one full turn matches it.
@@ -886,14 +919,8 @@ export function MobileApp() {
                         "FAINT",
                       ].includes(s.listening)}
                     >
-                      {listeningLabel(s.listening, l)}
+                      {listeningStatus(s, l)}
                     </span>
-                    {s.turnStatus && (
-                      <span>
-                        {l("上一段", "Last segment")} ·{" "}
-                        {listeningLabel(s.turnStatus, l)}
-                      </span>
-                    )}
                   </div>
                 )}
                 {s.phase === "ending" && (
@@ -918,12 +945,6 @@ export function MobileApp() {
                           ? l("上一条建议", "Previous suggestion")
                           : l("建议这样回", "Suggested reply")}
                       </strong>
-                      {s.delay !== null && (
-                        <small className="cueDelay">
-                          {l("播放器起播", "Player start")} ·{" "}
-                          {s.delay.toFixed(2)} s
-                        </small>
-                      )}
                     </div>
                     <p
                       className={s.cue ? "cueText" : "cuePlaceholder"}
@@ -994,10 +1015,8 @@ export function MobileApp() {
                     <label className="optionRow">
                       <Icon name="filter" />
                       {l("AI 降噪", "AI denoising")}
-                      <small>{l("实验", "Beta")}</small>
                       <input
                         type="checkbox"
-                        aria-label={l("AI 降噪（实验）", "AI denoising (beta)")}
                         checked={denoise}
                         onChange={(e) => setDenoise(e.target.checked)}
                       />
@@ -1035,7 +1054,7 @@ export function MobileApp() {
                   <fieldset className="pinnedAudio">
                     <legend>
                       {l(
-                        "仅本场预合成置顶原句",
+                        "提前准备本场要播报的原句",
                         "Prepare pinned audio for this meeting",
                       )}
                     </legend>
@@ -1058,7 +1077,7 @@ export function MobileApp() {
                     ))}
                     <small>
                       {l(
-                        "开始聆听后，DeepSeek 会并行合成所选原句，每条即使没用到也可能计费。",
+                        "开始聆听时，所选原句会发给 DeepSeek 生成语音，每条即使没用到也可能计费。",
                         "Selected lines are sent to DeepSeek in parallel at start. Each may cost extra even if unused.",
                       )}
                     </small>
@@ -1091,22 +1110,26 @@ export function MobileApp() {
                   <small className="cloudHint">
                     {keepAudio
                       ? l(
-                          "本场原音含环境声，保存在本机。",
+                          "录音含环境声，保存在本机。",
                           "Audio including background sound is saved locally. ",
                         )
                       : l(
-                          "本场不保存原音。",
+                          "本场不保存录音。",
                           "Audio saving is off for this meeting. ",
                         )}
                     {l(
                       "即使不保存录音，人声也会上传至 DeepSeek 转写，按量计费。",
-                      "Speech goes to DeepSeek even when saving is off. Usage fees apply.",
+                      "DeepSeek transcribes speech for a fee even when recording is off.",
                     )}
                     {denoise &&
                       l(
                         "降噪无法隔离旁人说话。",
                         " Denoising does not isolate speakers.",
                       )}
+                    {l(
+                      "耳机断开后可能外放。",
+                      " Audio may play aloud if headphones disconnect.",
+                    )}
                   </small>
                 )}
                 <div className="stageControls">
@@ -1152,18 +1175,10 @@ export function MobileApp() {
                       }}
                     >
                       <Icon name="phones" size={19} />
-                      {l("试听播报", "Test audio")}
+                      {l("试听播报", "Preview voice")}
                     </button>
                   )}
                 </div>
-                {idle && (
-                  <small className="routeHint">
-                    {l(
-                      "播报跟随系统媒体输出，断开耳机可能外放",
-                      "Uses system media output. Disconnecting headphones may switch to speaker.",
-                    )}
-                  </small>
-                )}
               </section>
             )}
 
@@ -1476,13 +1491,13 @@ export function MobileApp() {
                       disabled={(!s.key || s.phase !== "idle") && !s.styleOptIn}
                       change={(styleOptIn) => prefs({ styleOptIn })}
                       label={l(
-                        "让 Hermes 会后提取偏好",
-                        "Ask Hermes for preferences after meetings",
+                        "会后学习我的表达习惯",
+                        "Learn my speaking style after meetings",
                       )}
                     />
                     <small className="fieldHint">
                       {l(
-                        "只分析明确属于你的表达习惯原句，需发给 DeepSeek，可能计费。当前可在会议详情核对发言人后主动分析。未确认的候选不会用于回复。关闭将清除队列和候选。",
+                        "在会议详情中核对发言人后，可将你谈及表达习惯的原句发给 DeepSeek 分析，可能计费。确认后才会用于回复。关闭会清除待分析和待确认的内容。",
                         "Only your verified style statements go to DeepSeek. Charges may apply. Confirm a speaker in meeting details to request analysis. Review before applying. Turning this off clears the queue and drafts.",
                       )}
                     </small>

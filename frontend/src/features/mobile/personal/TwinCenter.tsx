@@ -131,6 +131,16 @@ export function TwinCenter({
   const paused = profile?.flags.paused;
   const learning = !!(s.styleOptIn && s.key && !paused);
   const fields = profile?.fields;
+  const title =
+    fields?.nickname ||
+    fields?.role ||
+    fields?.occupation ||
+    l("完善个人资料", "Complete profile");
+  const role = fields?.nickname && (fields.role || fields.occupation);
+  const counts = tabs.map((tab) => ({
+    tab,
+    count: active.filter((item) => category(item) === tab).length,
+  }));
   const listing =
     view === "proof"
       ? portrait
@@ -240,7 +250,7 @@ export function TwinCenter({
               {
                 [
                   l("有帮助", "Helpful"),
-                  l("已知道", "Knew it"),
+                  l("已了解", "Knew it"),
                   l("不适用", "Not relevant"),
                 ][i]
               }
@@ -281,12 +291,8 @@ export function TwinCenter({
               <Icon name="session" size={25} />
             )}
           </span>
-          <strong>{fields?.nickname || l("我", "Me")}</strong>
-          <span>
-            {fields?.role ||
-              fields?.occupation ||
-              l("填写资料", "Edit profile")}
-          </span>
+          <strong>{title}</strong>
+          {role && <span>{role}</span>}
           <Icon name="prep" size={13} />
         </button>
         <button
@@ -301,11 +307,11 @@ export function TwinCenter({
           {paused
             ? l("个性化已暂停", "Personalization paused")
             : !s.hermes
-              ? l("手动管理偏好", "Manual preferences")
+              ? l("管理表达习惯", "Speaking preferences")
               : !s.styleOptIn
-                ? l("会后学习未开启", "Learning off")
+                ? l("设置会后学习", "Learning settings")
                 : !s.key
-                  ? l("会后学习需要密钥", "API key required")
+                  ? l("设置会后学习密钥", "Set learning API key")
                   : l("会后学习已开启", "Learning on")}
           {arrow}
         </button>
@@ -335,10 +341,12 @@ export function TwinCenter({
                 <Icon name="reply" size={20} />
                 {l("分身眼中的我", "How my twin sees me")}
               </h2>
-              <button onClick={() => open("all")}>
-                <Icon name="prep" size={14} />
-                {l("校正", "Edit")}
-              </button>
+              {confirmed.length > 0 && (
+                <button onClick={() => open("all")}>
+                  <Icon name="prep" size={14} />
+                  {l("校正", "Edit")}
+                </button>
+              )}
             </div>
             {portrait.length ? (
               <>
@@ -374,36 +382,35 @@ export function TwinCenter({
                       )}
                 </p>
                 <button onClick={() => show("style")}>
-                  {l("添加第一条表达习惯", "Add a speaking preference")}
+                  <Icon name="plus" size={16} />
+                  {l("设置表达习惯", "Set speaking preferences")}
                   {arrow}
                 </button>
               </div>
             )}
             <div className="tcCounts">
-              {tabs.map((tab) => (
+              {counts.map(({ tab, count }) => (
                 <button key={tab} onClick={() => open(tab)}>
                   {titles[tab]}
-                  <b>
-                    {active.filter((item) => category(item) === tab).length}
-                  </b>
+                  {count > 0 ? <b>{count}</b> : arrow}
                 </button>
               ))}
             </div>
           </section>
-          <section>
-            <div className="tcLine">
-              <h2>
-                {titles.pending}
-                {!!pending.length && <span>{pending.length}</span>}
-              </h2>
-              {first && (
-                <button onClick={() => open("pending")}>
-                  {l("查看全部", "View all")}
-                  {arrow}
-                </button>
-              )}
-            </div>
-            {first ? (
+          {first && (
+            <section>
+              <div className="tcLine">
+                <h2>
+                  {titles.pending}
+                  <span>{pending.length}</span>
+                </h2>
+                {pending.length > 1 && (
+                  <button onClick={() => open("pending")}>
+                    {l("查看全部", "View all")}
+                    {arrow}
+                  </button>
+                )}
+              </div>
               <article className="tcBox tcPending">
                 <h3>{first.text}</h3>
                 <small>
@@ -426,24 +433,12 @@ export function TwinCenter({
                   </button>
                 </div>
               </article>
-            ) : (
-              <div className="tcBox tcBlank">
-                {learning
-                  ? l(
-                      "暂无待确认内容。会后标注本人的发言，可帮助分身学习。",
-                      "Nothing to review. Identify your own words after meetings to help your twin learn.",
-                    )
-                  : l(
-                      "暂无待确认内容。你可以随时手动管理偏好和记忆。",
-                      "Nothing to review. You can manage preferences and memories manually.",
-                    )}
-              </div>
-            )}
-          </section>
-          <section>
-            <div className="tcLine">
-              <h2>{l("最近的提示", "Recent cue")}</h2>
-              {tips.length > 0 && (
+            </section>
+          )}
+          {tips[0] && (
+            <section>
+              <div className="tcLine">
+                <h2>{l("最近的提示", "Recent cue")}</h2>
                 <button
                   onClick={() => {
                     report("");
@@ -453,20 +448,11 @@ export function TwinCenter({
                   {titles.recap}
                   {arrow}
                 </button>
-              )}
-            </div>
-            {tips[0] ? (
-              tipCard(tips[0])
-            ) : (
-              <div className="tcBox tcBlank">
-                {l(
-                  "会议归档后，可以在这里回看提示、标记是否采用。",
-                  "Review cues and mark the ones you used after archiving a meeting.",
-                )}
               </div>
-            )}
-            {!view && !selected && alert}
-          </section>
+              {tipCard(tips[0])}
+            </section>
+          )}
+          {!view && !selected && alert}
         </>
       )}
       <div className="tcLinks">

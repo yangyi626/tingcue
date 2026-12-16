@@ -23,7 +23,9 @@ export function ownerLabel(value: OwnerStatus | undefined, l: Localize) {
   if (value.invalid) return l("需要重录", "Record again");
   if (!value.verified) return l("未录入", "Not set");
   if (!value.enabled || value.paused) return l("已暂停", "Paused");
-  return value.live ? l("已启用", "Enabled") : l("仅测试", "Test only");
+  return value.live
+    ? l("已启用", "Enabled")
+    : l("仅本机核对", "Local matching only");
 }
 
 type HistoryPreview = {
@@ -213,8 +215,8 @@ export function EnrollmentSheet({
       {!value.live && (
         <small className="meSummary">
           {l(
-            "当前仅做本机测试，匹配结果不会改变播报或用于学习。",
-            "Local test only. Matches do not affect suggestions or learning.",
+            "声纹仅在本机核对，不影响播报，也不用于学习。",
+            "Voice matching stays on this device and does not affect playback or learning.",
           )}
         </small>
       )}

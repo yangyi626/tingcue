@@ -192,7 +192,7 @@ export function MePage({
           <h2>{l("让提示更适合你", "Make suggestions yours")}</h2>
           <p>
             {l(
-              "可先填角色与目标。声纹和会后学习需单独授权，跳过也能照常聆听。",
+              "填写角色和目标，帮助分身理解你的需要。声纹和会后学习需单独授权。",
               "Start with your role and goals. Voice matching and learning need separate permission. You can always skip.",
             )}
           </p>
@@ -227,7 +227,7 @@ export function MePage({
             </span>
           </div>
           <small className="meSince">
-            {l("本机统计始于 ", "On device since ")}
+            {l("统计自 ", "On device since ")}
             {new Date(stats.since).toLocaleDateString(s.ui)}
             {stats.interrupted > 0 &&
               l(
@@ -243,49 +243,36 @@ export function MePage({
     </>
   );
   const settings = (
-    <>
-      <section className="mobileCard meGroup">
-        {!center && <h2>{titles.settings}</h2>}
-        {center &&
-          s.owner &&
-          row(
-            "owner",
-            "session",
-            ownerFailed ? l("暂不可用", "Unavailable") : ownerLabel(owner, l),
-            !owner,
-          )}
-
-        {row("model", "settings", s.key ? "DeepSeek" : l("未配置", "Not set"))}
-        {row("voice", "phones")}
-        <Picker
-          l={l}
-          label={l("界面语言", "Interface language")}
-          variant="interface"
-          value={s.ui}
-          caption={s.ui === "zh" ? "中文" : "English"}
-          options={languages}
-          onChange={(ui) => prefs({ ui })}
-          hint={l(
-            "更改界面语言不会改变 AI 回复语言。",
-            "This does not change your AI response language.",
-          )}
-        />
-        {row("privacy", "shield")}
-        {profile && row("storage", "storage")}
-        {row(
-          "diagnostics",
-          "chart",
-          idle ? undefined : l("会后查看", "After meeting"),
-          !idle,
+    <section className="mobileCard meGroup">
+      {!center && <h2>{titles.settings}</h2>}
+      {center &&
+        s.owner &&
+        row(
+          "owner",
+          "session",
+          ownerFailed ? l("暂不可用", "Unavailable") : ownerLabel(owner, l),
+          !owner,
         )}
-        {row("about", "info")}
-      </section>
-      {s.version && !s.preview && (
-        <small className="appVersion">
-          TingCue {s.version} · {s.hermes ? "Hermes Probe" : "Lite"}
-        </small>
-      )}
-    </>
+
+      {row("model", "settings", s.key ? "DeepSeek" : l("未配置", "Not set"))}
+      {row("voice", "phones")}
+      <Picker
+        l={l}
+        label={l("界面语言", "Interface language")}
+        variant="interface"
+        value={s.ui}
+        caption={s.ui === "zh" ? "中文" : "English"}
+        options={languages}
+        onChange={(ui) => prefs({ ui })}
+        hint={l(
+          "更改界面语言不会改变 AI 回复语言。",
+          "This does not change your AI response language.",
+        )}
+      />
+      {row("privacy", "shield")}
+      {profile && row("storage", "storage")}
+      {row("about", "info", s.preview ? undefined : s.version)}
+    </section>
   );
   return (
     <div className="mobileStack me">
@@ -378,7 +365,13 @@ export function MePage({
               back={l("返回", "Back")}
               close={() => show("")}
             >
-              <div className="meHero">{usage}</div>
+              {stats &&
+                (stats.meetings > 0 ||
+                  stats.ms > 0 ||
+                  stats.tips > 0 ||
+                  stats.interrupted > 0) && (
+                  <div className="mobileCard meUsage">{usage}</div>
+                )}
               {settings}
             </Sheet>
           )}
@@ -436,6 +429,7 @@ export function MePage({
         panel !== "history" && (
           <Sheet
             variant="mePanel"
+            key={panel}
             title={titles[panel]}
             back={l("返回", "Back")}
             close={() => show("")}
@@ -498,8 +492,8 @@ export function MePage({
                 {!s.hermes && (
                   <small>
                     {l(
-                      "此版本不支持 Hermes 自动学习，仍可手动编辑。",
-                      "Hermes learning is unavailable. You can still edit preferences.",
+                      "当前版本可以手动添加和修改表达习惯。",
+                      "You can add and edit speaking preferences manually in this version.",
                     )}
                   </small>
                 )}
@@ -523,7 +517,7 @@ export function MePage({
                   ) : summary?.queued ? (
                     <small>
                       {l(
-                        `等待分析 ${summary.queued} 条，聆听时自动让路。`,
+                        `还有 ${summary.queued} 条待分析，聆听结束后继续。`,
                         `${summary.queued} queued. Analysis waits while listening.`,
                       )}
                     </small>
@@ -550,7 +544,37 @@ export function MePage({
               ) : (
                 l("请在会后查看。", "Available after the meeting.")
               ))}
-            {panel === "about" && <LicenseInfo language={s.ui} embedded />}
+            {panel === "about" && (
+              <>
+                {s.version && !s.preview && (
+                  <div className="meAbout">
+                    <strong>TingCue</strong>
+                    <small>
+                      {l("版本 ", "Version ")}
+                      {s.version}
+                    </small>
+                  </div>
+                )}
+                <LicenseInfo language={s.ui} embedded />
+                {!s.preview && (
+                  <section className="meGroup meSupport">
+                    <h2>{l("问题排查", "Troubleshooting")}</h2>
+                    <small>
+                      {l(
+                        "如果录音、转写或播报有问题，可在这里查看会话详情。",
+                        "Check a session if recording, transcription or playback fails.",
+                      )}
+                    </small>
+                    {row(
+                      "diagnostics",
+                      "chart",
+                      idle ? undefined : l("会后查看", "After meeting"),
+                      !idle,
+                    )}
+                  </section>
+                )}
+              </>
+            )}
             {panel === "privacy" && privacy}
             {panel === "voice" && (
               <>
@@ -570,7 +594,7 @@ export function MePage({
                       .catch((e: Error) => fail(e.message))
                   }
                 >
-                  {l("试听播报", "Test audio")}
+                  {l("试听播报", "Preview voice")}
                 </button>
               </>
             )}

@@ -287,7 +287,10 @@ test("diagnostics show skipped and played turns and export only on request", asy
   });
   await page.goto("/");
   await page.locator("nav").getByText("我的", { exact: true }).click();
-  await expect(page.getByText("TingCue 0.2.0 · Lite")).toBeVisible();
+  await expect(page.getByText("0.2.0")).toBeVisible();
+  await expect(page.getByText(/Hermes Probe|· Lite/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /会话诊断/ })).toHaveCount(0);
+  await page.getByRole("button", { name: /关于 TingCue/ }).click();
   await page.getByRole("button", { name: /会话诊断/ }).click();
   await page.getByText("查看上一场").click();
   const player = page.getByRole("region", { name: "播放器延迟" });
@@ -486,6 +489,8 @@ test("local history binds export to the previewed batch and expires an open view
   });
   await page.goto("/");
   await page.locator("nav").getByText("我的", { exact: true }).click();
+  await expect(page.getByRole("button", { name: /会话诊断/ })).toHaveCount(0);
+  await page.getByRole("button", { name: /关于 TingCue/ }).click();
   await page.getByRole("button", { name: /会话诊断/ }).click();
   await page.getByText("查看上一场").click();
   const save = page.getByRole("button", { name: "保存诊断文件" });

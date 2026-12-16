@@ -127,16 +127,16 @@ export function RecordingPanel({
               ·{" "}
               {gap.reason === "NO_FRAMES"
                 ? en
-                  ? "Microphone data stopped. Audio may be missing here."
-                  : "麦克风无数据，此处可能缺少录音。"
+                  ? "The microphone disconnected. Part of the recording may be missing."
+                  : "麦克风中断，这段录音可能不完整。"
                 : gap.reason === "FAINT"
                   ? en
                     ? "Very low input. Check nearby audio."
                     : "录音接近静音，请核对附近声音。"
                   : gap.reason === "DIGITAL_SILENCE"
                     ? en
-                      ? "Prolonged digital silence. Check nearby audio."
-                      : "采集出现持续全零，请核对附近录音。"
+                      ? "This part is silent. Play it back to check."
+                      : "这段录音没有声音，请回听核对。"
                     : en
                       ? "Microphone restarted. Check audio here."
                       : "麦克风曾重启，请核对此处录音。"}

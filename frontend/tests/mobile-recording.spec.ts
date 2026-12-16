@@ -9,6 +9,7 @@ test("default to recording and denoising, replay a turn, and keep the note after
       phase: "idle",
       recording: "off",
       recordingSamples: 0,
+      recordOnly: false,
       listening: "ZERO",
       turnStatus: "NOTE",
       cue: "",
@@ -105,21 +106,42 @@ test("default to recording and denoising, replay a turn, and keep the note after
   await page.goto("/");
   const toggle = page.getByRole("checkbox", { name: "保留本场录音" });
   await expect(toggle).toBeChecked();
-  const clean = page.getByRole("checkbox", { name: "AI 降噪（实验）" });
+  const clean = page.getByRole("checkbox", { name: "AI 降噪", exact: true });
   await expect(clean).toBeChecked();
+  await expect(page.locator(".audioOptions")).not.toContainText("实验");
+  await expect(page.locator(".cloudHint")).toContainText(
+    "上传至 DeepSeek 转写，按量计费",
+  );
 
   await expect(page.getByText(/无法隔离旁人说话/)).toBeVisible();
+  const viewport = page.viewportSize();
+  if (viewport && viewport.width < 500) {
+    await page.setViewportSize({ width: 320, height: 680 });
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document.querySelector("nav")!.getBoundingClientRect().top -
+            document.querySelector(".stageControls")!.getBoundingClientRect()
+              .bottom,
+        ),
+      )
+      .toBeGreaterThanOrEqual(0);
+    await page.setViewportSize(viewport);
+  }
 
   await page.getByRole("button", { name: "开始聆听" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-denoise", "true");
   await expect(page.getByText(/保存本场录音/)).toBeVisible();
-  await expect(page.getByText(/输入持续全零/)).toBeVisible();
+  await expect(
+    page.getByText(/听不到声音，请检查麦克风是否静音/),
+  ).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("qa-faint")));
-  await expect(page.getByText(/输入接近静音，仍在聆听/)).toHaveAttribute(
+  await expect(page.getByText(/声音较轻，请靠近麦克风/)).toHaveAttribute(
     "data-warn",
     "true",
   );
-  await expect(page.getByText(/上一段 · 只记录，不播报/)).toBeVisible();
+  await expect(page.locator(".listeningStatus")).not.toContainText("上一段");
   await page.getByRole("button", { name: "结束会话" }).click();
   await expect(toggle).toBeChecked();
   await expect(clean).toBeChecked();
@@ -158,7 +180,7 @@ test("default to recording and denoising, replay a turn, and keep the note after
   await expect(page.getByText(/麦克风曾重启/)).toBeVisible();
   await expect(page.getByText(/0:15–0:20 · 录音接近静音/)).toBeVisible();
   await page
-    .getByText(/0:04–0:09 · 采集出现持续全零/)
+    .getByText(/0:04–0:09 · 这段录音没有声音/)
     .getByRole("button")
     .click();
   await expect(page.locator("body")).toHaveAttribute("data-seek", "1160");

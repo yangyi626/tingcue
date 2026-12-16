@@ -327,7 +327,9 @@ test("voice setup uses four deliberate recordings and separate deletion consent 
 }) => {
   await install(page);
   await page.getByRole("button", { name: /声纹管理/ }).click();
-  await expect(page.getByText(/当前仅做本机测试/)).toBeVisible();
+  await expect(
+    page.getByText(/声纹仅在本机核对，不影响播报，也不用于学习/),
+  ).toBeVisible();
   const captures = () =>
     page.evaluate(
       () =>
@@ -731,7 +733,7 @@ test("a missing key blocks new analysis but leaves manual preferences and revoca
   await expect(page.getByText("缺少密钥")).toBeVisible();
   await page.getByRole("button", { name: /表达习惯/ }).click();
   await expect(page.getByText(/会后学习需要密钥/)).toBeVisible();
-  const toggle = page.getByRole("checkbox", { name: /让 Hermes/ });
+  const toggle = page.getByRole("checkbox", { name: /会后学习我的表达习惯/ });
   await toggle.uncheck();
   await expect(toggle).toBeDisabled();
   await page.getByRole("button", { name: /添加发言偏好/ }).click();
@@ -748,7 +750,7 @@ test("legacy browser preview reports sample data and never offers device capabil
   await expect(page.getByText("声纹管理")).toHaveCount(0);
   await expect(page.getByText("会后学习已开")).toHaveCount(0);
   await page.getByRole("button", { name: /表达习惯/ }).click();
-  await expect(page.getByText(/不支持 Hermes 自动学习/)).toBeVisible();
+  await expect(page.getByText(/手动添加和修改表达习惯/)).toBeVisible();
   await expect(
     page.getByRole("button", { name: /添加发言偏好/ }),
   ).toBeEnabled();

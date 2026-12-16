@@ -102,6 +102,7 @@ test("cloud transcription keeps accepted turns visible during the next upload", 
   await expect(notice).toHaveText("检测到持续发言，已取消播报");
   await patch({ delay: 1.45 });
   await expect(notice).toHaveText("检测到持续发言，已停止播报");
+  await expect(page.locator(".cueMeta")).not.toContainText(/播放器起播|1\.45/);
   await patch({ cueStatus: "SYNTHESIS_FAILED" });
   await expect(notice).toHaveText("语音传输中断，请查看文字");
   await patch({ delay: null });
