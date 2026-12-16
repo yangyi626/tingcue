@@ -18,6 +18,16 @@ internal class PreparedVoice {
         val quote: String,
         val source: Source,
     ) {
+        // Each render owns fresh line instances. Withdrawal must reach a worker that
+        // already got a Clip, without a lookup or holding the cache lock during I/O.
+        @Volatile
+        var withdrawn = false
+            private set
+
+        fun withdraw() {
+            withdrawn = true
+        }
+
         fun quoted() = obj("question" to question, "answer" to answer, "quote" to quote)
     }
 
@@ -57,6 +67,7 @@ internal class PreparedVoice {
         epoch++
         draftId = ""
         usedPreferences = false
+        lines.forEach { it.withdraw() }
         lines = emptyList()
         clips = emptyList()
         rendering.forEach { it.cancel() }
@@ -119,8 +130,10 @@ internal class PreparedVoice {
             val ready =
                 items.map { line ->
                     check(!token.cancelled) { "stale" }
-                    val pcm = rendered.getOrPut(line.answer) { render(line.answer, token) }
-                    validate(pcm)
+                    val pcm =
+                        rendered.getOrPut(line.answer) {
+                            render(line.answer, token).also(::validate)
+                        }
                     Clip(line, pcm)
                 }
             synchronized(this) {
@@ -134,7 +147,7 @@ internal class PreparedVoice {
 
     @Synchronized
     fun reserveQuote(): Long? =
-        if (draftId.isEmpty() && pending == null && clips.isEmpty() && rendering.isEmpty()) ++epoch
+        if (draftId.isEmpty() && pending == null && clips.isEmpty() && rendering.isEmpty()) clear()
         else null
 
     // Validate both permissions before starting either request. The caller
@@ -150,7 +163,7 @@ internal class PreparedVoice {
         if (consent.size !in 1..2 || consent.distinct().size != consent.size) return 0
         val jobs =
             consent.map { ticket ->
-                Render(available.singleOrNull { it.ticket == ticket }?.line ?: return 0)
+                Render(available.singleOrNull { it.ticket == ticket }?.line?.copy() ?: return 0)
             }
         if (
             jobs.map { it.line.source }.distinct().size != 1 ||
@@ -166,6 +179,7 @@ internal class PreparedVoice {
                     draftId.isNotEmpty()
             )
                 return 0
+            lines = jobs.map { it.line }
             rendering = jobs
             epoch++
         }
@@ -262,7 +276,7 @@ internal class PreparedVoice {
     // Do not strip negations, units or punctuation to increase the hit rate.
     @Synchronized
     fun match(text: String, offered: List<Line>) =
-        clips.firstOrNull { it.line.answer == text && it.line in offered }
+        clips.firstOrNull { clip -> clip.line.answer == text && offered.any { it === clip.line } }
 
     // Playback worker only. Observe the exact offer again after the queue handoff.
     // Wait only if at least 100 ms of PCM has already arrived. Never publish a
@@ -277,6 +291,10 @@ internal class PreparedVoice {
         val line = offered.firstOrNull { it.answer == text } ?: return null
         val (job, version) =
             synchronized(this) {
+                if (line.withdrawn) {
+                    request.cancel()
+                    return null
+                }
                 clips
                     .firstOrNull { it.line === line }
                     ?.let {
@@ -342,6 +360,8 @@ internal class PreparedVoice {
                     source.offset != 0 ||
                     source.updated <= 0L ||
                     source.text.length >= 600 ||
+                    revision.containsMatchIn(source.title) ||
+                    revision.containsMatchIn(source.text) ||
                     uncertainQuote.containsMatchIn(source.title) ||
                     uncertainQuote.containsMatchIn(source.text)
             )
@@ -455,9 +475,15 @@ internal class PreparedVoice {
                     requiredCondition.containsMatchIn(quote))
         }
 
+        private val revision =
+            Regex(
+                """改[成为到至期在]|改了?(?:时间|日期|日程)|调整[为到至]|[调挪移换][至到]|延至|延后|顺延|纠正|更正|推迟|提前|作废|换成|变更|延期|\b(?:cancel\w*|chang\w*|moved|rescheduled|postponed|revised|no longer)\b""",
+                RegexOption.IGNORE_CASE,
+            )
         private val changed =
             Regex(
-                """不|没|先别|取消|除外|除了|排除|放弃|改成|改为|改到|纠正|更正|推迟|提前|作废|换成|变更|延期|\b(?:not|except|without|instead|cancel\w*|chang\w*|moved|rescheduled|no longer|never)\b|n['’]t\b|\[P\d""",
+                revision.pattern +
+                    """|不|没|先别|取消|除外|除了|排除|放弃|\b(?:not|except|without|instead|never)\b|n['’]t\b|\[P\d""",
                 RegexOption.IGNORE_CASE,
             )
         private val qualified =
@@ -478,20 +504,33 @@ internal class PreparedVoice {
                 RegexOption.IGNORE_CASE,
             )
 
-        private fun constraints(text: String) =
-            quantity.findAll(text).map { it.value.trim().lowercase() }.toSet() +
-                AnswerGuard.days(text)
+        // Keep date components in order. A bag of numbers conflates 03/12 with 12/03.
+        private const val month =
+            """(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"""
+        private val date =
+            Regex(
+                """(?:\d{4}[-/])?\d{1,2}[-/]\d{1,2}|(?:[0-9零〇一二三四五六七八九十]{1,3}月)?[0-9零〇一二三四五六七八九十]{1,3}[日号]|$month\.?\s+\d{1,2}|\d{1,2}\s+$month""",
+                RegexOption.IGNORE_CASE,
+            )
+
+        private fun calendar(text: String) =
+            AnswerGuard.days(text) + date.findAll(text).map { it.value.lowercase() }
+
+        private fun quantities(text: String) =
+            quantity.findAll(text).map { it.value.trim().lowercase() }.toSet()
 
         // Fresh generation remains available even if a shortcut is unsafe.
         fun offer(input: JSONObject, lines: List<Line>): List<Line> {
+            input.remove("prepared")
             val question = input.getString("question")
+            val previous = input.optString("previous")
             if (
                 lines.isEmpty() ||
                     BudgetCheck.unknown in question ||
                     changed.containsMatchIn(question) ||
                     permission.containsMatchIn(question) ||
                     ReplyReview.hasVeto(question) ||
-                    changed.containsMatchIn(input.optString("previous"))
+                    changed.containsMatchIn(previous)
             )
                 return emptyList()
             if (
@@ -499,7 +538,7 @@ internal class PreparedVoice {
                     .containsMatchIn(question)
             )
                 return emptyList()
-            val prior = input.optString("previous").substringAfterLast('\n')
+            val prior = previous.substringAfterLast('\n')
             if (
                 conditional.containsMatchIn(question) ||
                     conditional.containsMatchIn(prior) ||
@@ -507,13 +546,24 @@ internal class PreparedVoice {
                     input.has("leadIn")
             )
                 return emptyList()
-            val required = constraints(question) + constraints(prior)
+            val required = quantities(question) + quantities(prior)
+            val dates = calendar(question) + calendar(prior)
+            // An intervening line about another detail does not undo a reschedule.
+            // When dates disagree, let the ordinary reviewed answer resolve the context.
+            val contextDates = dates + calendar(previous.substringBeforeLast('\n', ""))
             val safe =
                 lines.filter { line ->
-                    val known = constraints(line.quote)
-                    standalone(line.answer) &&
+                    val known = quantities(line.quote)
+                    val spokenDates = calendar(line.answer)
+                    !line.withdrawn &&
+                        standalone(line.answer) &&
+                        (spokenDates.isEmpty() || !revision.containsMatchIn(line.source.text)) &&
+                        calendar(line.quote).containsAll(spokenDates + dates) &&
+                        (spokenDates.isEmpty() ||
+                            contextDates.isEmpty() ||
+                            spokenDates == contextDates) &&
                         known.containsAll(required) &&
-                        known.containsAll(constraints(line.answer)) &&
+                        known.containsAll(quantities(line.answer)) &&
                         qualified.findAll(line.quote).all { line.answer.contains(it.value, true) }
                 }
             if (safe.isNotEmpty())
@@ -529,7 +579,8 @@ internal class PreparedVoice {
         fun resolve(raw: String, offered: List<Line>): String {
             if (raw == "[WAIT]") return raw
             val index = offered.indices.firstOrNull { raw == "[P${it+1}]" }
-            if (index != null) return offered[index].answer
+            if (index != null)
+                return if (offered[index].withdrawn) "[WAIT]" else offered[index].answer
             if (raw.startsWith("[") || Regex("\\[P[0-9]").containsMatchIn(raw)) return "[WAIT]"
             return raw
         }

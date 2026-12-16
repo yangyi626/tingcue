@@ -45,6 +45,97 @@ class ReplyAudioTest {
     private fun context(text: String = question) = obj("scene" to "discussion", "question" to text)
 
     @Test
+    fun publicCacheEvictsTheLeastRecentlyUsedBytes() {
+        val entries = JSONArray()
+        val large = ByteArray(480000) { 17 }
+        for (text in listOf("第一句。", "第二句。", "第三句。")) {
+            val key =
+                MessageDigest.getInstance("SHA-256")
+                    .digest(text.toByteArray() + byteArrayOf(0) + large)
+                    .joinToString("") { "%02x".format(it) }
+            entries.put(obj("text" to text, "id" to "fixture", "lang" to "zh", "key" to key))
+        }
+        var reads = 0
+        val library = ReplyAudio { file ->
+            if (file == "manifest.json") entries.toString().toByteArray()
+            else {
+                reads++
+                large.copyOf()
+            }
+        }
+        for (text in listOf("第一句。", "第二句。", "第一句。", "第三句。", "第一句。")) assertNotNull(
+            library.audio(text)
+        )
+        assertEquals(3, reads)
+        assertNotNull(library.audio("第二句。"))
+        assertEquals(4, reads)
+    }
+
+    @Test
+    fun verifiedClipsAreReusedWithoutAliasingOrCachingFailures() {
+        val hash =
+            MessageDigest.getInstance("SHA-256")
+                .digest(sentence.toByteArray() + byteArrayOf(0) + pcm)
+                .joinToString("") { "%02x".format(it) }
+        val manifest =
+            JSONArray()
+                .put(obj("text" to sentence, "id" to "choose", "lang" to "zh", "key" to hash))
+                .put(obj("text" to "另一句。", "id" to "risk", "lang" to "zh", "key" to hash))
+                .toString()
+                .toByteArray()
+        var reads = 0
+        val library = ReplyAudio {
+            if (it == "manifest.json") manifest
+            else if (++reads == 1) ByteArray(pcm.size) else pcm.copyOf()
+        }
+        assertNull(library.audio(sentence))
+        val result = checkNotNull(library.audio(sentence))
+        result.fill(0)
+        assertArrayEquals(pcm, library.audio(sentence))
+        assertEquals(2, reads)
+        assertNull(library.audio(sentence + "？"))
+        assertNull(library.audio("另一句。"))
+    }
+
+    @Test
+    fun wordingCanWarmAnAssetButCannotApproveOrReuseAChangedAnswer() {
+        val hash =
+            MessageDigest.getInstance("SHA-256")
+                .digest(sentence.toByteArray() + byteArrayOf(0) + pcm)
+                .joinToString("") { "%02x".format(it) }
+        val manifest =
+            JSONArray()
+                .put(obj("text" to sentence, "id" to "choose", "lang" to "zh", "key" to hash))
+                .toString()
+                .toByteArray()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var reads = 0
+        val library = ReplyAudio { file ->
+            if (file == "manifest.json") manifest
+            else {
+                reads++
+                entered.countDown()
+                check(release.await(3, TimeUnit.SECONDS))
+                pcm.copyOf()
+            }
+        }
+        val input = context()
+        try {
+            library.suggest(input, "zh")
+            assertTrue(entered.await(1, TimeUnit.SECONDS))
+            assertEquals(sentence, input.getString("possibleWording"))
+            assertNull(library.audio("先别投票。"))
+            library.suggest(input.put("previous", "投票已经被否决。"), "zh")
+            assertFalse(input.has("possibleWording"))
+        } finally {
+            release.countDown()
+        }
+        assertArrayEquals(pcm, library.audio(sentence))
+        assertEquals(1, reads)
+    }
+
+    @Test
     fun exactAudioOnlyAndMissingOrCorruptClipFallsBack() {
         val library = fixture()
         assertArrayEquals(pcm, library.audio(sentence))

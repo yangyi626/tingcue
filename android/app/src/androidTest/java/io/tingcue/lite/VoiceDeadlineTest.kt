@@ -35,6 +35,368 @@ class VoiceDeadlineTest {
     }
 
     @Test
+    fun clearingAMatchedQuoteBeforeAndDuringDispatchInvalidatesTheHandoff() {
+        val bank = PreparedVoice()
+        val source = Source("doc", "安排", "访谈安排在周一。", 1, 0, "蓝鹭", 1)
+        val quotes = PreparedVoice.quotes(source, "zh")
+        val calls = AtomicInteger()
+        val starts = AtomicInteger()
+        val voice =
+            DeepSeekSpeech(attrs) { _, _ ->
+                calls.incrementAndGet()
+                audio()
+            }
+        for (before in listOf(true, false)) {
+            bank.warmQuotes(bank.clear(), listOf(quotes.single().ticket), quotes) { _, _ ->
+                ByteArray(9600) { 16 }
+            }
+            val options = bank.candidates(obj("question" to "访谈哪天？"), listOf(source))
+            val clip = checkNotNull(bank.match(source.text, options))
+            if (before) bank.clear()
+            val done = CountDownLatch(1)
+            var failure: String? = null
+            voice.speak(
+                source.text,
+                { starts.incrementAndGet() },
+                prepared = clip,
+                onAudioReady = { _, _ -> bank.clear() },
+            ) {
+                failure = it
+                done.countDown()
+            }
+            assertTrue(done.await(2, TimeUnit.SECONDS))
+            assertEquals("expired", failure)
+            assertEquals(0, calls.get())
+            assertEquals(0, starts.get())
+        }
+    }
+
+    @Test
+    fun aPartiallyReadSupersededCallCannotBlockTheNextCueOrPublishLateAudio() {
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val oldEvents = AtomicInteger()
+        val newStarts = AtomicInteger()
+        val bank = SessionVoice()
+        val voice =
+            DeepSeekSpeech(attrs) { text, _ ->
+                if (text == "old")
+                    stalledAfter(2) {
+                        blocked.countDown()
+                        // Simulate a transport slow to return from an already cancelled read.
+                        try {
+                            release.await(4, TimeUnit.SECONDS)
+                        } finally {
+                            closed.countDown()
+                        }
+                    }
+                else audio()
+            }
+        try {
+            voice.speak("old", { oldEvents.incrementAndGet() }, session = bank) {
+                oldEvents.incrementAndGet()
+            }
+            assertTrue(blocked.await(2, TimeUnit.SECONDS))
+            val started = CountDownLatch(1)
+            val done = CountDownLatch(1)
+            var failure: String? = "pending"
+            voice.speak(
+                "new",
+                {
+                    newStarts.incrementAndGet()
+                    started.countDown()
+                },
+                session = bank,
+                expiresAt = SystemClock.elapsedRealtime() + 1500,
+            ) {
+                failure = it
+                done.countDown()
+            }
+            assertTrue("stale read held playback", started.await(1, TimeUnit.SECONDS))
+            release.countDown()
+            assertTrue(closed.await(1, TimeUnit.SECONDS))
+            assertTrue(done.await(3, TimeUnit.SECONDS))
+            assertNull(failure)
+            assertEquals(1, newStarts.get())
+            assertEquals(0, oldEvents.get())
+            assertNull(bank.find("old"))
+            assertNotNull(bank.find("new"))
+        } finally {
+            release.countDown()
+            voice.stop()
+            bank.close()
+        }
+    }
+
+    @Test
+    fun aDeadlineDuringALongSilentStreamStopsReadingEvenIfTheSourceIgnoresCancellation() {
+        val seen = AtomicInteger()
+        val voice =
+            DeepSeekSpeech(attrs) { _, _ ->
+                val source =
+                    object : Source {
+                        override fun read(sink: Buffer, byteCount: Long): Long {
+                            if (seen.incrementAndGet() > 50) return -1
+                            Thread.sleep(20)
+                            sink.writeShort(0)
+                            return 2
+                        }
+
+                        override fun timeout() = Timeout.NONE
+
+                        override fun close() {}
+                    }
+                audio().newBuilder().body(source.buffer().asResponseBody()).build()
+            }
+        val done = CountDownLatch(1)
+        var failure: String? = null
+        voice.speak("expired", { fail() }, expiresAt = SystemClock.elapsedRealtime() + 150) {
+            failure = it
+            done.countDown()
+        }
+        assertTrue(done.await(750, TimeUnit.MILLISECONDS))
+        assertEquals("expired", failure)
+        assertTrue(seen.get() < 50)
+    }
+
+    @Test
+    fun duplicateSubmissionDoesNotRestartAnActiveTurnButAnExplicitNewTurnCanRepeat() {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val starts = AtomicInteger()
+        val finishes = AtomicInteger()
+        val voice =
+            DeepSeekSpeech(attrs) { _, _ ->
+                if (calls.incrementAndGet() == 1) {
+                    arrived.countDown()
+                    check(release.await(3, TimeUnit.SECONDS))
+                }
+                audio()
+            }
+        val first = TurnMetrics(SystemClock.elapsedRealtime())
+        fun submit(turn: TurnMetrics, done: CountDownLatch) {
+            voice.speak("周四交付。", { starts.incrementAndGet() }, metrics = turn) {
+                if (it == null) finishes.incrementAndGet()
+                done.countDown()
+            }
+        }
+        val done = CountDownLatch(1)
+        try {
+            submit(first, done)
+            assertTrue(arrived.await(1, TimeUnit.SECONDS))
+            submit(first, done)
+        } finally {
+            release.countDown()
+        }
+        assertTrue(done.await(3, TimeUnit.SECONDS))
+        assertEquals(1, calls.get())
+        assertEquals(1, starts.get())
+        assertEquals(1, finishes.get())
+        // A retry of the completion event must not play a second copy, either.
+        submit(first, CountDownLatch(1))
+        Thread.sleep(100)
+        assertEquals(1, calls.get())
+        val repeat = CountDownLatch(1)
+        submit(TurnMetrics(SystemClock.elapsedRealtime()), repeat)
+        assertTrue(repeat.await(3, TimeUnit.SECONDS))
+        assertEquals(2, calls.get())
+        assertEquals(2, starts.get())
+        assertEquals(2, finishes.get())
+        voice.stop()
+    }
+
+    @Test
+    fun staleSubmissionCannotCutOffAnApprovedAnswer() {
+        val started = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        val expired = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val extraEvents = AtomicInteger()
+        val voice =
+            DeepSeekSpeech(attrs) { _, _ ->
+                calls.incrementAndGet()
+                audio()
+            }
+        val cache = SessionVoice()
+        try {
+            voice.speak("current", { started.countDown() }, session = cache) {
+                if (it == null) done.countDown()
+            }
+            assertTrue(started.await(1, TimeUnit.SECONDS))
+            voice.speak(
+                "late",
+                { extraEvents.incrementAndGet() },
+                expiresAt = SystemClock.elapsedRealtime() - 1,
+            ) {
+                if (it == "expired") expired.countDown()
+            }
+            assertTrue(expired.await(1, TimeUnit.SECONDS))
+            voice.speak("withdrawn", { extraEvents.incrementAndGet() }, authorized = { false }) {
+                extraEvents.incrementAndGet()
+            }
+            assertTrue(done.await(2, TimeUnit.SECONDS))
+            assertNotNull(cache.find("current"))
+            assertEquals(0, extraEvents.get())
+            assertEquals(1, calls.get())
+        } finally {
+            voice.stop()
+            cache.close()
+        }
+    }
+
+    @Test
+    fun shortEvenBodyWithDeclaredLengthIsNotACompleteReplay() {
+        val finished = CountDownLatch(1)
+        val cache = SessionVoice()
+        val calls = AtomicInteger()
+        val voice =
+            DeepSeekSpeech(attrs) { _, _ ->
+                calls.incrementAndGet()
+                stalledAfter(9600, 48000L) {}
+            }
+        var reason: String? = null
+        try {
+            voice.speak("incomplete", {}, session = cache) {
+                reason = it
+                finished.countDown()
+            }
+            assertTrue(finished.await(2, TimeUnit.SECONDS))
+            assertNotNull(reason)
+            assertTrue(cache.find("incomplete") == null)
+            assertEquals(1, calls.get())
+        } finally {
+            voice.stop()
+            cache.close()
+        }
+    }
+
+    @Test
+    fun deadlineReportsOnceEvenWhileTheCancelledStreamCannotReturn() {
+        for (bytes in listOf(0, 2)) {
+            val blocked = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val left = CountDownLatch(1)
+            val expired = CountDownLatch(1)
+            val events = AtomicInteger()
+            val voice =
+                DeepSeekSpeech(attrs) { _, _ ->
+                    stalledAfter(bytes) {
+                        blocked.countDown()
+                        release.await(4, TimeUnit.SECONDS)
+                        left.countDown()
+                    }
+                }
+            try {
+                voice.speak(
+                    "late",
+                    { events.incrementAndGet() },
+                    expiresAt = SystemClock.elapsedRealtime() + 450,
+                ) {
+                    events.incrementAndGet()
+                    if (it == "expired") expired.countDown()
+                }
+                assertTrue(blocked.await(1, TimeUnit.SECONDS))
+                assertTrue("blocked after $bytes bytes", expired.await(1, TimeUnit.SECONDS))
+                assertFalse(voice.isPlaying())
+                release.countDown()
+                assertTrue(left.await(1, TimeUnit.SECONDS))
+                assertEquals(1, events.get())
+            } finally {
+                release.countDown()
+                voice.stop()
+            }
+        }
+    }
+
+    @Test
+    fun twoCancelledReadsCannotSerializeTheNextApprovedCue() {
+        val entered = List(2) { CountDownLatch(1) }
+        val release = CountDownLatch(1)
+        val stale = AtomicInteger()
+        val starts = AtomicInteger()
+        val done = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val session = SessionVoice()
+        val voice =
+            DeepSeekSpeech(attrs) { text, _ ->
+                calls.incrementAndGet()
+                if (text == "fresh") audio()
+                else
+                    stalledAfter(2) {
+                        entered[text.toInt()].countDown()
+                        release.await(5, TimeUnit.SECONDS)
+                    }
+            }
+        try {
+            for (i in entered.indices) {
+                voice.speak(i.toString(), { stale.incrementAndGet() }, session = session) {
+                    stale.incrementAndGet()
+                }
+                assertTrue(entered[i].await(1, TimeUnit.SECONDS))
+            }
+            val started = CountDownLatch(1)
+            voice.speak(
+                "fresh",
+                {
+                    starts.incrementAndGet()
+                    started.countDown()
+                },
+                session = session,
+                expiresAt = SystemClock.elapsedRealtime() + 1500,
+            ) {
+                if (it == null) done.countDown()
+            }
+            assertTrue("two old reads held the approved cue", started.await(1, TimeUnit.SECONDS))
+            release.countDown()
+            assertTrue(done.await(3, TimeUnit.SECONDS))
+            assertEquals(0, stale.get())
+            assertEquals(1, starts.get())
+            assertEquals(3, calls.get())
+            assertNotNull(session.find("fresh"))
+            assertTrue(entered.indices.all { session.find(it.toString()) == null })
+        } finally {
+            release.countDown()
+            voice.stop()
+            session.close()
+        }
+    }
+
+    @Test
+    fun supersededQueuedCuesNeverOpenTheirOwnStream() {
+        val slots = List(3) { CountDownLatch(1) }
+        val release = CountDownLatch(1)
+        val stale = AtomicInteger()
+        val done = CountDownLatch(1)
+        val voice =
+            DeepSeekSpeech(attrs) { text, _ ->
+                val slot = text.toIntOrNull()
+                if (slot != null) {
+                    slots[slot].countDown()
+                    release.await(4, TimeUnit.SECONDS)
+                } else if (text != "winner") stale.incrementAndGet()
+                audio()
+            }
+        try {
+            fun obsolete(text: String) =
+                voice.speak(text, { stale.incrementAndGet() }) { stale.incrementAndGet() }
+            for (i in slots.indices) {
+                obsolete(i.toString())
+                assertTrue(slots[i].await(1, TimeUnit.SECONDS))
+            }
+            repeat(12) { obsolete("removed") }
+            voice.speak("winner", {}) { if (it == null) done.countDown() }
+            release.countDown()
+            assertTrue(done.await(3, TimeUnit.SECONDS))
+            assertEquals(0, stale.get())
+        } finally {
+            release.countDown()
+            voice.stop()
+        }
+    }
+
+    @Test
     fun expiredBeforeDispatchDoesNotRequestSpeech() {
         val attempts = AtomicInteger()
         val voice =
@@ -106,7 +468,7 @@ class VoiceDeadlineTest {
     }
 
     // Hold the second network read. No speaker or real provider required.
-    private fun stalledAfter(bytes: Int, wait: () -> Unit): Response {
+    private fun stalledAfter(bytes: Int, declared: Long = -1, wait: () -> Unit): Response {
         val first = Buffer().write(ByteArray(bytes) { if (it % 2 == 0) 0 else 8 })
         val source =
             object : Source {
@@ -120,7 +482,10 @@ class VoiceDeadlineTest {
 
                 override fun close() {}
             }
-        return audio().newBuilder().body(source.buffer().asResponseBody()).build()
+        return audio()
+            .newBuilder()
+            .body(source.buffer().asResponseBody(contentLength = declared))
+            .build()
     }
 
     @Test
