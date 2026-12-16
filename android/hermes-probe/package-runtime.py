@@ -29,6 +29,10 @@ with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as out:
                 continue
             if "__pycache__" in file.parts or (file.suffix not in data_types and file.name not in data_names):
                 continue
+            # SDK documentation examples include credential-shaped placeholders. They are
+            # not runtime models, and should never look like user secrets in an APK audit.
+            if file.parts[:2] == ("botocore", "data") and file.name == "examples-1.json":
+                continue
             real = dist.locate_file(file)
             if real.is_file():
                 out.write(real, "deps/" + str(file))
