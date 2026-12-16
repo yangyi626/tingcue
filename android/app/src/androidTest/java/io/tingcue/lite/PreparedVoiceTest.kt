@@ -362,6 +362,75 @@ class PreparedVoiceTest {
     private fun audio() = ByteArray(9600) { 32 }
 
     @Test
+    fun revisedDateAndOldOfferCannotRideThroughASecondRender() {
+        val source = ref.copy(text = "访谈安排在周一。")
+        val quote = PreparedVoice.quote(source, "zh")!!
+        fun prepare(): List<PreparedVoice.Line> {
+            assertTrue(warmOne(cache.clear(), quote.ticket, quote) { _, _ -> audio() })
+            return cache.candidates(obj("question" to "访谈哪天？"), listOf(source))
+        }
+        val old = prepare()
+        assertNotNull(cache.match(source.text, old))
+        val current = prepare()
+        assertNotNull(cache.match(source.text, current))
+        assertEquals("[WAIT]", PreparedVoice.resolve("[P1]", old))
+        assertNull(LiveDecision.parse("REPLY|[P1]", "访谈哪天？", old))
+        assertTrue(cache.match(source.text, old) == null)
+        val request = Generation()
+        assertNull(cache.pickup(source.text, old, request, Long.MAX_VALUE, null))
+        assertTrue("a withdrawn offer cannot trigger fresh synthesis", request.cancelled)
+        assertNull(cache.match(source.text, current.map { it.copy() }))
+    }
+
+    @Test
+    fun recheckingAnOfferDropsSupersededAndAmbiguousCalendarFacts() {
+        val day = "访谈安排在周一。"
+        assertTrue(PreparedVoice.quotes(ref.copy(text = day + "访谈调整到周四。"), "zh").isEmpty())
+        val line = PreparedVoice.Line("访谈哪天？", day, day, ref.copy(text = day))
+        val input = obj("question" to "访谈哪天？")
+        assertEquals(listOf(line), PreparedVoice.offer(input, listOf(line)))
+        assertTrue(input.has("prepared"))
+        for (previous in
+            listOf(
+                "访谈调整至周四。\n还要确认场地。",
+                "访谈改期了。",
+                "The interview was postponed to Thursday.\nThe room is booked.",
+            )) {
+            input.put("previous", previous)
+            assertTrue(previous, PreparedVoice.offer(input, listOf(line)).isEmpty())
+            assertFalse("no stale model codes", input.has("prepared"))
+        }
+        val dates =
+            listOf(
+                "十二月十六号" to "十二月十七号",
+                "2026-03-12" to "2026-12-03",
+                "周一" to "下周一",
+                "March 12" to "April 12",
+                "13 January" to "13 February",
+            )
+        for ((old, new) in dates) {
+            val text = "访谈安排在$old。"
+            val option = line.copy(answer = text, quote = text, source = ref.copy(text = text))
+            fun choices(date: String) =
+                PreparedVoice.offer(
+                    obj("question" to "访谈哪天？", "previous" to "访谈定在$date。"),
+                    listOf(option),
+                )
+            assertEquals(listOf(option), choices(old))
+            assertTrue(new, choices(new).isEmpty())
+        }
+        val two = day + "复盘安排在周四。"
+        val conflicting = line.copy(quote = two, source = ref.copy(text = two))
+        assertTrue(
+            PreparedVoice.offer(
+                    obj("question" to "访谈哪天？", "previous" to "访谈定在周四。"),
+                    listOf(conflicting),
+                )
+                .isEmpty()
+        )
+    }
+
+    @Test
     fun optingOutRejectsAnAlreadyPreparedPersonalizedScriptButKeepsPlainQuotes() {
         for (personalized in listOf(false, true)) {
             val draft = register(personalized = personalized)

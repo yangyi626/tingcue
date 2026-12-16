@@ -5,9 +5,10 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.SystemClock
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 // 24 kHz mono PCM16LE. Network reads can split a sample, even in the first packet.
@@ -54,20 +55,38 @@ internal class DeepSeekSpeech(
         val deadlines = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     }
 
-    private val playback = Executors.newSingleThreadExecutor()
+    // A cancelled socket can stay in read() for a while. Give its replacement a lane,
+    // but keep one output owner and at most one pending (latest) cue.
+    private val playback =
+        ThreadPoolExecutor(2, 2, 20L, TimeUnit.SECONDS, ArrayBlockingQueue(1)).apply {
+            allowCoreThreadTimeOut(true)
+        }
     @Volatile private var generation = 0L
     @Volatile private var playing: AudioTrack? = null
 
     internal fun isPlaying() = playing != null
 
     private var remoteToken: Generation? = null
+    private var observer: ScheduledFuture<*>? = null
+    private var activeTurn: TurnMetrics? = null
+    private var activeText: String? = null
+
+    private fun forgetOwner() {
+        observer?.cancel(false)
+        observer = null
+        remoteToken = null
+        activeTurn = null
+        activeText = null
+    }
 
     @Synchronized
     fun stop() {
         generation++
+        playback.queue.clear()
         remoteToken?.cancel()
-        remoteToken = null
+        forgetOwner()
         playing?.let {
+            playing = null
             runCatching {
                 it.pause()
                 it.flush()
@@ -111,44 +130,67 @@ internal class DeepSeekSpeech(
         authorized: () -> Boolean = { true },
         finished: (String?) -> Unit,
     ) {
+        // A second delivery of this exact turn is not a new speaking opportunity.
+        // A replay request on a later turn (or an explicit preview) still works.
+        if (metrics != null && metrics === activeTurn && activeText == text) return
         stop()
         val token = generation
         fun active() = token == generation && authorized()
         val request = Generation()
         remoteToken = request
+        activeTurn = metrics
+        activeText = text
         val submitted = SystemClock.elapsedRealtime()
+        if (expiresAt != Long.MAX_VALUE) {
+            observer =
+                deadlines.schedule(
+                    {
+                        synchronized(this) {
+                            if (remoteToken === request && playing == null) request.cancel()
+                        }
+                    },
+                    (expiresAt - submitted).coerceAtLeast(0L),
+                    TimeUnit.MILLISECONDS,
+                )
+        }
         playback.execute {
             var track: AudioTrack? = null
             var response: okhttp3.Response? = null
-            var timeout: ScheduledFuture<*>? = null
+            var ready = prepared?.takeIf { it.line.answer == text }
+            fun checkPending() {
+                if (ready?.line?.withdrawn == true || SystemClock.elapsedRealtime() >= expiresAt)
+                    request.cancel()
+                check(!request.cancelled) { "expired" }
+            }
+            fun complete(error: String?, copy: SessionVoice.Copy? = null) {
+                synchronized(this) {
+                    if (!active() || remoteToken !== request) return
+                    if (copy != null) session?.played(text, copy)
+                    forgetOwner()
+                    finished(error)
+                }
+            }
             try {
                 if (!active()) return@execute
-                if (SystemClock.elapsedRealtime() >= expiresAt) {
-                    finished("expired")
-                    return@execute
-                }
+                checkPending()
                 val rate = 24000
-                val prior = if (prepared == null) session?.find(text) else null
-                val bundled =
-                    if (prepared == null && prior == null) replyAudio?.audio(text) else null
-                val ready =
-                    prepared
-                        ?: if (prior == null && bundled == null)
-                            pickup?.invoke(request, minOf(expiresAt, submitted + 100L))
-                        else null
+                val prior = if (ready == null) session?.find(text) else null
+                val bundled = if (ready == null && prior == null) replyAudio?.audio(text) else null
+                if (ready == null && prior == null && bundled == null)
+                    ready =
+                        pickup?.invoke(request, minOf(expiresAt, submitted + 100L))?.takeIf {
+                            it.line.answer == text
+                        }
                 if (!active()) return@execute
-                if (request.cancelled || SystemClock.elapsedRealtime() >= expiresAt) {
-                    finished("expired")
-                    return@execute
-                }
+                checkPending()
                 val copy =
                     if (session != null && prior == null && ready == null && bundled == null)
                         SessionVoice.Copy()
                     else null
                 val chunks =
-                    if (ready != null && ready.line.answer == text) {
+                    if (ready != null) {
                         metrics?.mark(TurnStep.PREPARED_VOICE)
-                        pcmChunks(ready.bytes.inputStream()).iterator()
+                        pcmChunks(checkNotNull(ready).bytes.inputStream()).iterator()
                     } else if (prior != null) {
                         metrics?.mark(TurnStep.SESSION_VOICE)
                         pcmChunks(prior.inputStream()).iterator()
@@ -156,23 +198,8 @@ internal class DeepSeekSpeech(
                         metrics?.mark(TurnStep.BUNDLED_VOICE)
                         pcmChunks(bundled.inputStream()).iterator()
                     } else {
-                        if (expiresAt != Long.MAX_VALUE) {
-                            timeout =
-                                deadlines.schedule(
-                                    {
-                                        synchronized(this) {
-                                            // The playback observer takes over once a track
-                                            // owns this request.
-                                            if (remoteToken === request && playing == null)
-                                                request.cancel()
-                                        }
-                                    },
-                                    (expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L),
-                                    TimeUnit.MILLISECONDS,
-                                )
-                        }
-                        metrics?.request(TurnStage.TTS, request.timing)
                         if (!active()) return@execute
+                        metrics?.request(TurnStage.TTS, request.timing)
                         response = stream(text, request)
                         pcmChunks(checkNotNull(response.body).byteStream(), copy) {
                                 metrics?.mark(TurnStep.FIRST_PACKET)
@@ -183,12 +210,17 @@ internal class DeepSeekSpeech(
                 var onset: Int
                 do {
                     if (!active()) return@execute
+                    checkPending()
                     check(chunks.hasNext()) { "voiceFailed" }
                     initial = chunks.next()
                     onset = initial.indexOfFirst { kotlin.math.abs(it) > 0.001f }
                 } while (onset < 0)
-                if (!active()) return@execute
-                onAudioReady(submitted, SystemClock.elapsedRealtime())
+                synchronized(this) {
+                    if (!active()) return@execute
+                    checkPending()
+                    onAudioReady(submitted, SystemClock.elapsedRealtime())
+                    checkPending()
+                }
                 val skip = (onset - rate / 40).coerceAtLeast(0)
                 val sink = openTrack(rate)
                 track = sink
@@ -198,10 +230,18 @@ internal class DeepSeekSpeech(
                 // non-silent frame independently until it plays or the cue expires.
                 // Called under the same lock as stop, replacement and release.
                 fun observe() {
-                    if (announced || request.cancelled || !active() || playing !== sink) return
-                    if (sink.playbackHeadPosition > onset - skip) {
+                    if (request.cancelled || playing !== sink) return
+                    val expired = !announced && SystemClock.elapsedRealtime() >= expiresAt
+                    if (!active() || ready?.line?.withdrawn == true || expired) {
+                        if (expired) metrics?.mark(TurnStep.START_EXPIRED)
+                        request.cancel()
+                        runCatching {
+                            sink.pause()
+                            sink.flush()
+                        }
+                    } else if (!announced && sink.playbackHeadPosition > onset - skip) {
                         announced = true
-                        timeout?.cancel(false)
+                        observer?.cancel(false)
                         val route = runCatching { sink.routedDevice?.type }.getOrNull()
                         started(
                             when (route) {
@@ -219,14 +259,6 @@ internal class DeepSeekSpeech(
                                 else -> CueOutput.OTHER
                             }
                         )
-                    } else if (SystemClock.elapsedRealtime() >= expiresAt) {
-                        timeout?.cancel(false)
-                        metrics?.mark(TurnStep.START_EXPIRED)
-                        request.cancel()
-                        runCatching {
-                            sink.pause()
-                            sink.flush()
-                        }
                     }
                 }
                 fun checkPlayback() {
@@ -237,14 +269,11 @@ internal class DeepSeekSpeech(
                 }
                 synchronized(this) {
                     if (!active()) return@execute
-                    if (request.cancelled || SystemClock.elapsedRealtime() >= expiresAt) {
-                        finished("expired")
-                        return@execute
-                    }
-                    timeout?.cancel(false)
+                    checkPending()
+                    observer?.cancel(false)
                     playing = sink
                     sink.play()
-                    timeout =
+                    observer =
                         deadlines.scheduleWithFixedDelay(
                             { synchronized(this) { observe() } },
                             8,
@@ -259,14 +288,16 @@ internal class DeepSeekSpeech(
                     checkPlayback()
                     var progress = SystemClock.elapsedRealtime()
                     while (offset < samples.size && active()) {
-                        checkPlayback()
                         val n =
-                            sink.write(
-                                samples,
-                                offset,
-                                minOf(rate / 50, samples.size - offset),
-                                AudioTrack.WRITE_NON_BLOCKING,
-                            )
+                            synchronized(this) {
+                                checkPlayback()
+                                sink.write(
+                                    samples,
+                                    offset,
+                                    minOf(rate / 50, samples.size - offset),
+                                    AudioTrack.WRITE_NON_BLOCKING,
+                                )
+                            }
                         check(n >= 0) { "audioFailed" }
                         if (n == 0) {
                             check(SystemClock.elapsedRealtime() - progress < 2000) { "audioFailed" }
@@ -299,17 +330,13 @@ internal class DeepSeekSpeech(
                 }
                 if (active()) {
                     checkPlayback()
-                    if (copy != null && announced) session?.played(text, copy)
-                    finished(null)
+                    check(announced) { "audioFailed" }
+                    complete(null, copy)
                 }
             } catch (e: Exception) {
-                synchronized(this) {
-                    timeout?.cancel(false)
-                    if (playing === track) playing = null
-                }
                 if (active()) {
                     if (request.cancelled) {
-                        finished("expired")
+                        complete("expired")
                         return@execute
                     }
                     val device =
@@ -319,7 +346,7 @@ internal class DeepSeekSpeech(
                                 e is IllegalArgumentException)
                     val stage = if (device) TurnStage.PLAYBACK else TurnStage.TTS
                     metrics?.failed(stage, e)
-                    finished(
+                    complete(
                         when (failureReason(stage, e)) {
                             "DEVICE" -> "audioFailed"
                             "AUTH" -> if (e.message == "noKey") "noKey" else "keyDenied"
@@ -332,19 +359,18 @@ internal class DeepSeekSpeech(
                     )
                 }
             } finally {
-                timeout?.cancel(false)
-                response?.close()
                 synchronized(this) {
-                    if (remoteToken === request) remoteToken = null
+                    if (remoteToken === request) forgetOwner()
                     if (playing === track) playing = null
-                    track?.let {
-                        runCatching {
-                            it.pause()
-                            it.flush()
-                        }
-                        it.release()
-                    }
                 }
+                track?.let {
+                    runCatching {
+                        it.pause()
+                        it.flush()
+                    }
+                    it.release()
+                }
+                response?.close()
             }
         }
     }
