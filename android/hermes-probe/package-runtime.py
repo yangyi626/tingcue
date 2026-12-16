@@ -1,6 +1,7 @@
 """Bundle tracked Hermes runtime files, Python dependencies and Android extensions."""
 import importlib.metadata as md
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -44,4 +45,10 @@ with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as out:
                 header = binary.read(20)
             if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != 183:
                 raise ValueError(f"Expected an arm64 ELF library: {library}")
+            # Include compiler diagnostics and Rust panic strings in the privacy check.
+            # A stale build can still carry a local username even without debug symbols.
+            if re.search(rb"/(?:Users|home)/[^/\x00\r\n]{1,96}/|/var/folders/", library.read_bytes()):
+                raise ValueError(
+                    f"Local build path in {library.name}. Rebuild with hermes-probe/build-native.sh"
+                )
             out.write(library, "deps/" + library.relative_to(native).as_posix())
