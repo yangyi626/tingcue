@@ -459,26 +459,24 @@ class Capture(
             }
         }
         if (stopped) return
+        val drain = CaptureReader(reader, ::stop)
         // In local mode the writer is the sole consumer. Never initialize VAD or ASR.
         if (frames == null) {
             thread(name = "TingCue-local-mic") { reader.run() }
-            try {
-                reader.get()
-            } catch (e: java.util.concurrent.ExecutionException) {
-                throw e.cause ?: e
-            }
+            drain.join()
             return
         }
-        thread(name = "TingCue-mic") { reader.run() }
+        val stopObserving = earlyTranscript?.load?.route?.observe(context)
         try {
-            decodeFrames { frames.next { reader.isDone } }
-        } finally {
-            stop()
+            thread(name = "TingCue-mic") { reader.run() }
             try {
-                reader.get()
-            } catch (e: java.util.concurrent.ExecutionException) {
-                throw e.cause ?: e
+                decodeFrames { drain.next(frames) }
+            } finally {
+                stop()
+                drain.join()
             }
+        } finally {
+            stopObserving?.invoke()
         }
     }
 

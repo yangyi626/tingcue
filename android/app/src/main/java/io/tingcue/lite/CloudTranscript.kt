@@ -3,6 +3,7 @@ package io.tingcue.lite
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** A different decoded length is a transport problem, not an incomplete speaker request. */
@@ -37,7 +38,7 @@ internal class CloudTranscript(
     private val limits: TranscriptLimits = TranscriptLimits(),
 ) {
     private val load = TranscriptLoad.open(network)
-    private val uploads = TranscriptQueue(network, TurnStage.ASR)
+    private val uploads = TranscriptQueue(network, TurnStage.ASR, load?.route)
     private val screens = TranscriptQueue(screening, TurnStage.SCREEN)
 
     private class Slot(val turn: Int?, val edge: Long?) {
@@ -123,14 +124,14 @@ internal class CloudTranscript(
         if (tailEdge != null) gaps.forEach(slot::match)
         slots.addLast(slot)
         val buffered = (pcm?.size ?: 0) + (cleaned?.audio?.size ?: 0)
-        load?.admitted(buffered)
+        val release = load?.admitted(buffered)
         fun resolve(
             text: String,
             cloud: Boolean,
             action: TurnAction,
             sessionOnly: Boolean = false,
         ) {
-            load?.resolved(buffered)
+            release?.invoke()
             val save = !sessionOnly && (action == TurnAction.REPLY || action == TurnAction.NOTE)
             if (save && action == TurnAction.REPLY && liveTurn != null && !closed) {
                 coachGrants.add(liveTurn)
@@ -152,13 +153,13 @@ internal class CloudTranscript(
                 if (save && !(suspect && slot.gap)) {
                     metrics?.mark(TurnStep.ARCHIVE_QUEUED)
                     val identity = speaker()
-                    writes.execute {
+                    submitWrite {
                         val row =
                             try {
                                 store.roomLine(meeting, text, range, identity)
                             } catch (_: Exception) {
                                 writeFailed = true
-                                return@execute
+                                return@submitWrite
                             }
                         if (liveTurn != null)
                             synchronized(persisted) {
@@ -166,7 +167,7 @@ internal class CloudTranscript(
                                 if (persisted.size > 120) persisted.remove(persisted.keys.first())
                             }
                     }
-                    slot.coach?.let(writes::execute)
+                    slot.coach?.let(::submitWrite)
                 }
                 if (liveTurn == null) resolved(text, cloud, action)
             }
@@ -372,8 +373,7 @@ internal class CloudTranscript(
             if (work.verified(token)) checked(second, null)
         }
         val upload = Runnable { process(false) }
-        if (tentative != null) work.watch(TurnStage.ASR, tentative.token)
-        when (tentative?.dispatch { work.runOnWorker(upload) }) {
+        when (tentative?.dispatch(Runnable { work.runOnWorker(upload) }, work, uploads)) {
             EarlyTranscript.Ticket.Dispatch.ATTACHED -> Unit
             EarlyTranscript.Ticket.Dispatch.SCREEN -> {
                 metrics?.mark(TurnStep.SCREEN_QUEUED)
@@ -391,6 +391,9 @@ internal class CloudTranscript(
     ) {
         if (closed || !coachGrants.remove(turn)) return
         val save = Runnable {
+            // On this serial executor the matching room transaction has already
+            // completed. A failed or rejected row must not leave orphan advice.
+            if (synchronized(persisted) { turn !in persisted.values }) return@Runnable
             try {
                 store.recordInputs(meeting, turn, sources, text, citation)
             } catch (_: Exception) {
@@ -398,13 +401,30 @@ internal class CloudTranscript(
             }
         }
         val pending = slots.firstOrNull { it.turn == turn }
-        if (pending != null) pending.coach = save else writes.execute(save)
+        if (pending != null) pending.coach = save else submitWrite(save)
     }
 
     private var interrupted = false
 
-    // Only the serial persistence executor reads or changes this flag.
-    private var writeFailed = false
+    @Volatile private var writeFailed = false
+
+    // A shutting-down executor can reject the final row or the close barrier.
+    // Never fall back to SQLite on the UI thread or leave the service in "ending".
+    private fun submitWrite(task: Runnable): Boolean {
+        var started = false
+        try {
+            writes.execute {
+                started = true
+                task.run()
+            }
+        } catch (e: RejectedExecutionException) {
+            if (started) throw e
+            writeFailed = true
+            return false
+        }
+        return true
+    }
+
     private var onDrained: ((Boolean) -> Unit)? = null
 
     fun close(interrupted: Boolean = false, onDrained: ((Boolean) -> Unit)? = null) {
@@ -428,7 +448,7 @@ internal class CloudTranscript(
             archived = true
             val completed = onDrained
             onDrained = null
-            writes.execute {
+            val enqueued = submitWrite {
                 // Do not release the foreground service at the last microphone frame.
                 // All admitted screens and ordered local writes must finish first.
                 val finished =
@@ -439,11 +459,12 @@ internal class CloudTranscript(
                         false
                     }
                 try {
-                    if (finished) archive()
+                    if (finished && !writeFailed) archive()
                 } finally {
                     if (completed != null) main.execute { completed(finished && !writeFailed) }
                 }
             }
+            if (!enqueued) completed?.invoke(false)
         }
     }
 }

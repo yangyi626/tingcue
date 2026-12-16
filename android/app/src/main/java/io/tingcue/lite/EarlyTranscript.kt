@@ -91,6 +91,7 @@ internal class EarlyTranscript(
         lateinit var job: FutureTask<String>
         private var waveform: ByteArray? = null
         private var claimed = false
+        private var waiting: TranscriptWork? = null
 
         // One decoder ticket can authorize at most one final turn. Do not deduplicate by
         // wording or live turn number: a stop snapshot may contain several real segments.
@@ -101,11 +102,22 @@ internal class EarlyTranscript(
             return true
         }
 
+        // asrInput normalizes leading silence. The final stop may also have zero
+        // trailing padding, so compare up to and including the last nonzero sample.
+        private fun fingerprint(audio: ByteArray): ByteArray {
+            var end = audio.size
+            while (end >= 2 && audio[end - 1] == 0.toByte() && audio[end - 2] == 0.toByte()) end -=
+                2
+            return MessageDigest.getInstance("SHA-256").apply { update(audio, 0, end) }.digest()
+        }
+
         fun start(audio: ByteArray): Boolean {
             // Network thread only. Never keep a second PCM buffer or persist a fingerprint.
-            val digest = MessageDigest.getInstance("SHA-256").digest(audio)
+            val digest = fingerprint(audio)
             synchronized(this) {
-                if (token.cancelled) return false
+                val attached = waiting
+                waiting = null
+                if (token.cancelled || attached?.watch(TurnStage.ASR, token) == false) return false
                 waveform = digest
                 started = SystemClock.elapsedRealtime()
                 return true
@@ -118,8 +130,7 @@ internal class EarlyTranscript(
             token.cancelled &&
                 started != null &&
                 completed == null &&
-                audio.size / 2 == samples &&
-                MessageDigest.isEqual(waveform, MessageDigest.getInstance("SHA-256").digest(audio))
+                MessageDigest.isEqual(waveform, fingerprint(audio))
 
         // The final segment can arrive while this upload is still queued or running.
         // Let the worker finish that turn instead of blocking a second ASR worker on get().
@@ -134,11 +145,24 @@ internal class EarlyTranscript(
         private var finished: Dispatch? = null
 
         @Synchronized
-        fun dispatch(next: Runnable): Dispatch {
+        fun dispatch(
+            next: Runnable,
+            work: TranscriptWork? = null,
+            uploads: TranscriptQueue? = null,
+        ): Dispatch {
             finished?.let {
                 return it
             }
             check(continuation == null)
+            if (work != null) {
+                // Hold the same lock as start(): queued time must never use up the
+                // upload budget, even when the decoder confirms before admission.
+                val pool = if (started == null) network as? ThreadPoolExecutor else null
+                if (pool != null && uploads != null) {
+                    waiting = work
+                    work.queued(pool) { uploads.transfer(pool, work, this) }
+                } else work.watch(TurnStage.ASR, token)
+            }
             continuation = next
             return Dispatch.ATTACHED
         }
@@ -163,11 +187,14 @@ internal class EarlyTranscript(
 
         fun cancel() {
             synchronized(this) { token.cancel() }
-            if (job.cancel(false)) (network as? ThreadPoolExecutor)?.remove(this)
+            if (job.cancel(true)) (network as? ThreadPoolExecutor)?.remove(this)
         }
 
         fun expire() {
-            synchronized(this) { continuation = null }
+            synchronized(this) {
+                waiting = null
+                continuation = null
+            }
             token.cancel()
             if (job.cancel(true)) (network as? ThreadPoolExecutor)?.remove(this)
         }
@@ -265,7 +292,8 @@ internal class EarlyTranscript(
         )
             return
         // Leave queue slots for finalized speech during sustained congestion.
-        if (load?.behind(SystemClock.elapsedRealtime()) == true) return
+        if (load?.route?.holding() == true || load?.behind(SystemClock.elapsedRealtime()) == true)
+            return
         if (
             network is ThreadPoolExecutor &&
                 network.queue.remainingCapacity() <= 1 &&

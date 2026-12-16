@@ -3,9 +3,11 @@ package io.tingcue.lite
 
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicIntegerArray
@@ -121,8 +123,12 @@ class TranscriptPressureTest {
         val metrics = TurnMetrics(0)
         fun pause() {
             entered.countDown()
-            // Simulate a driver or resolver ignoring cancellation until after local drain.
-            check(release.await(10, TimeUnit.SECONDS))
+            // Simulate a resolver ignoring the first interrupt until after local drain.
+            try {
+                check(release.await(10, TimeUnit.SECONDS))
+            } catch (_: InterruptedException) {
+                check(release.await(10, TimeUnit.SECONDS))
+            }
         }
         val recognize = { audio: ByteArray, active: Generation ->
             val n = audio.first().toInt()
@@ -212,7 +218,11 @@ class TranscriptPressureTest {
 
     @Test fun stalledScreenWorkersYieldToWaitingSpeechWithoutReplayingIt() = allStalled(true)
 
-    private fun allStalled(screen: Boolean) {
+    @Test fun unsentEarlyAndFinalUploadsSurviveAnUninterruptiblePool() = allStalled(false, true)
+
+    @Test fun queuedDecisionsSurviveAnUninterruptiblePool() = allStalled(true, true)
+
+    private fun allStalled(screen: Boolean, ignoreInterrupt: Boolean = false) {
         val name = "stall-all-${UUID.randomUUID()}.db"
         val db = Library(ctx, name)
         val pool = liveWorkers(2)
@@ -225,8 +235,19 @@ class TranscriptPressureTest {
         fun hold(n: Int) {
             if (n <= 3) {
                 waiting.countDown()
-                check(blocked.await(6, TimeUnit.SECONDS))
+                try {
+                    check(blocked.await(10, TimeUnit.SECONDS))
+                } catch (e: InterruptedException) {
+                    if (!ignoreInterrupt) throw e
+                    check(blocked.await(10, TimeUnit.SECONDS))
+                }
             }
+        }
+        val recognize = { pcm: ByteArray, _: Generation ->
+            val n = pcm[0].toInt()
+            calls.incrementAndGet(n)
+            if (!screen) hold(n)
+            "标记$n"
         }
         try {
             val pipe =
@@ -236,17 +257,18 @@ class TranscriptPressureTest {
                     inline,
                     if (screen) inline else pool,
                     Executor { main.add(it) },
-                    { pcm, _ ->
-                        val n = pcm[0].toInt()
-                        calls.incrementAndGet(n)
-                        if (!screen) hold(n)
-                        "标记$n"
-                    },
+                    recognize,
                     {},
                     if (screen) pool else inline,
                     TranscriptLimits(uploadMs = 600, screenMs = 600, stalledPoolMs = 1800),
                 )
             for (n in 1..10) {
+                val early =
+                    if (!screen && ignoreInterrupt && n == 4) {
+                        val front = EarlyTranscript(pool, recognize)
+                        front.frame(3200, 48000, true) { byteArrayOf(4, 0) }
+                        requireNotNull(front.take(false))
+                    } else null
                 pipe.appendRoom(
                     "",
                     byteArrayOf(n.toByte(), 0),
@@ -256,6 +278,7 @@ class TranscriptPressureTest {
                         TurnAction.NOTE
                     },
                     { failed.add(n) },
+                    early = early,
                     liveTurn = n,
                 ) { _, _, _ ->
                 }
@@ -266,6 +289,12 @@ class TranscriptPressureTest {
             assertEquals(listOf(true), closed)
             assertEquals(listOf(1, 2, 3), failed.sorted())
             assertEquals((4..10).map { "标记$it" }, db.pending().single().text.lines())
+            assertTrue((1..10).all { calls[it] == 1 })
+            assertTrue(pool.queue.isEmpty())
+            blocked.countDown()
+            pool.shutdown()
+            assertTrue(pool.awaitTermination(3, TimeUnit.SECONDS))
+            assertTrue(main.isEmpty())
             assertTrue((1..10).all { calls[it] == 1 })
         } finally {
             blocked.countDown()
@@ -323,6 +352,150 @@ class TranscriptPressureTest {
             assertEquals(2, calls.get())
         } finally {
             blocked.countDown()
+            pool.shutdownNow()
+            pool.awaitTermination(3, TimeUnit.SECONDS)
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun waitingForAnEarlyWorkerDoesNotExhaustTheUploadDeadline() {
+        val name = "queued-early-${UUID.randomUUID()}.db"
+        val db = Library(ctx, name)
+        val pool = ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, ArrayBlockingQueue(2))
+        val entered = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        val main = LinkedBlockingQueue<Runnable>()
+        val errors = mutableListOf<String?>()
+        val closed = mutableListOf<Boolean>()
+        val attempts = AtomicInteger()
+        val recognize = { _: ByteArray, _: Generation ->
+            attempts.incrementAndGet()
+            "第一句等待后到达"
+        }
+        try {
+            pool.submit {
+                entered.countDown()
+                gate.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            val pipe =
+                CloudTranscript(
+                    db,
+                    db.start("", "zh"),
+                    inline,
+                    pool,
+                    Executor { main.add(it) },
+                    recognize,
+                    {},
+                    limits = TranscriptLimits(uploadMs = 250, stalledPoolMs = 3000),
+                )
+            val early = EarlyTranscript(pool, recognize)
+            val pcm = byteArrayOf(1, 0)
+            early.frame(3200, 48000, true) { pcm }
+            val ticket = requireNotNull(early.take(false))
+            repeat(2) {
+                pipe.appendRoom(
+                    "",
+                    pcm,
+                    null,
+                    { TurnAction.NOTE },
+                    { errors.add(it) },
+                    early = ticket,
+                    liveTurn = 1,
+                ) { _, _, _ ->
+                }
+            }
+            pipe.close { closed.add(it) }
+            assertNull(
+                "A queued ticket cannot time out as an upload",
+                main.poll(600, TimeUnit.MILLISECONDS),
+            )
+            assertNull(ticket.started)
+            gate.countDown()
+            while (closed.isEmpty()) checkNotNull(main.poll(3, TimeUnit.SECONDS)).run()
+            assertEquals(listOf(true), closed)
+            assertTrue(errors.isEmpty())
+            assertEquals(1, attempts.get())
+            assertEquals("第一句等待后到达", db.pending().single().text)
+        } finally {
+            gate.countDown()
+            pool.shutdownNow()
+            pool.awaitTermination(3, TimeUnit.SECONDS)
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun routeRecoveryDrainsUnsentSpeechOnceWithoutReplayingAnUncertainUpload() {
+        val name = "route-change-${UUID.randomUUID()}.db"
+        val db = Library(ctx, name)
+        val pool = liveWorkers(2)
+        val main = LinkedBlockingQueue<Runnable>()
+        val calls = AtomicIntegerArray(10)
+        val errors = mutableListOf<Int>()
+        val closed = mutableListOf<Boolean>()
+        var archives = 0
+        val call =
+            okhttp3
+                .OkHttpClient()
+                .newCall(okhttp3.Request.Builder().url("https://example.invalid").build())
+        val recognize = { audio: ByteArray, token: Generation ->
+            val n = audio.first().toInt()
+            calls.incrementAndGet(n)
+            if (n == 1) {
+                token.timing.callStart(call)
+                token.timing.requestBodyStart(call)
+                throw java.net.SocketException()
+            }
+            "会议段落$n"
+        }
+        try {
+            val pipe =
+                CloudTranscript(
+                    db,
+                    db.start("", "zh"),
+                    inline,
+                    pool,
+                    Executor { main.add(it) },
+                    recognize,
+                    { archives++ },
+                )
+            val early = EarlyTranscript(pool, recognize)
+            val route = requireNotNull(early.load).route
+            fun append(n: Int) {
+                // Multiple frames can leave the final hardware snapshot with one UI turn number.
+                pipe.appendRoom(
+                    "",
+                    byteArrayOf(n.toByte(), 0),
+                    null,
+                    { TurnAction.NOTE },
+                    { errors.add(n) },
+                    liveTurn = 0,
+                ) { _, _, _ ->
+                }
+            }
+            append(1)
+            checkNotNull(main.poll(2, TimeUnit.SECONDS)).run()
+            assertEquals(listOf(1), errors)
+            route.lost()
+            early.frame(3200, 48000, true) { byteArrayOf(2, 0) }
+            assertNull("Do not speculate on a disconnected route", early.take(false))
+            for (n in 2..9) append(n)
+            pipe.close { closed.add(it) }
+            assertNull(main.poll(300, TimeUnit.MILLISECONDS))
+            assertEquals(0, archives)
+            assertTrue((2..9).all { calls[it] == 0 })
+            route.available()
+            while (closed.isEmpty()) checkNotNull(main.poll(4, TimeUnit.SECONDS)).run()
+            assertEquals(listOf(true), closed)
+            assertEquals(1, archives)
+            assertTrue((1..9).all { calls[it] == 1 })
+            assertEquals(listOf(1), errors)
+            assertEquals((2..9).map { "会议段落$it" }, db.pending().single().text.lines())
+        } finally {
             pool.shutdownNow()
             pool.awaitTermination(3, TimeUnit.SECONDS)
             db.close()

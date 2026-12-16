@@ -2,6 +2,7 @@
 package io.tingcue.lite
 
 import java.net.SocketTimeoutException
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
@@ -81,32 +82,46 @@ internal class TranscriptWork(
     // Queue residence isn't request time. As long as a saturated worker pool is advancing,
     // keep waiting for the original work. Only a pool making NO progress can time out here.
     @Synchronized
+    fun queued(pool: ThreadPoolExecutor, stalled: () -> Unit): Boolean {
+        if (finished) return false
+        timeout?.cancel(false)
+        val expected = ++revision
+        val completed = pool.completedTaskCount
+        timeout =
+            transcriptClock.schedule(
+                {
+                    synchronized(this) {
+                        if (finished || revision != expected) return@schedule
+                        if (pool.completedTaskCount != completed) {
+                            queued(pool, stalled)
+                            return@schedule
+                        }
+                    }
+                    // Removal from the queue, not elapsed time, proves the work never started.
+                    stalled()
+                },
+                limits.stalledPoolMs,
+                TimeUnit.MILLISECONDS,
+            )
+        return true
+    }
+
+    @Synchronized
     fun watch(
         stage: TurnStage,
         token: Generation? = null,
-        pool: ThreadPoolExecutor? = null,
         verificationTimeout: (() -> Unit)? = null,
     ): Boolean {
         if (finished) return false
         timeout?.cancel(false)
         verification = if (verificationTimeout != null) token else null
         val expected = ++revision
-        val previous = pool?.completedTaskCount
-        val delay =
-            when {
-                pool != null -> limits.stalledPoolMs
-                stage == TurnStage.SCREEN -> limits.screenMs
-                else -> limits.uploadMs
-            }
+        val delay = if (stage == TurnStage.SCREEN) limits.screenMs else limits.uploadMs
         timeout =
             transcriptClock.schedule(
                 {
                     synchronized(this) {
                         if (finished || revision != expected) return@schedule
-                        if (pool != null && pool.completedTaskCount != previous) {
-                            watch(stage, token, pool)
-                            return@schedule
-                        }
                         val active = owner
                         if (verificationTimeout == null) finish()
                         else {
@@ -138,7 +153,34 @@ internal class TranscriptWork(
  * pool is not an ASR failure. Do not resubmit a worker, block the caller, or run a paid request in
  * the caller on rejection. Arbitrary executors have no capacity contract.
  */
-internal class TranscriptQueue(private val executor: Executor, private val stage: TurnStage) {
+internal class TranscriptQueue(
+    private val executor: Executor,
+    private val stage: TurnStage,
+    private val route: TranscriptRoute? = null,
+    private val backup: Boolean = false,
+) {
+    // At most one replacement per stage in the entire process, including if a
+    // platform resolver ignores both cancellation and interruption across sessions.
+    private companion object {
+        fun worker() =
+            ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(1)).apply {
+                allowCoreThreadTimeOut(true)
+            }
+
+        val uploadWorker by lazy { worker() }
+        val screenWorker by lazy { worker() }
+    }
+
+    private val spare: TranscriptQueue by lazy {
+        TranscriptQueue(
+            if (stage == TurnStage.SCREEN) screenWorker else uploadWorker,
+            stage,
+            route,
+            true,
+        )
+    }
+    @Volatile private var stalledAt = -1L
+
     private class Entry(val work: TranscriptWork, val action: Runnable) : Runnable {
         override fun run() {
             work.runOnWorker(action)
@@ -149,8 +191,8 @@ internal class TranscriptQueue(private val executor: Executor, private val stage
 
     fun execute(work: TranscriptWork, action: Runnable) {
         val pool = executor as? ThreadPoolExecutor
-        if (!work.watch(stage, pool = pool)) return
         if (pool == null) {
+            if (!work.watch(stage)) return
             try {
                 executor.execute { if (!work.finished) action.run() }
             } catch (e: RejectedExecutionException) {
@@ -158,7 +200,10 @@ internal class TranscriptQueue(private val executor: Executor, private val stage
             }
             return
         }
+        if (stalledAt >= 0 && !pool.isShutdown && stalledAt == pool.completedTaskCount)
+            return spare.execute(work, action)
         val entry = Entry(work, action)
+        if (!work.queued(pool) { transfer(pool, work, entry, action) }) return
         synchronized(waiting) {
             if (waiting.isEmpty() && submit(pool, entry)) return
             waiting.addLast(entry)
@@ -166,8 +211,23 @@ internal class TranscriptQueue(private val executor: Executor, private val stage
         }
     }
 
+    fun transfer(
+        pool: ThreadPoolExecutor,
+        work: TranscriptWork,
+        task: Runnable,
+        action: Runnable = task,
+    ) {
+        val removed =
+            synchronized(waiting) { (task is Entry && waiting.remove(task)) || pool.remove(task) }
+        if (!removed) return // The original worker won. Never race it with a second request.
+        if (backup || pool.isShutdown) return work.fail(stage, SocketTimeoutException())
+        if (pool === executor) stalledAt = pool.completedTaskCount
+        spare.execute(work, action)
+    }
+
     private fun submit(pool: ThreadPoolExecutor, entry: Entry): Boolean {
         if (entry.work.finished) return true
+        if (!pool.isShutdown && route?.holding() == true) return false
         try {
             pool.execute(entry)
         } catch (e: RejectedExecutionException) {
@@ -197,7 +257,7 @@ internal class TranscriptQueue(private val executor: Executor, private val stage
                     if (waiting.isNotEmpty()) resume(pool)
                 }
             },
-            40,
+            if (route?.holding() == true) 160L else 40L,
             TimeUnit.MILLISECONDS,
         )
     }

@@ -120,7 +120,7 @@ class AsrReplaySafetyTest {
                     },
                     {},
                 )
-            for (turn in 1..3) {
+            for (turn in 1..4) {
                 val early =
                     EarlyTranscript(inline) { _, token ->
                         if (turn != 2) {
@@ -132,7 +132,13 @@ class AsrReplaySafetyTest {
                     }
                 early.frame(3200, 48000, true) { original }
                 val ticket = requireNotNull(early.take(true))
-                val pcm = if (turn == 3) revision else original
+                // A stop can remove only digital padding. That is not new speech.
+                val pcm =
+                    when (turn) {
+                        3 -> revision
+                        4 -> original.copyOf(48000)
+                        else -> original
+                    }
                 pipe.appendRoom(
                     "",
                     pcm,
@@ -147,7 +153,7 @@ class AsrReplaySafetyTest {
             }
             pipe.close()
             assertEquals(1, attempts)
-            assertEquals(listOf(1, 2), errors)
+            assertEquals(listOf(1, 2, 4), errors)
             assertEquals("轻声改到明天", db.pending().single().text)
         } finally {
             db.close()
