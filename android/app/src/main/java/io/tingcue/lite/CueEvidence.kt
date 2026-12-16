@@ -97,7 +97,7 @@ internal object CueEvidence {
 
     private val whenAsked =
         Regex(
-            """哪天|哪一天|什么时候|几号|日期|周几|星期几|礼拜几|\b(?:when|what date|what is the date|which day)\b""",
+            """哪天|哪一天|什么时候|何时|几号|日期|周几|星期几|礼拜几|\b(?:when|what date|what is the date|which day)\b""",
             RegexOption.IGNORE_CASE,
         )
     private val comparison =
@@ -110,7 +110,7 @@ internal object CueEvidence {
             """改到|改为|改成|推迟到|提前到|延期至|\b(?:moved (?:to|from)|rescheduled (?:for|to|from))\b""",
             RegexOption.IGNORE_CASE,
         )
-    private val duty = Regex("""谁来|谁负责|由谁|谁能|谁决定|\bwho\b""", RegexOption.IGNORE_CASE)
+    private val duty = Regex("""谁|哪位|负责人呢|\bwho\b""", RegexOption.IGNORE_CASE)
     private val allocation =
         Regex(
             """分工|分配任务|怎么排班|\b(?:split|divide|assign) (?:tasks|the work|duties)\b""",
@@ -178,6 +178,38 @@ internal object CueEvidence {
         return provisionalHeading.containsMatchIn(source)
     }
 
+    private val reason = Regex("""为什么|为啥|原因|理由|\bwhy\b""", RegexOption.IGNORE_CASE)
+    private val amount =
+        Regex("""几万|多少[钱元]|预算|金额|经费|额度|报价|\b(?:how much|budget)\b""", RegexOption.IGNORE_CASE)
+    private val excluded =
+        Regex("""排除|不保留|去掉|砍掉|取消哪|暂缓哪|\b(?:excluded|dropped|defer)\b""", RegexOption.IGNORE_CASE)
+
+    // Shared by live and cue. Only fixed instructions go in the system role.
+    // Never duplicate raw context there or change reference order ([Rn] is positional).
+    private fun focus(input: JSONObject, q: String) = buildString {
+        if (input.optString("scene").isBlank() || input.optBoolean("projectUncertain"))
+            return@buildString
+        append(
+            "\nFor an authorized answer, match topic, task and scope. Use current corrections first, then matching previous turns (newest last), then original references[].text. A question, proposal, priorCue or draft is not confirmation."
+        )
+        if (input.optString("previous").isNotBlank() && q.length <= 32)
+            append(
+                " Resolve omitted subjects from the nearest relevant turn. Keep its constraints, answer only the new request. Short requests like 归谁 or 为啥 need no question mark."
+            )
+        if (input.has("speakerContext"))
+            append(
+                " Use approved priorities only to break ties between feasible suggestions. Never turn them into a project decision."
+            )
+        if (reason.containsMatchIn(q))
+            append(" Give the actual cause or trade-off, not the previous conclusion.")
+        if (excluded.containsMatchIn(q))
+            append(" Name what is excluded. Do not swap it with what stays.")
+        if (amount.containsMatchIn(q))
+            append(
+                " Keep each amount with its currency, scale, owner and purpose. Never turn a cap into actual spend."
+            )
+    }
+
     fun guidance(input: JSONObject): String {
         val q = input.optString("question")
         val limits = buildString {
@@ -195,7 +227,8 @@ internal object CueEvidence {
                     )
             }
         }
-        return limits +
+        return focus(input, q) +
+            limits +
             when {
                 pendingSource(input) ->
                     " A pending or draft heading applies to all bullets in that section. A date or assignment under it is unconfirmed. Say it is pending, even if the bullet reads like a decision. Respect later confirmed corrections."
