@@ -149,4 +149,104 @@ class LongTranscriptTest {
             ctx.deleteDatabase(name)
         }
     }
+
+    @Test
+    fun aRejectedPersistenceJobStillClosesOnceWithoutStartingAnArchive() {
+        for (rejectAt in 1..2) {
+            val name = "reject-${UUID.randomUUID()}.db"
+            val db = Library(ctx, name)
+            try {
+                val id = db.start("", "zh")
+                val closed = mutableListOf<Boolean>()
+                var archives = 0
+                var attempt = 0
+                val writes = Executor {
+                    if (++attempt == rejectAt)
+                        throw java.util.concurrent.RejectedExecutionException()
+                    it.run()
+                }
+                val pipe =
+                    CloudTranscript(
+                        db,
+                        id,
+                        writes,
+                        inline,
+                        inline,
+                        { _, _ -> "验收原文" },
+                        { archives++ },
+                    )
+                pipe.appendRoom(
+                    "",
+                    byteArrayOf(1, 0),
+                    null,
+                    { TurnAction.NOTE },
+                    { fail() },
+                    liveTurn = 1,
+                ) { _, _, _ ->
+                }
+                pipe.close { closed.add(it) }
+                pipe.close { fail("double completion") }
+                assertEquals(listOf(false), closed)
+                assertEquals(0, archives)
+                assertEquals(2, attempt)
+                assertEquals(
+                    if (rejectAt == 1) 0 else 1,
+                    db.savedTurns(id, 0).getJSONArray("lines").length(),
+                )
+            } finally {
+                db.close()
+                ctx.deleteDatabase(name)
+            }
+        }
+    }
+
+    @Test
+    fun aFailedRoomTransactionCannotLeaveOrphanAdviceOrStartAnArchive() {
+        val name = "orphan-${UUID.randomUUID()}.db"
+        val db = Library(ctx, name)
+        try {
+            val id = db.start("", "zh")
+            db.exec(
+                "CREATE TRIGGER bad_row BEFORE INSERT ON turns WHEN NEW.role='room' AND NEW.body='第一句' BEGIN SELECT RAISE(ABORT,'simulated'); END"
+            )
+            val writes = ArrayDeque<Runnable>()
+            val closed = mutableListOf<Boolean>()
+            var archives = 0
+            val pipe =
+                CloudTranscript(
+                    db,
+                    id,
+                    Executor { writes.add(it) },
+                    inline,
+                    inline,
+                    { _, _ -> error("no network") },
+                    { archives++ },
+                )
+            for (n in 1..2) {
+                pipe.appendRoom(
+                    if (n == 1) "第一句" else "第二句",
+                    null,
+                    null,
+                    { TurnAction.REPLY },
+                    { fail() },
+                    liveTurn = n,
+                ) { _, _, _ ->
+                    pipe.coach(n, "建议$n")
+                }
+            }
+            pipe.close { closed.add(it) }
+            while (writes.isNotEmpty()) writes.removeFirst().run()
+            assertEquals(listOf(false), closed)
+            assertEquals(0, archives)
+            assertEquals(
+                listOf("第二句", "建议2"),
+                db.readRows("SELECT body FROM turns WHERE meeting=? ORDER BY n", id) {
+                    it.getText(0)
+                },
+            )
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
 }

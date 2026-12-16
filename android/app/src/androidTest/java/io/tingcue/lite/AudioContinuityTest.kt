@@ -109,11 +109,14 @@ class AudioContinuityTest {
         val ready = File(ctx.cacheDir, "qa-mic-ready")
         val injected = File(ctx.cacheDir, "qa-injection-done")
         var injectedAt: Long? = null
-        val dir = File(ctx.cacheDir, "qa-${UUID.randomUUID()}")
+        val archive = if (loops > 8) ContinuityArchive(ctx) else null
+        val dir = archive?.directory ?: File(ctx.cacheDir, "qa-${UUID.randomUUID()}")
         val parts = mutableListOf<AudioPart>()
         val clipSamples = mutableListOf<Int>()
         val levels = mutableListOf<Int>()
         val spans = mutableListOf<org.json.JSONObject>()
+        val recoveries = mutableListOf<org.json.JSONObject>()
+        val started = SystemClock.elapsedRealtime()
         fun rms(block: ShortArray, n: Int): Int {
             var energy = 0L
             for (i in 0 until n) energy += block[i].toLong() * block[i]
@@ -124,7 +127,10 @@ class AudioContinuityTest {
         val writer =
             RecordingWriter(
                 dir,
-                { parts.add(it) },
+                { part ->
+                    archive?.segment(part)
+                    parts.add(part)
+                },
                 { result, count ->
                     state = result
                     saved = count
@@ -141,6 +147,16 @@ class AudioContinuityTest {
 
                 override fun onset() {}
 
+                override fun inputReopened(
+                    reason: InputRecovery,
+                    samplesRead: Long,
+                    silentSamples: Long,
+                ) {
+                    recoveries.add(
+                        obj("reason" to reason.name, "at" to samplesRead, "zeros" to silentSamples)
+                    )
+                }
+
                 override fun final(
                     end: Long,
                     continued: Boolean,
@@ -149,6 +165,7 @@ class AudioContinuityTest {
                 ) {
                     // During the next utterance, hold the decoder longer than the mic ring buffer.
                     if (clipSamples.isEmpty()) Thread.sleep(5000)
+                    archive?.speech(range, pcm)
                     clipSamples.add(pcm.size / 2)
                     spans.add(
                         obj("sentFrom" to range.first / 16, "sentUntil" to (range.last + 1) / 16)
@@ -161,7 +178,7 @@ class AudioContinuityTest {
                 ctx,
                 events,
                 retain = { block, n ->
-                    writer.offer(block, n)
+                    check(writer.offer(block, n))
                     // A 390-peak sine is amplified to ~780 by the emulator.
                     // Keep the original no-hum check and independently match
                     // the full input and AAC envelopes against each clean question.
@@ -175,6 +192,14 @@ class AudioContinuityTest {
                         last = samples + n
                     }
                     samples += n
+                    if (
+                        samples / (300L * recordingRate) != (samples - n) / (300L * recordingRate)
+                    ) {
+                        android.util.Log.i(
+                            "CueContinuity",
+                            "read=$samples elapsedMs=${SystemClock.elapsedRealtime() - started}",
+                        )
+                    }
                     // The guest capture clock can advance before the host finishes injection.
                     // Wait for the RPC acknowledgement and drain the last buffers.
                     if (samples >= loops * 5L * recordingRate) {
@@ -194,18 +219,26 @@ class AudioContinuityTest {
             } finally {
                 writer.finish()
             }
-            val decoded = java.io.ByteArrayOutputStream()
-            val decodedMs = parts.sumOf { decodedVoicedMs(it.file, decoded) }
-            val buffer =
-                java.nio.ByteBuffer.wrap(decoded.toByteArray())
-                    .order(ByteOrder.LITTLE_ENDIAN)
-                    .asShortBuffer()
+            // One AAC part at a time. A single 30-minute PCM buffer and its copies
+            // would exceed the heap on a small device. Preserve per-part frame counts
+            // so the host can separate codec delay from missing microphone audio.
+            val decodedSamples = mutableListOf<Int>()
             val output = mutableListOf<Int>()
             val block = ShortArray(640)
-            while (buffer.hasRemaining()) {
-                val n = minOf(buffer.remaining(), block.size)
-                buffer.get(block, 0, n)
-                output.add(rms(block, n))
+            var decodedMs = 0
+            for (part in parts) {
+                val decoded = java.io.ByteArrayOutputStream()
+                decodedMs += decodedVoicedMs(part.file, decoded)
+                val buffer =
+                    java.nio.ByteBuffer.wrap(decoded.toByteArray())
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                        .asShortBuffer()
+                decodedSamples.add(buffer.remaining())
+                while (buffer.hasRemaining()) {
+                    val n = minOf(buffer.remaining(), block.size)
+                    buffer.get(block, 0, n)
+                    output.add(rms(block, n))
+                }
             }
             File(ctx.cacheDir, "qa-continuity.json")
                 .writeText(
@@ -216,6 +249,9 @@ class AudioContinuityTest {
                             "clips" to jsonList(spans),
                             "input" to org.json.JSONArray(levels),
                             "decoded" to org.json.JSONArray(output),
+                            "decodedSamples" to org.json.JSONArray(decodedSamples),
+                            "recoveries" to jsonList(recoveries),
+                            "health" to capture.health.metrics(),
                         )
                         .toString()
                 )
@@ -225,6 +261,7 @@ class AudioContinuityTest {
             assertNotNull("Host did not acknowledge the audio stream", injectedAt)
             assertEquals(info, "ready", state)
             assertEquals(info, samples, saved)
+            archive?.verify(state, saved, parts)
             assertTrue(info, decodedMs >= loops * 3200)
             assertEquals(info, loops, voiced.size)
             assertTrue(info, voiced.all { it > 3200 * 16 })
@@ -232,6 +269,7 @@ class AudioContinuityTest {
         } finally {
             injected.delete()
             ready.delete()
+            archive?.close()
             dir.deleteRecursively()
             ins.runOnMainSync { activity.finish() }
         }

@@ -123,6 +123,7 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
 
     private var startupChecked = false
     private var probeAfterOpen: Long? = null
+    private var probeUntil = Long.MAX_VALUE
     private var strong = false
     var silentSamples = 0L
         private set
@@ -132,6 +133,9 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
     private var afterPlayback = 0L
     private var checkPermissionAt = 0L
     var nearSilent = false
+        private set
+
+    var overloaded = false
         private set
 
     fun shouldRestart(
@@ -144,13 +148,25 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
     ): Boolean {
         interruptions.read(frame, count)
         var peak = 0
-        for (i in 0 until count) peak = maxOf(peak, kotlin.math.abs(frame[i].toInt()))
+        var energy = 0L
+        var crossings = 0
+        for (i in 0 until count) {
+            val sample = frame[i].toInt()
+            peak = maxOf(peak, kotlin.math.abs(sample))
+            energy += sample.toLong() * sample
+            if (i > 0 && (sample xor frame[i - 1].toInt()) < 0) crossings++
+        }
+        // Some virtual inputs resume with near-full-scale, rapidly alternating
+        // samples. A loud corrupt stream is not proof of a successful recovery.
+        // Never change, discard or restart on this heuristic.
+        overloaded = count >= 320 && energy >= 24000L * 24000 * count && crossings * 4 >= count
         // Diagnostic only. Quiet real speech still takes the unmodified audio path.
         nearSilent = peak <= inputFloor
         total += count
         clock?.observe(total, nearSilent)
         if (peak == 0) zeroSamples += count
         if (playing) afterPlayback = now + 1000L
+        if (now > probeUntil) probeAfterOpen = null
         if (peak != 0) {
             observeStartup(frame, count, peak)
             if (probeAfterOpen?.let { total - zeroSamples - it >= recordingRate } == true)
@@ -176,9 +192,9 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
             !startupChecked &&
                 total - zeroSamples < recordingRate &&
                 (briefDrop || silentSamples >= 3L * recordingRate)
-        // A startup reopen can produce a brief burst then fall back to digital
-        // silence. Allow one more probe after a NEW zero run, never loop on
-        // continuous silence. One second of healthy input disarms this exception.
+        // A recorder reopened at startup or after an abrupt mid-session loss
+        // can return a brief burst followed by another flatline. Require a NEW
+        // zero run, never loop on continuous silence. A second of input disarms it.
         val burst = probeAfterOpen?.let { total - zeroSamples - it }
         val secondStall = burst != null && burst > 0 && silentSamples >= 3L * recordingRate
         if (burst != null && !secondStall) return false
@@ -222,6 +238,13 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
         strong = false
         probeAfterOpen = null
         if (first && !established) probeAfterOpen = total - zeroSamples
+        else if (!secondStall && established && abruptLoss && silentSamples >= 6L * recordingRate) {
+            // A failed first reopen must not strand a live meeting behind the
+            // 30 s cooldown. Only a short burst followed immediately by 3 s of
+            // zeros qualifies. Keep the cooldown for normal pauses and late noise.
+            probeAfterOpen = total - zeroSamples
+            probeUntil = now + 6000L
+        }
         retryAt = now + 30000
         return true
     }
@@ -294,6 +317,11 @@ class Capture(
     internal val health = ListeningHealth()
     internal var cleaner: SpeechCleaner? = null
     internal var earlyTranscript: EarlyTranscript? = null
+        set(value) {
+            field = value
+            health.transcript = value?.load
+        }
+
     internal var isPlaying: () -> Boolean = { false }
     @Volatile private var stopped = false
     @Volatile private var mic: AudioRecord? = null
@@ -383,7 +411,7 @@ class Capture(
                 val input = QueuedInput { data, offset ->
                     r.read(data, offset, data.size - offset, AudioRecord.READ_NON_BLOCKING)
                 }
-                MicPump()
+                MicPump(stagedSamples = input::stagedSamples)
                     .run(
                         stopped = { stopped },
                         read = input::read,
@@ -408,20 +436,28 @@ class Capture(
                                         (Build.VERSION.SDK_INT >= 29 &&
                                             r.activeRecordingConfiguration == null)
                                 }
-                            signal.read(watchdog.total, n, watchdog.nearSilent, at)
+                            signal.read(
+                                watchdog.total,
+                                n,
+                                watchdog.nearSilent || watchdog.overloaded,
+                                at,
+                            )
                             health.read(
                                 watchdog.total,
                                 watchdog.silentSamples,
                                 at,
                                 watchdog.nearSilent,
+                                watchdog.overloaded,
                                 inspect,
                             )
                             // STATE_RECORDING can precede usable reads. Post readiness before
                             // publishing the first real block so even its onset is in order.
                             if (watchdog.total == n.toLong() && !stopped) events.ready()
                             if (watchdog.checkpointDue(n)) events.checkpoint(watchdog.total)
-                            if (frames == null) checkNotNull(retain)(data, n)
-                            else frames.push(data, n, at)
+                            if (frames == null) {
+                                checkNotNull(retain)(data, n)
+                                health.frame(watchdog.total, n, false)
+                            } else frames.push(data, n, at)
                             restart
                         },
                         cut = {
@@ -452,26 +488,24 @@ class Capture(
             }
         }
         if (stopped) return
+        val drain = CaptureReader(reader, ::stop)
         // In local mode the writer is the sole consumer. Never initialize VAD or ASR.
         if (frames == null) {
             thread(name = "TingCue-local-mic") { reader.run() }
-            try {
-                reader.get()
-            } catch (e: java.util.concurrent.ExecutionException) {
-                throw e.cause ?: e
-            }
+            drain.join()
             return
         }
-        thread(name = "TingCue-mic") { reader.run() }
+        val stopObserving = earlyTranscript?.load?.route?.observe(context)
         try {
-            decodeFrames { frames.next { reader.isDone } }
-        } finally {
-            stop()
+            thread(name = "TingCue-mic") { reader.run() }
             try {
-                reader.get()
-            } catch (e: java.util.concurrent.ExecutionException) {
-                throw e.cause ?: e
+                decodeFrames { drain.next(frames) }
+            } finally {
+                stop()
+                drain.join()
             }
+        } finally {
+            stopObserving?.invoke()
         }
     }
 
@@ -525,7 +559,11 @@ class Capture(
                 audio.reset()
                 return
             }
-            val span = startSample until (samplesRead - (silence - 3200).coerceAtLeast(0))
+            earlyTranscript?.load?.awaitCapacity()
+            // VAD can miss a very soft ending. Never shorten its replay/evidence range
+            // past a nonzero sample that was sent for recognition.
+            val trim = if (continued) 0 else (silence - 3200).coerceIn(0, zeroTail)
+            val span = startSample until (samplesRead - trim)
             if (clipped) events.fragment(voicedEnd, audio.toByteArray(), span)
             else events.final(voicedEnd, continued, audio.toByteArray(), span)
             audio.reset()
@@ -548,7 +586,6 @@ class Capture(
                 }
                 val block = frame.data
                 val count = frame.size
-                samplesRead += count
                 val samples = FloatArray(count) { block[it] / 32768f }
                 val rms = sqrt(samples.sumOf { (it * it).toDouble() } / count)
                 // Boost quiet speech before feature extraction. Fast attack prevents sustained
@@ -559,6 +596,18 @@ class Capture(
                 vad.acceptWaveform(samples)
                 while (!vad.empty()) vad.pop()
                 val loud = vad.isSpeechDetected()
+                // Look ahead one real frame before declaring a forced continuation.
+                // At exactly 20 s, stop, a partial read or a latched silent VAD belongs
+                // to the current turn. A voiced next frame starts the new turn in full.
+                if (
+                    inSegment &&
+                        age >= 20 * recordingRate &&
+                        loud &&
+                        count == 640 &&
+                        (rms * 32768 > inputFloor || (rms > 0 && age >= 20 * recordingRate + 6400))
+                )
+                    finish(true)
+                samplesRead += count
                 if (!signalSeen)
                     signalSeen =
                         (0 until count).any { block[it].toInt() !in -inputFloor..inputFloor }
@@ -620,8 +669,6 @@ class Capture(
                         val original = audio.toByteArray()
                         cleaner?.snapshot(original) ?: original
                     }
-                // Prefer a real endpoint at the 20s limit. If a pause is already in
-                // progress, give it the remaining endpoint window before forcing a cut.
                 // A false VAD onset at the converter floor can remain latched
                 // across a full pause. Do not carry that discarded input into
                 // the first real question. Never reset on an audible segment.
@@ -631,7 +678,6 @@ class Capture(
                     background.reset()
                     envelope = 0.004
                 } else if (silence >= 6400) finish(false)
-                else if (age >= 320000 && silence == 0) finish(true)
             }
             finish(false)
         } finally {

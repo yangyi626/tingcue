@@ -4,6 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** A different decoded length is a transport problem, not an incomplete speaker request. */
 internal class AsrDurationMismatch : java.io.IOException()
@@ -29,12 +30,17 @@ internal class CloudTranscript(
     private val store: Library,
     private val meeting: String,
     private val writes: Executor,
-    private val network: Executor,
+    network: Executor,
     private val main: Executor,
     private val transcribe: (ByteArray, Generation) -> String,
     private val archive: () -> Unit,
-    private val screening: Executor = Executor { it.run() },
+    screening: Executor = Executor { it.run() },
+    private val limits: TranscriptLimits = TranscriptLimits(),
 ) {
+    private val load = TranscriptLoad.open(network)
+    private val uploads = TranscriptQueue(network, TurnStage.ASR, load?.route)
+    private val screens = TranscriptQueue(screening, TurnStage.SCREEN)
+
     private class Slot(val turn: Int?, val edge: Long?) {
         var commit: (() -> Unit)? = null
         var coach: Runnable? = null
@@ -113,15 +119,19 @@ internal class CloudTranscript(
         resolved: (String, Boolean, TurnAction) -> Unit,
     ) {
         check(!closed)
+        if (early != null && !early.claim()) return
         val slot = Slot(liveTurn, tailEdge)
         if (tailEdge != null) gaps.forEach(slot::match)
         slots.addLast(slot)
+        val buffered = (pcm?.size ?: 0) + (cleaned?.audio?.size ?: 0)
+        val release = load?.admitted(buffered)
         fun resolve(
             text: String,
             cloud: Boolean,
             action: TurnAction,
             sessionOnly: Boolean = false,
         ) {
+            release?.invoke()
             val save = !sessionOnly && (action == TurnAction.REPLY || action == TurnAction.NOTE)
             if (save && action == TurnAction.REPLY && liveTurn != null && !closed) {
                 coachGrants.add(liveTurn)
@@ -139,20 +149,17 @@ internal class CloudTranscript(
                 }
                 withdrawIfLost(slot)
             }
-            // A slow earlier screen may delay the archive, never a newer live verdict.
-            if (liveTurn != null)
-                resolved(text, cloud, if (suspect && slot.gap) TurnAction.PARTIAL else action)
             slot.commit = {
                 if (save && !(suspect && slot.gap)) {
                     metrics?.mark(TurnStep.ARCHIVE_QUEUED)
                     val identity = speaker()
-                    writes.execute {
+                    submitWrite {
                         val row =
                             try {
                                 store.roomLine(meeting, text, range, identity)
                             } catch (_: Exception) {
                                 writeFailed = true
-                                return@execute
+                                return@submitWrite
                             }
                         if (liveTurn != null)
                             synchronized(persisted) {
@@ -160,170 +167,219 @@ internal class CloudTranscript(
                                 if (persisted.size > 120) persisted.remove(persisted.keys.first())
                             }
                     }
-                    slot.coach?.let(writes::execute)
+                    slot.coach?.let(::submitWrite)
                 }
                 if (liveTurn == null) resolved(text, cloud, action)
             }
-            drain()
+            // Install the commit before notifying the live listener. A synchronous close
+            // or an exception from a UI observer must not strand the following turns.
+            try {
+                if (liveTurn != null)
+                    resolved(text, cloud, if (suspect && slot.gap) TurnAction.PARTIAL else action)
+            } finally {
+                drain()
+            }
         }
         val tentative = early?.takeUnless { it.token.cancelled }
+        val accounted = AtomicBoolean()
+        fun accountEarly() {
+            if (early != null && accounted.compareAndSet(false, true))
+                metrics?.asr((pcm?.size ?: 0) / 2, early)
+        }
+        val work =
+            TranscriptWork(limits) { stage, failure ->
+                accountEarly()
+                if (
+                    stage == TurnStage.ASR &&
+                        failure is java.io.InterruptedIOException &&
+                        tentative != null &&
+                        tentative.completed == null
+                )
+                    tentative.expire()
+                metrics?.failed(stage, failure)
+                val code =
+                    when {
+                        stage == TurnStage.ASR && draft.isBlank() -> "cloudAsrFailed"
+                        stage == TurnStage.SCREEN && failure is java.io.InterruptedIOException ->
+                            "filterTimeout"
+                        else -> null
+                    }
+                main.execute {
+                    try {
+                        unavailable(code)
+                    } finally {
+                        resolve("", false, TurnAction.DROP)
+                    }
+                }
+            }
         if (pcm != null && tentative == null) metrics?.mark(TurnStep.ASR_QUEUED)
-        var submission = if (pcm == null) TurnStage.SCREEN else TurnStage.ASR
-        try {
-            fun process(direct: Boolean) {
-                val corrected =
-                    pcm?.let {
-                        try {
-                            fun completeUpload(): String {
-                                if (cleaned != null) metrics?.cleaning(cleaned, false)
-                                val audio = asrInput(cleaned?.audio ?: it)
-                                val token = Generation()
-                                metrics?.asr(audio.size / 2, null, token.timing)
-                                val result =
-                                    try {
-                                        transcribe(audio, token).trim()
-                                    } catch (e: java.io.IOException) {
-                                        // No stacked retries or submitted payloads.
-                                        if (
-                                            early != null ||
-                                                token.cancelled ||
-                                                !token.timing.disconnectedBeforeUpload(e)
-                                        )
-                                            throw e
-                                        val retry = Generation()
-                                        metrics?.reconnect(retry.timing)
-                                        transcribe(audio, retry).trim()
-                                    }
-                                return result.also { metrics?.mark(TurnStep.ASR_DONE) }
+        fun screen(corrected: String?, direct: Boolean) {
+            if (work.finished) return
+            val original = BudgetCheck.checked(draft, corrected)
+            if (!direct) metrics?.mark(TurnStep.SCREEN_QUEUED)
+            val decision = Runnable {
+                if (!work.watch(TurnStage.SCREEN)) return@Runnable
+                metrics?.mark(TurnStep.SCREEN_WORKER)
+                // Filter once, before recall and archive. Neither a failed half-decision
+                // nor a later coach can restore discarded text.
+                var text = ""
+                var sessionOnly = false
+                var screenFailure: Exception? = null
+                val action =
+                    try {
+                        if (isFiller(original)) TurnAction.DROP
+                        else {
+                            val selected = isolate?.invoke(original)
+                            if (work.finished) return@Runnable
+                            sessionOnly = selected?.sessionOnly == true
+                            val approved = selected?.text ?: original
+                            check(approved in original)
+                            text = approved
+                            when {
+                                text.isBlank() -> TurnAction.BACKGROUND
+                                selected?.uncertain == true -> TurnAction.PARTIAL
+                                else -> classify(text)
                             }
-                            val text =
-                                if (tentative == null) {
-                                    if (early != null) metrics?.asr(it.size / 2, early)
-                                    completeUpload()
-                                } else {
-                                    // Early ASR can fail on a stale socket or a mismatched audio
-                                    // length.
-                                    // Retry once with the final waveform, never a partial draft.
-                                    try {
-                                        if (cleaned != null) metrics?.cleaning(cleaned, true)
-                                        try {
-                                            tentative.result().trim().also {
-                                                tentative.completed?.let { at ->
-                                                    metrics?.mark(TurnStep.ASR_DONE, at)
-                                                }
-                                            }
-                                        } finally {
-                                            metrics?.asr(it.size / 2, tentative)
-                                        }
-                                    } catch (e: Exception) {
-                                        if (!tentative.canRetry(e)) throw e
-                                        // A mismatched receipt can only request a different,
-                                        // finalized waveform, never replay the same upload.
-                                        if (e is AsrDurationMismatch &&
-                                            asrInput(cleaned?.audio ?: it).size / 2 == tentative.samples)
-                                            throw e
-                                        metrics?.failed(TurnStage.EARLY_ASR, e)
-                                        metrics?.mark(TurnStep.ASR_QUEUED)
-                                        completeUpload()
-                                    }
-                                }
-                            if (draft.isBlank() && BudgetCheck.needsCheck(text)) {
-                                // Always verify amounts against the original recording, even if
-                                // the primary upload used the enhanced signal.
-                                val second =
-                                    if (!BudgetCheck.requiresSecondPass(text)) null
-                                    else
-                                        try {
-                                            val token = Generation()
-                                            metrics?.request(TurnStage.VERIFY, token.timing)
-                                            transcribe(asrInput(it, 120), token).trim()
-                                        } catch (e: Exception) {
-                                            metrics?.failed(TurnStage.VERIFY, e)
-                                            null
-                                        } finally {
-                                            metrics?.mark(TurnStep.VERIFY_DONE)
-                                        }
-                                BudgetCheck.reconcile(text, second)
-                            } else text.takeIf(String::isNotEmpty)
-                        } catch (e: Exception) {
-                            metrics?.failed(TurnStage.ASR, e)
-                            if (draft.isBlank()) {
-                                // There is nothing to screen. Release the slot even if all
-                                // screening workers are busy, preserving the first failure.
-                                main.execute {
-                                    unavailable("cloudAsrFailed")
-                                    resolve("", false, TurnAction.DROP)
-                                }
-                                return
-                            }
-                            null
                         }
+                    } catch (e: Exception) {
+                        screenFailure = e
+                        TurnAction.DROP
                     }
-                val original = BudgetCheck.checked(draft, corrected)
-                try {
-                    if (!direct) metrics?.mark(TurnStep.SCREEN_QUEUED)
-                    val screen = Runnable {
-                        metrics?.mark(TurnStep.SCREEN_WORKER)
-                        // Filter once, before recall and archive. Neither a failed half-decision
-                        // nor a later coach can restore discarded text.
-                        var text = ""
-                        var sessionOnly = false
-                        val action =
-                            try {
-                                if (isFiller(original)) TurnAction.DROP
-                                else {
-                                    val selected = isolate?.invoke(original)
-                                    sessionOnly = selected?.sessionOnly == true
-                                    val approved = selected?.text ?: original
-                                    check(approved in original)
-                                    text = approved
-                                    when {
-                                        text.isBlank() -> TurnAction.BACKGROUND
-                                        selected?.uncertain == true -> TurnAction.PARTIAL
-                                        else -> classify(text)
+                if (!work.finish()) return@Runnable
+                metrics?.mark(TurnStep.DECISION_READY)
+                val failure = screenFailure
+                if (failure != null && text.isNotEmpty()) metrics?.failed(TurnStage.SCREEN, failure)
+                main.execute {
+                    try {
+                        if (failure != null)
+                            unavailable(
+                                if (failure is java.io.InterruptedIOException) "filterTimeout"
+                                else
+                                    failure.message?.takeIf {
+                                        it in setOf("keyDenied", "balance", "busy")
                                     }
-                                }
-                            } catch (e: Exception) {
-                                if (text.isNotEmpty()) metrics?.failed(TurnStage.SCREEN, e)
-                                val reason =
-                                    if (e is java.io.InterruptedIOException) "filterTimeout"
-                                    else
-                                        e.message?.takeIf {
-                                            it in setOf("keyDenied", "balance", "busy")
-                                        }
-                                main.execute { unavailable(reason) }
-                                TurnAction.DROP
-                            }
-                        metrics?.mark(TurnStep.DECISION_READY)
-                        main.execute { resolve(text, corrected != null, action, sessionOnly) }
-                    }
-                    if (direct) screen.run() else screening.execute(screen)
-                } catch (e: RejectedExecutionException) {
-                    metrics?.failed(TurnStage.SCREEN, e)
-                    main.execute {
-                        unavailable(null)
-                        resolve("", corrected != null, TurnAction.DROP)
+                            )
+                    } finally {
+                        resolve(text, corrected != null, action, sessionOnly)
                     }
                 }
             }
-            val upload = Runnable { process(false) }
-            when (tentative?.dispatch(upload)) {
-                EarlyTranscript.Ticket.Dispatch.ATTACHED -> Unit
-                EarlyTranscript.Ticket.Dispatch.SCREEN -> {
-                    submission = TurnStage.SCREEN
-                    metrics?.mark(TurnStep.SCREEN_QUEUED)
-                    screening.execute { process(true) }
+            if (direct) decision.run() else screens.execute(work, decision)
+        }
+
+        fun completeUpload(raw: ByteArray): String {
+            if (cleaned != null) metrics?.cleaning(cleaned, false)
+            val audio = asrInput(cleaned?.audio ?: raw)
+            if (early?.ambiguousReplay(audio) == true) throw java.io.EOFException()
+            val token = Generation()
+            if (!work.watch(TurnStage.ASR, token)) return ""
+            metrics?.asr(audio.size / 2, null, token.timing)
+            val result =
+                try {
+                    transcribe(audio, token).trim()
+                } catch (e: java.io.IOException) {
+                    // No stacked retries or submitted payloads.
+                    if (
+                        early != null ||
+                            work.finished ||
+                            token.cancelled ||
+                            !token.timing.disconnectedBeforeUpload(e)
+                    )
+                        throw e
+                    val retry = Generation()
+                    if (!work.watch(TurnStage.ASR, retry)) throw e
+                    metrics?.reconnect(retry.timing)
+                    transcribe(audio, retry).trim()
                 }
-                else -> network.execute(upload)
+            if (!work.finished) metrics?.mark(TurnStep.ASR_DONE)
+            return result
+        }
+
+        fun recognize(raw: ByteArray): String =
+            if (tentative == null) {
+                accountEarly()
+                completeUpload(raw)
+            } else {
+                // Early ASR can fail on a stale socket or a mismatched audio
+                // length.
+                // Retry once with the final waveform, never a partial draft.
+                try {
+                    if (cleaned != null) metrics?.cleaning(cleaned, true)
+                    try {
+                        tentative.result().trim().also {
+                            tentative.completed?.let { at -> metrics?.mark(TurnStep.ASR_DONE, at) }
+                        }
+                    } finally {
+                        accountEarly()
+                    }
+                } catch (e: Exception) {
+                    if (work.finished || !tentative.canRetry(e)) throw e
+                    // A mismatched receipt can only request a different,
+                    // finalized waveform, never replay the same upload.
+                    if (
+                        e is AsrDurationMismatch &&
+                            asrInput(cleaned?.audio ?: raw).size / 2 == tentative.samples
+                    )
+                        throw e
+                    metrics?.failed(TurnStage.EARLY_ASR, e)
+                    metrics?.mark(TurnStep.ASR_QUEUED)
+                    completeUpload(raw)
+                }
             }
-        } catch (e: RejectedExecutionException) {
-            if (submission == TurnStage.ASR) tentative?.cancel()
-            if (early != null) metrics?.asr(0, early)
-            metrics?.failed(submission, e)
-            unavailable(
-                if (draft.isBlank() && submission == TurnStage.ASR) "cloudAsrFailed" else null
+
+        fun process(direct: Boolean) {
+            if (work.finished) return
+            if (pcm == null) return screen(null, direct)
+            val text =
+                try {
+                    recognize(pcm)
+                } catch (e: Exception) {
+                    if (work.finished) return
+                    // Nothing to screen. A failed upload must not occupy a decision worker.
+                    if (draft.isBlank()) return work.fail(TurnStage.ASR, e)
+                    metrics?.failed(TurnStage.ASR, e)
+                    return screen(null, direct)
+                }
+            if (work.finished) return
+            if (draft.isNotBlank() || !BudgetCheck.needsCheck(text))
+                return screen(text.takeIf(String::isNotEmpty), direct)
+            if (!BudgetCheck.requiresSecondPass(text))
+                return screen(BudgetCheck.reconcile(text, null), direct)
+
+            // A failed optional check must not erase the rest of the confirmed utterance.
+            // The primary recognition may be enhanced. Verification always uses original PCM.
+            val token = Generation()
+            fun checked(second: String?, failure: Exception?) {
+                if (failure != null) metrics?.failed(TurnStage.VERIFY, failure)
+                metrics?.mark(TurnStep.VERIFY_DONE)
+                screen(BudgetCheck.reconcile(text, second), false)
+            }
+            if (
+                !work.watch(
+                    TurnStage.VERIFY,
+                    token,
+                    verificationTimeout = { checked(null, java.net.SocketTimeoutException()) },
+                )
             )
-            resolve(draft, false, TurnAction.DROP)
+                return
+            metrics?.request(TurnStage.VERIFY, token.timing)
+            val second =
+                try {
+                    transcribe(asrInput(pcm, 120), token).trim()
+                } catch (e: Exception) {
+                    if (work.verified(token)) checked(null, e)
+                    return
+                }
+            if (work.verified(token)) checked(second, null)
+        }
+        val upload = Runnable { process(false) }
+        when (tentative?.dispatch(Runnable { work.runOnWorker(upload) }, work, uploads)) {
+            EarlyTranscript.Ticket.Dispatch.ATTACHED -> Unit
+            EarlyTranscript.Ticket.Dispatch.SCREEN -> {
+                metrics?.mark(TurnStep.SCREEN_QUEUED)
+                screens.execute(work) { process(true) }
+            }
+            else -> uploads.execute(work, upload)
         }
     }
 
@@ -335,6 +391,9 @@ internal class CloudTranscript(
     ) {
         if (closed || !coachGrants.remove(turn)) return
         val save = Runnable {
+            // On this serial executor the matching room transaction has already
+            // completed. A failed or rejected row must not leave orphan advice.
+            if (synchronized(persisted) { turn !in persisted.values }) return@Runnable
             try {
                 store.recordInputs(meeting, turn, sources, text, citation)
             } catch (_: Exception) {
@@ -342,13 +401,30 @@ internal class CloudTranscript(
             }
         }
         val pending = slots.firstOrNull { it.turn == turn }
-        if (pending != null) pending.coach = save else writes.execute(save)
+        if (pending != null) pending.coach = save else submitWrite(save)
     }
 
     private var interrupted = false
 
-    // Only the serial persistence executor reads or changes this flag.
-    private var writeFailed = false
+    @Volatile private var writeFailed = false
+
+    // A shutting-down executor can reject the final row or the close barrier.
+    // Never fall back to SQLite on the UI thread or leave the service in "ending".
+    private fun submitWrite(task: Runnable): Boolean {
+        var started = false
+        try {
+            writes.execute {
+                started = true
+                task.run()
+            }
+        } catch (e: RejectedExecutionException) {
+            if (started) throw e
+            writeFailed = true
+            return false
+        }
+        return true
+    }
+
     private var onDrained: ((Boolean) -> Unit)? = null
 
     fun close(interrupted: Boolean = false, onDrained: ((Boolean) -> Unit)? = null) {
@@ -372,7 +448,7 @@ internal class CloudTranscript(
             archived = true
             val completed = onDrained
             onDrained = null
-            writes.execute {
+            val enqueued = submitWrite {
                 // Do not release the foreground service at the last microphone frame.
                 // All admitted screens and ordered local writes must finish first.
                 val finished =
@@ -383,11 +459,12 @@ internal class CloudTranscript(
                         false
                     }
                 try {
-                    if (finished) archive()
+                    if (finished && !writeFailed) archive()
                 } finally {
                     if (completed != null) main.execute { completed(finished && !writeFailed) }
                 }
             }
+            if (!enqueued) completed?.invoke(false)
         }
     }
 }

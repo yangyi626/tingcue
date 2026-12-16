@@ -13,6 +13,8 @@ internal data class QuietSpan(val sample: Long, val end: Long, val zero: Boolean
 /** One microphone writer, one decoder writer. No samples or utterances retained. */
 internal class ListeningHealth {
     @Volatile var clock: StartupClock.Evidence? = null
+    @Volatile var transcript: TranscriptLoad? = null
+    @Volatile private var maxDecoderLag = 0L
     @Volatile private var bufferedSamples = 0L
 
     fun buffered(count: Int) {
@@ -48,13 +50,19 @@ internal class ListeningHealth {
 
     fun reopened() {
         awaitingInput = true
+        // A new recorder may be subject to a different Android input policy.
+        policy = null
     }
 
     fun opened(now: Long) {
         openedAt = now
     }
 
-    @Volatile private var lastFrameAt = 0L
+    @Volatile private var lastFrameAt = -1L
+    @Volatile private var zeroRuns = 0
+    @Volatile private var readStalls = 0
+    @Volatile private var overloadedSamples = 0L
+    @Volatile private var firstOverload = -1L
     @Volatile private var zeroRun = 0L
     @Volatile private var longestZero = 0L
     @Volatile private var longestStart = 0L
@@ -78,8 +86,13 @@ internal class ListeningHealth {
         silent: Long,
         now: Long,
         nearSilent: Boolean = false,
+        overloaded: Boolean = false,
         inspect: (() -> InputPolicy)? = null,
     ) {
+        if (overloaded) {
+            if (firstOverload < 0) firstOverload = received
+            overloadedSamples += total - received
+        }
         faintRun = if (nearSilent || silent > 0L) faintRun + total - received else 0L
         if (faintRun == 0L) policy = null
         if (faintRun >= 3L * recordingRate && policy == null && inspect != null) {
@@ -97,18 +110,24 @@ internal class ListeningHealth {
             faintStart = total - faintRun
         }
         if (openedAt >= 0L) {
-            if (silent == 0L && !nearSilent) {
+            if (silent == 0L && !nearSilent && !overloaded) {
                 if (firstLevelMs < 0L) firstLevelMs = now - openedAt
                 awaitingInput = false
             }
             if (firstFrameMs < 0L) firstFrameMs = now - openedAt
             if (firstSignalMs < 0L && silent == 0L) firstSignalMs = now - openedAt
         }
-        if (lastFrameAt > 0 && now - lastFrameAt > longestReadWait) {
-            longestReadWait = now - lastFrameAt
-            longestReadAt = received
+        if (lastFrameAt >= 0L) {
+            val wait = now - lastFrameAt
+            if (wait > MicPump.stallMs) readStalls++
+            if (wait > longestReadWait) {
+                longestReadWait = wait
+                longestReadAt = received
+            }
         }
         received = total
+        maxDecoderLag = maxOf(maxDecoderLag, total - decoded)
+        if (zeroRun < 3L * recordingRate && silent >= 3L * recordingRate) zeroRuns++
         zeroRun = silent
         if (silent > longestZero) {
             longestZero = silent
@@ -137,7 +156,7 @@ internal class ListeningHealth {
             zeroRun >= 3L * recordingRate -> "ZERO"
             openedAt >= 0 && awaitingInput ->
                 if (faintRun < 3L * recordingRate) "STARTING" else "FAINT"
-            received - decoded > 2L * recordingRate -> "BEHIND"
+            received - decoded > 2L * recordingRate || transcript?.behind(now) == true -> "BEHIND"
             voiceEnd >= 0 && decoded - voiceEnd < recordingRate -> "SPEECH"
             faintRun >= 3L * recordingRate -> "FAINT"
             else -> "LISTENING"
@@ -154,6 +173,13 @@ internal class ListeningHealth {
             "ignoredFaintTurns" to ignoredFaint,
             "lastSpeechMs" to voiceEnd.takeIf { it >= 0 }?.div(16),
             "decodedThroughMs" to decoded / 16,
+            "maxDecoderLagMs" to maxDecoderLag / 16,
+            "maxPendingTurns" to transcript?.peak,
+            "longestTranscriptWaitMs" to transcript?.longestMs,
+            "zeroRunsAtLeast3s" to zeroRuns,
+            "readStalls" to readStalls,
+            "overloadedMs" to overloadedSamples / 16,
+            "firstOverloadMs" to firstOverload.takeIf { it >= 0L }?.div(16),
             "longestZeroMs" to longestZero / 16,
             "longestZeroStartMs" to longestStart / 16,
             "faintPolicy" to longestPolicy?.name,

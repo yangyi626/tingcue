@@ -91,4 +91,73 @@ class AsrReplaySafetyTest {
             keys.erase()
         }
     }
+
+    @Test
+    fun cancelledUncertainUploadCannotBePaidTwiceButNewQuietWordsAreANewRevision() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "cancelled-${UUID.randomUUID()}.db"
+        val db = Library(ctx, name)
+        val inline = Executor { it.run() }
+        val call =
+            OkHttpClient().newCall(okhttp3.Request.Builder().url("https://example.invalid").build())
+        try {
+            val id = db.start("", "zh")
+            val original = ByteArray(48000) { 1 } + ByteArray(12800)
+            val revision = original.copyOf().apply { this[48002] = 1 }
+            val errors = mutableListOf<Int>()
+            var attempts = 0
+            val pipe =
+                CloudTranscript(
+                    db,
+                    id,
+                    inline,
+                    inline,
+                    inline,
+                    { bytes, _ ->
+                        attempts++
+                        assertArrayEquals(asrInput(revision), bytes)
+                        "轻声改到明天"
+                    },
+                    {},
+                )
+            for (turn in 1..4) {
+                val early =
+                    EarlyTranscript(inline) { _, token ->
+                        if (turn != 2) {
+                            token.timing.callStart(call)
+                            token.timing.requestBodyStart(call)
+                            token.timing.requestBodyEnd(call, 1)
+                        }
+                        throw EOFException()
+                    }
+                early.frame(3200, 48000, true) { original }
+                val ticket = requireNotNull(early.take(true))
+                // A stop can remove only digital padding. That is not new speech.
+                val pcm =
+                    when (turn) {
+                        3 -> revision
+                        4 -> original.copyOf(48000)
+                        else -> original
+                    }
+                pipe.appendRoom(
+                    "",
+                    pcm,
+                    null,
+                    { TurnAction.NOTE },
+                    { errors.add(turn) },
+                    early = ticket,
+                    liveTurn = turn,
+                ) { _, _, action ->
+                    assertEquals(if (turn == 3) TurnAction.NOTE else TurnAction.DROP, action)
+                }
+            }
+            pipe.close()
+            assertEquals(1, attempts)
+            assertEquals(listOf(1, 2, 4), errors)
+            assertEquals("轻声改到明天", db.pending().single().text)
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
 }
