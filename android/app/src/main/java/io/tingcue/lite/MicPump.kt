@@ -98,7 +98,13 @@ internal class MicPump(
             if (stopped()) break
             if (n == 0 && at - lastSample < stallMs) {
                 // Poll near the next block boundary, with a shorter wait for a nearly full block.
-                sleep(((block.size - used) / 16L).coerceIn(4L, 20L))
+                try {
+                    sleep(((block.size - used) / 16L).coerceIn(4L, 20L))
+                } catch (e: InterruptedException) {
+                    flush()
+                    if (!stopped()) cut()
+                    throw e
+                }
                 continue
             }
 
@@ -142,6 +148,7 @@ internal class QueuedInput(private val source: (ShortArray, Int) -> Int) {
     fun stagedSamples() = (end - next).coerceAtLeast(0)
 
     private var checkedStart = -1L
+    private var denied: SecurityException? = null
 
     fun checkQueue(zeroStart: Long, count: (Int) -> Unit): Boolean {
         if (next != end) return true
@@ -155,6 +162,11 @@ internal class QueuedInput(private val source: (ShortArray, Int) -> Int) {
             } catch (_: IllegalStateException) {
                 // Return the error on the next poll, after the frame triggering the probe.
                 AudioRecord.ERROR
+            } catch (e: SecurityException) {
+                // Publish the read which triggered the probe before reporting revocation.
+                // Never reopen or read again on this path.
+                denied = e
+                return true
             }
         check(end <= samples.size)
         if (end > 0) count(end)
@@ -162,6 +174,7 @@ internal class QueuedInput(private val source: (ShortArray, Int) -> Int) {
     }
 
     fun read(target: ShortArray, offset: Int): Int {
+        denied?.let { throw it }
         if (next == end) return source(target, offset)
         if (end < 0) {
             val error = end
@@ -178,6 +191,9 @@ internal class QueuedInput(private val source: (ShortArray, Int) -> Int) {
                 try {
                     source(target, offset + n).coerceAtLeast(0)
                 } catch (_: IllegalStateException) {
+                    0
+                } catch (_: SecurityException) {
+                    // Stop was already requested. Only return samples read before revocation.
                     0
                 }
             return n + extra

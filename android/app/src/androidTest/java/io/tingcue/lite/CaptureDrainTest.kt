@@ -2,6 +2,10 @@
 package io.tingcue.lite
 
 import android.media.AudioRecord
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -136,5 +140,143 @@ class CaptureDrainTest {
         assertEquals(133, samples)
         assertEquals(listOf(133, 133), cuts)
         assertEquals(listOf(InputRecovery.READ_ERROR), reopened)
+    }
+
+    @Test
+    fun revokedPermissionDuringAProbePreservesTheTriggeringReadButNeverReopens() {
+        var sourceReads = 0
+        val input = QueuedInput { _, _ ->
+            if (sourceReads++ == 0) 640 else throw SecurityException()
+        }
+        var saved = 0
+        var cuts = 0
+        assertThrows(SecurityException::class.java) {
+            MicPump()
+                .run(
+                    stopped = { false },
+                    read = input::read,
+                    restricted = { true },
+                    emit = { _, n, _ ->
+                        val buffered = input.checkQueue(0) { fail() }
+                        saved += n
+                        !buffered
+                    },
+                    cut = { cuts++ },
+                    reopen = { fail() },
+                )
+        }
+        assertEquals(640, saved)
+        assertEquals(1, cuts)
+        assertEquals(2, sourceReads)
+    }
+
+    @Test
+    fun stopKeepsAnAlreadyStagedPrefixAfterPermissionRevocation() {
+        var reads = 0
+        val input = QueuedInput { data, at ->
+            if (reads++ > 0) throw SecurityException()
+            data.fill(7, at, at + 517)
+            517
+        }
+        assertTrue(input.checkQueue(0) {})
+        val kept = mutableListOf<Short>()
+        MicPump(stagedSamples = input::stagedSamples)
+            .run(
+                stopped = { true },
+                read = input::read,
+                restricted = { true },
+                emit = { data, n, _ ->
+                    kept.addAll(data.take(n))
+                    false
+                },
+                cut = { fail() },
+                reopen = { fail() },
+            )
+        assertArrayEquals(ShortArray(517) { 7 }, kept.toShortArray())
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun interruptDuringAnEmptyPollFlushesAShortReadExactlyOnce() {
+        val saved = mutableListOf<Int>()
+        var reads = 0
+        assertThrows(InterruptedException::class.java) {
+            MicPump(sleep = { throw InterruptedException() })
+                .run(
+                    stopped = { false },
+                    read = { _, _ -> if (reads++ == 0) 113 else 0 },
+                    restricted = { false },
+                    emit = { _, n, _ ->
+                        saved.add(n)
+                        false
+                    },
+                    cut = { saved.add(0) },
+                    reopen = { fail() },
+                )
+        }
+        assertEquals(listOf(113, 0), saved)
+    }
+
+    @Test
+    fun fullMeetingBacklogFitsWithoutDiscardingSpeechOnAStandardHeap() {
+        val blocks = 30 * 60 * 25
+        org.junit.Assume.assumeTrue(Runtime.getRuntime().maxMemory() >= 192L * 1024 * 1024)
+        var retained = 0L
+        val frames = InputFrames({ _, count -> retained += count })
+        repeat(blocks) { i ->
+            val pcm = ShortArray(640)
+            pcm[0] = i.toShort()
+            pcm[639] = (i + 1).toShort()
+            frames.push(pcm, pcm.size, i * 40L)
+        }
+        assertEquals(1800L * recordingRate, retained)
+        repeat(blocks) { i ->
+            val frame = requireNotNull(frames.next { true })
+            assertEquals(i * 640L, frame.offset)
+            assertEquals(i.toShort(), frame.data.first())
+            assertEquals((i + 1).toShort(), frame.data.last())
+        }
+        assertNull(frames.next { true })
+    }
+
+    @Test
+    fun interruptedSessionStillWaitsForTheLastHardwareReadInBothModes() {
+        for (local in listOf(false, true)) {
+            val stopped = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val frames = InputFrames(null)
+            var written = 0
+            val task = FutureTask {
+                check(stopped.await(3, TimeUnit.SECONDS))
+                check(release.await(3, TimeUnit.SECONDS))
+                written = 123
+                if (!local) frames.push(ShortArray(written) { 73 }, written, 40L)
+            }
+            val mic = thread { task.run() }
+            val session = FutureTask {
+                val drain = CaptureReader(task, stopped::countDown)
+                Thread.currentThread().interrupt()
+                if (!local) {
+                    val last = requireNotNull(drain.next(frames))
+                    assertEquals(123, last.size)
+                    assertEquals(73, last.data.last().toInt())
+                    assertNull(drain.next(frames))
+                }
+                assertThrows(InterruptedException::class.java) { drain.join() }
+                assertTrue(Thread.interrupted())
+                written
+            }
+            val controller = thread { session.run() }
+            try {
+                assertTrue(stopped.await(3, TimeUnit.SECONDS))
+                assertFalse(session.isDone)
+                release.countDown()
+                assertEquals(123, session.get(3, TimeUnit.SECONDS))
+            } finally {
+                release.countDown()
+                mic.join(3000)
+                controller.join(3000)
+            }
+        }
     }
 }

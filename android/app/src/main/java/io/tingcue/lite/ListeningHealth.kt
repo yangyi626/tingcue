@@ -50,13 +50,17 @@ internal class ListeningHealth {
 
     fun reopened() {
         awaitingInput = true
+        // A new recorder may be subject to a different Android input policy.
+        policy = null
     }
 
     fun opened(now: Long) {
         openedAt = now
     }
 
-    @Volatile private var lastFrameAt = 0L
+    @Volatile private var lastFrameAt = -1L
+    @Volatile private var zeroRuns = 0
+    @Volatile private var readStalls = 0
     @Volatile private var zeroRun = 0L
     @Volatile private var longestZero = 0L
     @Volatile private var longestStart = 0L
@@ -106,12 +110,17 @@ internal class ListeningHealth {
             if (firstFrameMs < 0L) firstFrameMs = now - openedAt
             if (firstSignalMs < 0L && silent == 0L) firstSignalMs = now - openedAt
         }
-        if (lastFrameAt > 0 && now - lastFrameAt > longestReadWait) {
-            longestReadWait = now - lastFrameAt
-            longestReadAt = received
+        if (lastFrameAt >= 0L) {
+            val wait = now - lastFrameAt
+            if (wait > MicPump.stallMs) readStalls++
+            if (wait > longestReadWait) {
+                longestReadWait = wait
+                longestReadAt = received
+            }
         }
         received = total
         maxDecoderLag = maxOf(maxDecoderLag, total - decoded)
+        if (zeroRun < 3L * recordingRate && silent >= 3L * recordingRate) zeroRuns++
         zeroRun = silent
         if (silent > longestZero) {
             longestZero = silent
@@ -160,6 +169,8 @@ internal class ListeningHealth {
             "maxDecoderLagMs" to maxDecoderLag / 16,
             "maxPendingTurns" to transcript?.peak,
             "longestTranscriptWaitMs" to transcript?.longestMs,
+            "zeroRunsAtLeast3s" to zeroRuns,
+            "readStalls" to readStalls,
             "longestZeroMs" to longestZero / 16,
             "longestZeroStartMs" to longestStart / 16,
             "faintPolicy" to longestPolicy?.name,
