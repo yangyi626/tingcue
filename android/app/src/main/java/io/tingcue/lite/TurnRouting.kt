@@ -46,8 +46,20 @@ internal object TurnRouting {
     private const val participant =
         """(?!你|您|大家|各位|每组|各组|全组|全体|所有|其他人)(?:[小老阿][\p{IsHan}]{1,2}|[\p{IsHan}]{1,6}(?:经理|总监|主任|总|老师|同学|工|组|团队|部|部门|同事|代表))"""
     private const val takeFloor = """(?:回答|答|发言|说说|谈谈|讲讲|讲一下|说一下|分享|补充|介绍|说明|总结|说|讲)"""
+    // Bare names need a syntactic handoff. Do not interpret an adverb, a form
+    // of address to the room or a request to speak on behalf of someone as a name.
+    private const val speakerSlot =
+        """(?![\p{IsHan}]{0,2}[我你您谁哪几])(?!(?:[他她请让各全这那先用按替向给帮在问]|大家|其他|所有|现在|接下来|然后|所以|好的|可以|麻烦|认真|直接|简单|分别|一起|赶快|马上|继续|尽快|务必|确认|如果|比如|谢谢|最好|还是|应该|为什么))[\p{IsHan}]{2,3}"""
+    private const val englishGuest =
+        """(?!(?i:you|we|i|they|us|everyone|anyone|someone|everybody|anybody|all|the|team|folks)\b)[A-Z][a-z]{1,24}\b"""
     private const val assignment =
-        """(?:(?:请|让|由)$participant[,，\s]*(?:来|先|再|您|你)?$takeFloor|(?:问题|一题|这题).{0,6}(?:交给|留给)$participant)"""
+        """(?:(?:请|让|由)$participant[,，\s]*(?:来|先|再|您|你)?$takeFloor|(?:问题|一题|这题).{0,6}(?:交给|留给)$participant|""" +
+            """(?:请|让|由)$speakerSlot(?:先|来)(?:回答|答|发言|说|讲|谈|补充|介绍)|""" +
+            """(?:^|[。？！!?；;])\s*$speakerSlot[，,]\s*[你您](?:先|来)(?:回答|发言|说说|讲讲|谈谈)|""" +
+            """\b(?i:let|could|can|would) $englishGuest (?i:(?:please )?answer (?:this|the question|first)\b)|""" +
+            """\b(?i:(?:this|next) question is (?:just )?for) $englishGuest)"""
+    private val deferred =
+        Regex("""(?:下一?(?:个问题|题)|接下来这[个道]题)(?:也|请|先|暂时){0,3}(?:别|不要|不用)(?:回答|作答|答)""")
     private val assigned =
         Regex(
             """(?:$assignment(?:一下|这[道个]题|这个问题)?|^[A-Z][a-z]+,\s*(?i:(?:this |the )?(?:next )?question (?:is )?(?:just )?for you))[。.!！:：\s]*$"""
@@ -76,7 +88,7 @@ internal object TurnRouting {
     // of turn or an additive invitation, not just a second-person pronoun.
     private val directInvitation =
         Regex(
-            """(?:^|[。！？?!；;.]\s*)(?:现在|接下来|然后|那)?(?:轮到[你您](?:了|来)|改问[你您]|(?:请)?[你您]也(?:来|再)?(?:$takeFloor|谈一下|说下)|(?:can|could|would) you (?:also|weigh in too)\b)""",
+            """(?:^|[。！？?!；;.]\s*)(?:现在|接下来|然后|那)?(?:轮到[你您](?:了|来|(?=[，,。.!！\s]|$))|改问[你您]|(?:请)?[你您]也(?:来|再)?(?:$takeFloor|谈一下|说下)|(?:can|could|would) you (?:also|weigh in too)\b)""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -104,6 +116,7 @@ internal object TurnRouting {
     fun reserved(previous: String, current: String): Boolean {
         if (previous.isBlank() || released.containsMatchIn(current) || reopened(previous, current))
             return false
+        if (deferred.containsMatchIn(previous)) return true
         return assignedIntro(previous) &&
             previous.substringBefore(',').lowercase().trim() !in
                 setOf("everyone", "team", "folks", "guys", "okay", "now", "well", "so")
@@ -140,6 +153,7 @@ internal object TurnRouting {
         if (
             introducesQuote.containsMatchIn(previous) ||
                 possibleHandoff.containsMatchIn(previous) ||
+                deferred.containsMatchIn(previous) ||
                 assignedIntro(previous)
         ) {
             input.put("leadIn", previous)
@@ -155,15 +169,15 @@ internal object TurnRouting {
         )
     private val hold =
         Regex(
-            """(?:^|[。？！?!，,；;.\s])\s*(?:请)?(?:大家|你们|你|您)?(?:先)?""" +
-                """(?:等一下|等一?等|稍等|算了|(?:别|不要|不用|不必|无需)(?:急着)?(?:答|回答|回应|插话)|""" +
-                """(?:听我|等我|让我)[^。，？！]{0,12}?[说讲]完|我?还没[说讲]完|我?(?:收回|撤回)(?:刚才的|这个)?(?:问题|提问)|""" +
-                """(?:这个问题|这题)(?:先)?(?:跳过|不答|撤回|作废)|(?:please )?(?:hold on|wait until I finish|let me finish)|I take that back|never mind)""",
+            """(?:^|[。？！?!，,；;.\s]|(?<=[吗呢])(?=先))\s*(?:请)?(?:大家|你们|你|您)?(?:先)?""" +
+                """(?:等一下|等一?等|稍等|算了|不问了|暂停回答|(?:别|不要|不用|不必|无需)(?:急着)?(?:答|回答|回应|插话|接话)|""" +
+                """(?:听我|等我|让我)[^。，？！]{0,12}?[说讲]完|我?还没[说讲问]完|我?(?:收回|撤回)(?:刚才的|这个)?(?:问题|提问)|""" +
+                """(?:这个问题|这题)(?:先)?(?:跳过|不答|撤回|作废)|(?:please )?(?:hold on|wait until I finish|let me finish)|I take that back|I withdraw (?:the|my) question|(?:please )?(?:don['’]t|do not) answer yet|never mind)""",
             RegexOption.IGNORE_CASE,
         )
     private val answer =
         Regex(
-            """(?:^|[，,。！!；;])\s*(?:我(?:们)?(?:自己)?(?:来|决定|已经确认)|就定|定在|答案是|就选|就用|""" +
+            """(?:^|[，,。！!；;])\s*(?:(?:那就)?我(?:们)?(?:自己)?(?:来|决定|已经确认)|就定|定在|答案是|就选|就用|""" +
                 """由[\p{IsHan}]{1,9}(?:负责|跟进|牵头)|(?:不需要了|不用了|没问题|不行|可以|没错|对的)[。！!.\s]*$|""" +
                 """(?:I|we)(?:['’]ll| will) (?:handle|take|do|own) (?:it|this|that)\b)""",
             RegexOption.IGNORE_CASE,
@@ -177,6 +191,30 @@ internal object TurnRouting {
         Regex(
             """^(?:一共|总共|只要|需要|是)?(?:[零一二两三四五六七八九十百千万亿\d.]+(?:元|人|个|周|天|个月|小时|分钟|万|%|号|点)|(?:下|本)?(?:周|星期)[一二三四五六日天])(?:就够了|就行了|足够了)?[。！!.\s]*$"""
         )
+
+    private val verified = Regex("""^我(?:刚)?(?:查|看|核实|确认)了(?:一下)?[，, ]*""")
+    private val datedAction =
+        Regex(
+            """^(?:(?:本|下)?(?:周|星期)[一二三四五六日天]|[明后今]天|\d{1,2}[日号])(?:就)?(交付|提交|交|上线|验收|开会|发布|签字)[。！!.\s]*$"""
+        )
+    private val durationAnswer =
+        Regex(
+            """^(?:we need|it takes?) (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten) (?:hours?|days?|weeks?|months?)[.! ]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    // A trailing constraint can justify a request without answering it. Require
+    // the answer type to match the question before suppressing the proposed reply.
+    private fun respondsTo(question: String, rest: String): Boolean {
+        if (rest.startsWith("因为") && ("为什么" in question || "为何" in question)) return true
+        if (question.contains("how ", ignoreCase = true) && durationAnswer.matches(rest)) {
+            val q = question.lowercase()
+            return "how long" in q || "how much time" in q || "how many" in q
+        }
+        val event = datedAction.matchEntire(rest)?.groupValues?.get(1) ?: return false
+        return event in question &&
+            ("几" in question || "哪天" in question || "什么时候" in question || "何时" in question)
+    }
 
     private fun settled(text: String, previous: String): Boolean {
         val lastHold = hold.findAll(text).lastOrNull()
@@ -192,8 +230,18 @@ internal object TurnRouting {
         }
         val rest = text.substring(lastRequest.range.last + 1).trim()
         if (rest.isEmpty()) return false
-        if (lastRequest.value in setOf("？", "?"))
-            return value.matches(rest) || answer.containsMatchIn(rest)
+        if (verified.containsMatchIn(rest) && value.matches(rest.replaceFirst(verified, "")))
+            return true
+        if (lastRequest.value == "？" || lastRequest.value == "?")
+            return value.matches(rest) ||
+                answer.containsMatchIn(rest) ||
+                respondsTo(text.take(lastRequest.range.first), rest)
+        if (
+            lastRequest.value == "谁" &&
+                (rest.startsWith("去") || rest.startsWith("来")) &&
+                rest.trimEnd('。', '！', '!').endsWith("我来吧")
+        )
+            return true
 
         // ASR may return "谁来跟进我来跟进". Require a repeated action in the
         // absence of a boundary. "为什么要我来跟进" is still a live question.

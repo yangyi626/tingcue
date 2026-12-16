@@ -28,6 +28,8 @@ class InterferenceReplayTest {
 
     @Test fun room() = replay(asset("room-cases.json"))
 
+    @Test fun contrastingIntents() = replay(asset("turn-contrast.json"), parsed = true)
+
     @Test fun adjacent() = replay(asset("turn-pairs.json"), paired = true)
 
     @Test
@@ -66,6 +68,7 @@ class InterferenceReplayTest {
         cases: JSONArray,
         report: File? = null,
         paired: Boolean = false,
+        parsed: Boolean = false,
         trimPlayback: Boolean = false,
     ) {
         val name = "interference-" + UUID.randomUUID()
@@ -137,7 +140,9 @@ class InterferenceReplayTest {
                                 context,
                                 "zh",
                                 metrics,
-                                LiveDecision(TurnAction.REPLY, "offline"),
+                                if (parsed)
+                                    checkNotNull(LiveDecision.parse("REPLY|先核实具体条件。", words))
+                                else LiveDecision(TurnAction.REPLY, "offline"),
                                 canPrompt = true,
                                 clipped = false,
                             ) {

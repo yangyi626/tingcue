@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package io.tingcue.lite
 
+private const val errand =
+    """(?:(?:帮我|给我|麻烦你)(?:去)?(?:点[个杯份下]?|拿[个杯份下]?|买|带|取|送)[^。！？?!，,]{0,9}(?:奶茶|咖啡|外卖|饭|快递|水|饮料)|""" +
+        """\b(?:get|bring|grab|buy|order) me (?:a |some )?(?:coffee|tea|lunch|water)\b)"""
+
 /** Screen once before recall. Only contiguous, literal meeting excerpts can proceed. */
 internal object MixedSpeech {
     data class Choice(val original: String, val middle: String)
@@ -16,7 +20,8 @@ internal object MixedSpeech {
     // The model must confirm its role. Do not split inside numbers or abbreviations.
     private val aside =
         Regex(
-            """(?:帮我|给我|麻烦你)(?:点[个杯份下]?|拿[个杯份下]?|买|带|取|送).{0,9}(?:奶茶|咖啡|外卖|饭|快递|水|饮料)|喂[，, ]*(?:妈|爸|老婆|老公)|(?:妈|爸|老婆|老公)[，, ]*(?:我在开会|等下回|晚点回)|直播间的|点(?:击)?链接领|关注主播|\b(?:(?:get|bring|grab|buy|order) me (?:a |some )?(?:coffee|tea|lunch|water)|hey (?:mom|dad)|subscribe to my channel|click the link)\b""",
+            """$errand|喂[，, ]*(?:妈|爸|老婆|老公)|(?:妈|爸|老婆|老公)[，, ]*(?:我在开会|等下回|晚点回)|直播间的|点(?:击)?链接领|""" +
+                """\b(?:hey (?:mom|dad)|subscribe to my channel|click the link)\b""",
             RegexOption.IGNORE_CASE,
         )
     private val continuation =
@@ -215,8 +220,8 @@ private object OutsideSpeech {
     // marketing meeting. Explicit calls and broadcasts need separate source evidence.
     private val discussion =
         Regex(
-            """示例|举例|原话|话术|文案|台词|脚本|转化率|演练|[“「"].{1,90}[”」"]|""" +
-                """\b(?:quote|example|script|wording|campaign|conversion rate)\b""",
+            """示例|举例|原话|话术|文案|台词|脚本|开场白|结束语|如何收尾|这样收尾|转化率|演练|[“「"].{1,90}[”」"]|""" +
+                """\b(?:quote|example|script|wording|closing line|campaign|conversion rate)\b""",
             RegexOption.IGNORE_CASE,
         )
     private val phone =
@@ -233,10 +238,38 @@ private object OutsideSpeech {
     private val personal =
         Regex(
             """(?:今晚|晚上|下班|等会).{0,8}(?:点|买|喝|吃|订).{0,5}(?:咖啡|奶茶|外卖|晚饭)|""" +
-                """(?:咱们|咱俩|我俩|我们俩|要不要).{0,5}(?:周末|今晚|放假).{0,5}(?:看展|逛街|看电影|旅游)|""" +
+                """(?:咱们|咱俩|我俩|我们俩|要不要).{0,5}(?:周末|今晚|晚上|放假).{0,5}(?:看展|逛街|看电影|旅游)|""" +
+                """(?:午饭|晚饭|中午|晚上).{0,5}(?:一起去|一起|咱俩).{0,4}(?:吃饭|吃面|吃火锅|吃什么|吃啥)|""" +
                 """你(?:上次|上回|那个).{0,8}(?:英语|驾照|托福|雅思).{0,6}(?:考试|测试).{0,8}(?:报名|报的|考的)"""
         )
-    private val personalSubject = Regex("""咖啡|奶茶|外卖|晚饭|看展|逛街|电影|旅游|英语|驾照|托福|雅思|隔壁桌|邻桌""")
+    private val personalSubject = Regex("""咖啡|奶茶|外卖|午饭|晚饭|吃饭|火锅|看展|逛街|电影|旅游|英语|驾照|托福|雅思|隔壁桌|邻桌""")
+    // A standalone order has an addressee, an action and an object. Avoid
+    // treating a training script or actual catering discussion as a side channel.
+    private val order =
+        Regex(
+            """(?:^|[。.!！？?；;])\s*(?:能不能|麻烦你|请(?:你|您)?|please )?$errand(?:吧|吗|好吗|谢谢)?(?=[。.!！？?；;\s]|$)""",
+            RegexOption.IGNORE_CASE,
+        )
+    private val serviceTopic =
+        Regex(
+            """点单|培训|咖啡|奶茶|外卖|饮料|快递|\b(?:coffee|tea|lunch|water|catering|training|orders?)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+    private val delivery =
+        Regex("""(?:^|[，,。！!])\s*喂[，, ]*(?:您|你)的(?:快递|外卖).{0,16}(?:下楼|取一下|签收|放门口)""")
+    private val meal = Regex("午饭|晚饭|中午|吃饭|吃面|火锅")
+    private val mealPlanning = Regex("用餐|午饭|晚饭|会务|团建|聚餐|订餐|[早中午晚]餐")
+    private val broadcast =
+        Regex(
+            """(?:欢迎|感谢)(?:收看|收听)|欢迎来到我的频道|节目马上回来|\bthanks for (?:watching|listening)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+    private val program =
+        Regex(
+            """(?:现场报道|本期节目|[早晚]间新闻|听众朋友|下期再见|不要走开|点赞订阅)|""" +
+                """\b(?:next episode|like and subscribe|see you next time)\b""",
+            RegexOption.IGNORE_CASE,
+        )
     private val audience =
         Regex(
             """(?:直播间|电视机前|屏幕前|视频前)的(?:各位)?(?:朋友|家人|宝宝|观众)|(?:各位|亲爱的)观众|""" +
@@ -245,7 +278,7 @@ private object OutsideSpeech {
         )
     private val pitch =
         Regex(
-            """(?:还在为|想省|想抢|为.{1,12}发愁).{0,24}(?:吗|[?？])|限时(?:抢|特价|优惠)|立减|免费|优惠|赞助|领券|""" +
+            """(?:还在为|想省|想抢|为.{1,12}发愁).{0,24}(?:吗|[?？])|限时(?:抢|特价|优惠)|拍[一二三\d]发[二三四五\d]|立减|免费|优惠|赞助|领券|""" +
                 """\b(?:sponsored by|promo code|limited time)\b""",
             RegexOption.IGNORE_CASE,
         )
@@ -265,11 +298,23 @@ private object OutsideSpeech {
 
     private fun outside(text: String, context: String): Boolean {
         if (discussion.containsMatchIn(text)) return false
-        if (phone.containsMatchIn(text)) return true
+        if (phone.containsMatchIn(text) || delivery.containsMatchIn(text)) return true
+        if (
+            order.containsMatchIn(text) &&
+                !serviceTopic.containsMatchIn(context) &&
+                !mealPlanning.containsMatchIn(context)
+        )
+            return true
+        if (broadcast.containsMatchIn(text) && program.containsMatchIn(text)) return true
         if (aside.containsMatchIn(text) || personal.containsMatchIn(text)) {
             // Compare the specific activity, never generic overlaps like "budget" or "test".
             val tableTopic = tables.containsMatchIn(text) && tables.containsMatchIn(context)
-            if (!tableTopic && personalSubject.findAll(text).none { it.value in context })
+            val planningMeals = meal.containsMatchIn(text) && mealPlanning.containsMatchIn(context)
+            if (
+                !tableTopic &&
+                    !planningMeals &&
+                    personalSubject.findAll(text).none { it.value in context }
+            )
                 return true
         }
         val addressed = audience.containsMatchIn(text)
