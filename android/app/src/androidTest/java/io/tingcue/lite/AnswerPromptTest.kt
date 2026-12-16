@@ -7,6 +7,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -126,5 +127,67 @@ class AnswerPromptTest {
         } finally {
             key.erase()
         }
+    }
+
+    @Test
+    fun explicitTopicSwitchDoesNotCarryNotesOldCuesOrPrivatePreferencesIntoEitherGenerator() {
+        val agent = Agent(key)
+        val ref = Source("id", "QA_TITLE", "QA_PRIVATE 预算9万元。", 1, 0, "星火", 3, "QA_HIGHLIGHT")
+        val personal =
+            PersonalContext(
+                listOf("QA_STYLE 先说金额"),
+                listOf("decision" to "QA_PRIORITY 先交付"),
+                listOf(InputSource("memory", "private", 2)),
+            )
+        fun current(q: String, previous: String) =
+            cueEvidence(q, "briefing", "进度例会", previous, "QA_CUE 预算9万元。", listOf(ref), 0, personal)
+        for ((q, p) in
+            listOf(
+                "改问远航项目，预算多少" to "QA_ROOM 上次定过。",
+                "只看青石项目的验收，谁负责" to "QA_ROOM 上次定过。",
+                "那预算多少" to "QA_ROOM 上次定过。\n现在换到远航项目。",
+                "What is the budget for Project Cedar?" to "QA_ROOM previous.",
+            )) {
+            val data = current(q, p)
+            assertTrue(q, data.input.optBoolean("projectUncertain"))
+            assertTrue(data.refs.isEmpty() && data.sources.isEmpty())
+            for (task in listOf("live", "cue")) assertFalse(
+                agent.generationBody(task, data.input, "zh").toString().contains("QA_")
+            )
+            assertFalse(CueEvidence.supported("保留预约。", data.input))
+            assertTrue(CueEvidence.supported("先确认一下，指的是哪个项目？", data.input))
+        }
+        for (q in
+            listOf(
+                "这个项目预算多少",
+                "现在换到星火项目，预算多少",
+                "项目预算多少",
+                "谁是项目负责人",
+                "What is the project budget?",
+            )) {
+            val data = current(q, "上次定过。")
+            assertEquals(q, listOf(ref), data.refs)
+            assertEquals(q, personal.sources, data.sources)
+        }
+    }
+
+    @Test
+    fun onlyQuotedOriginalsCanSupplyFacts() {
+        val input =
+            obj(
+                "question" to "经费多少",
+                "topic" to "10万元",
+                "priorCue" to "费用11万元。",
+                "leadIn" to "12万元。",
+                "possibleWording" to "13万元。",
+                "preferences" to JSONArray(listOf("先说14万元。")),
+                "speakerContext" to JSONArray(listOf(obj("field" to "limits", "value" to "15万元"))),
+                "references" to
+                    JSONArray(
+                        listOf(obj("title" to "16万元", "takeaways" to "17万元", "text" to "经费8万元。"))
+                    ),
+            )
+        assertTrue(CueEvidence.supported("经费8万元。", input))
+        for (n in 10..17) assertFalse(CueEvidence.supported("经费" + n + "万元。", input))
     }
 }
