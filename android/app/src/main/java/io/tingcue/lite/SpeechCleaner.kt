@@ -7,7 +7,9 @@ import com.k2fsa.sherpa.onnx.OnlineSpeechDenoiser
 import com.k2fsa.sherpa.onnx.OnlineSpeechDenoiserConfig
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.ShortBuffer
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** The decoder alone owns the native state. No audio crosses a turn boundary. */
 internal class SpeechCleaner(private val assets: AssetManager) : AutoCloseable {
@@ -75,6 +77,44 @@ internal class SpeechCleaner(private val assets: AssetManager) : AutoCloseable {
         collect(checkNotNull(model).run(block, recordingRate).samples)
     }
 
+    private val frame = recordingRate / 50 // 20 ms
+
+    // In a quiet room the model can change a consonant more than the estimated
+    // noise. Limit that change using the fifth percentile of frame power. A large
+    // residual (including intermittent noise) keeps the original 45% blend.
+    private fun levels(pcm: ShortBuffer, stop: Int): FloatArray? {
+        val frames = stop / frame
+        if (frames < 20) return null
+        val power = DoubleArray(frames)
+        val residual = FloatArray(frames)
+        var total = 0.0
+        var change = 0.0
+        for (f in 0 until frames) {
+            var input = 0.0
+            var difference = 0.0
+            for (i in f * frame until (f + 1) * frame) {
+                val raw = pcm[i].toDouble()
+                val delta = enhanced[i] * 32768.0 - raw
+                input += raw * raw
+                difference += delta * delta
+            }
+            power[f] = input
+            residual[f] = difference.toFloat()
+            total += input
+            change += difference
+        }
+        if (total == 0.0 || change >= 0.09 * 0.09 * total) return null
+        power.sort()
+        val floor = power[frames / 20]
+        // Fade out the limiter for a residual between 6% and 9% of input RMS.
+        val release = ((sqrt(change / total) - 0.06) / 0.03).coerceIn(0.0, 1.0)
+        for (f in residual.indices) {
+            val limit = sqrt(floor / maxOf(1f, residual[f])).coerceIn(0.1, 1.0)
+            residual[f] = (limit + release * (1.0 - limit)).toFloat()
+        }
+        return residual
+    }
+
     // Keep the last 400 ms of voiced input and any following quiet words
     // intact. This covers the model's incomplete hop and lookahead too.
     // The boundary follows VAD, even with a nonzero ambient tail. A resumed
@@ -90,12 +130,30 @@ internal class SpeechCleaner(private val assets: AssetManager) : AutoCloseable {
         if (first >= stop) return null
         val out = raw.copyOf()
         val result = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        for (i in first until stop) {
+        val gains = levels(pcm, stop)
+        var i = first
+        while (i < stop) {
             val original = pcm[i].toInt()
-            // Smooth the transition instead of switching mid-cycle.
-            val wet = 0.45f * minOf(1f, (stop - i) / (20f * 16))
+            // Preserve digital gaps exactly. Isolated zero crossings are normal speech.
+            if (original == 0) {
+                var next = i + 1
+                while (next < stop && pcm[next].toInt() == 0) next++
+                if (next - i >= recordingRate / 1000) {
+                    i = next
+                    continue
+                }
+            }
+            // Interpolate from frame centre to centre, then fade into the raw tail.
+            var wet = 0.45f * minOf(1f, (stop - i).toFloat() / frame)
+            if (gains != null) {
+                val position = maxOf(0, i - frame / 2)
+                val left = minOf(position / frame, gains.lastIndex)
+                val right = minOf(left + 1, gains.lastIndex)
+                wet *= gains[left] + (gains[right] - gains[left]) * (position % frame) / frame
+            }
             val value = original * (1f - wet) + enhanced[i].coerceIn(-1f, 1f) * 32768f * wet
             result.put(i, value.roundToInt().coerceIn(-32768, 32767).toShort())
+            i++
         }
         return out
     }
