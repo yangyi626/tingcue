@@ -527,7 +527,10 @@ class Capture(
                 audio.reset()
                 return
             }
-            val span = startSample until (samplesRead - (silence - 3200).coerceAtLeast(0))
+            // VAD can miss a very soft ending. Never shorten its replay/evidence range
+            // past a nonzero sample that was sent for recognition.
+            val trim = if (continued) 0 else (silence - 3200).coerceIn(0, zeroTail)
+            val span = startSample until (samplesRead - trim)
             if (clipped) events.fragment(voicedEnd, audio.toByteArray(), span)
             else events.final(voicedEnd, continued, audio.toByteArray(), span)
             audio.reset()
@@ -550,7 +553,6 @@ class Capture(
                 }
                 val block = frame.data
                 val count = frame.size
-                samplesRead += count
                 val samples = FloatArray(count) { block[it] / 32768f }
                 val rms = sqrt(samples.sumOf { (it * it).toDouble() } / count)
                 // Boost quiet speech before feature extraction. Fast attack prevents sustained
@@ -561,6 +563,18 @@ class Capture(
                 vad.acceptWaveform(samples)
                 while (!vad.empty()) vad.pop()
                 val loud = vad.isSpeechDetected()
+                // Look ahead one real frame before declaring a forced continuation.
+                // At exactly 20 s, stop, a partial read or a latched silent VAD belongs
+                // to the current turn. A voiced next frame starts the new turn in full.
+                if (
+                    inSegment &&
+                        age >= 20 * recordingRate &&
+                        loud &&
+                        count == 640 &&
+                        (rms * 32768 > inputFloor || (rms > 0 && age >= 20 * recordingRate + 6400))
+                )
+                    finish(true)
+                samplesRead += count
                 if (!signalSeen)
                     signalSeen =
                         (0 until count).any { block[it].toInt() !in -inputFloor..inputFloor }
@@ -622,8 +636,6 @@ class Capture(
                         val original = audio.toByteArray()
                         cleaner?.snapshot(original) ?: original
                     }
-                // Prefer a real endpoint at the 20s limit. If a pause is already in
-                // progress, give it the remaining endpoint window before forcing a cut.
                 // A false VAD onset at the converter floor can remain latched
                 // across a full pause. Do not carry that discarded input into
                 // the first real question. Never reset on an audible segment.
@@ -633,7 +645,6 @@ class Capture(
                     background.reset()
                     envelope = 0.004
                 } else if (silence >= 6400) finish(false)
-                else if (age >= 320000 && silence == 0) finish(true)
             }
             finish(false)
         } finally {
