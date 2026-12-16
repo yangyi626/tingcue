@@ -42,7 +42,7 @@ internal fun readyProfile(
     return available.orEmpty()
 }
 
-class Meeting(private val app: TingCue) {
+class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     private companion object {
         const val staleAfterMs = 6000L
     }
@@ -73,7 +73,7 @@ class Meeting(private val app: TingCue) {
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
-    private val speech = DeepSeekSpeech(attributes, app.agent)
+    private val speech = DeepSeekSpeech(attributes, agent)
     private val replyAudio = ReplyAudio(app.assets)
     private var sessionVoice: SessionVoice? = null
 
@@ -447,7 +447,7 @@ class Meeting(private val app: TingCue) {
                                     }
                                 }
                             },
-                            render = app.agent::renderVoice,
+                            render = agent::renderVoice,
                         )
                     }
                     .getOrDefault(0)
@@ -705,7 +705,7 @@ class Meeting(private val app: TingCue) {
                 persistence,
                 corrections,
                 Executor { action -> app.main.post(action) },
-                app.agent::transcribe,
+                agent::transcribe,
                 {
                     // Stats are committed before the optional cloud summary. The UI may
                     // already have observed idle while the last transcript was draining.
@@ -776,7 +776,7 @@ class Meeting(private val app: TingCue) {
         var writer: RecordingWriter? = null
         var interrupted = false
         val cleaner = if (denoise) SpeechCleaner(app.assets) else null
-        val early = EarlyTranscript(corrections, app.agent::transcribe)
+        val early = EarlyTranscript(corrections, agent::transcribe)
         val worker =
             Capture(
                 app,
@@ -842,7 +842,7 @@ class Meeting(private val app: TingCue) {
                                 preflight = token
                                 app.io.execute {
                                     val start = SystemClock.elapsedRealtime()
-                                    val status = app.agent.warmConnection(token)
+                                    val status = agent.warmConnection(token)
                                     val elapsed = SystemClock.elapsedRealtime() - start
                                     app.main.post {
                                         if (preflight === token) {
@@ -1012,7 +1012,7 @@ class Meeting(private val app: TingCue) {
                                         val result =
                                             app.contextFence.decide(
                                                 contextAtEnd.consent,
-                                                app.agent,
+                                                agent,
                                                 data.input,
                                                 lang,
                                                 trace.metrics,
@@ -1066,7 +1066,7 @@ class Meeting(private val app: TingCue) {
                                     )
                                 val action =
                                     TurnRouting.decide(
-                                        app.agent,
+                                        agent,
                                         context,
                                         lang,
                                         trace.metrics,
@@ -1180,7 +1180,7 @@ class Meeting(private val app: TingCue) {
                                             recent,
                                             app.scene,
                                             lang,
-                                            app.agent,
+                                            agent,
                                             trace.metrics,
                                             simultaneous,
                                         )
@@ -1499,7 +1499,7 @@ class Meeting(private val app: TingCue) {
                 if (token.cancelled || !context.authorized()) return@execute
                 val rawAnswer =
                     app.contextFence.request(context.consent, token) {
-                        app.agent.generate(
+                        agent.generate(
                             "cue",
                             input,
                             lang,
