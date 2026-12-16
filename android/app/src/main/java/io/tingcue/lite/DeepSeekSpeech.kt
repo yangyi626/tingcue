@@ -6,8 +6,11 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.SystemClock
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -64,6 +67,8 @@ internal class DeepSeekSpeech(
     private companion object {
         // A blocked network read cannot check the deadline on the playback thread.
         val deadlines = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+        // A busy builder must never queue an approved request behind an older track.
+        val openings = ThreadPoolExecutor(0, 1, 20L, TimeUnit.SECONDS, SynchronousQueue())
     }
 
     // A cancelled socket can stay in read() for a while. Give its replacement a lane,
@@ -81,8 +86,15 @@ internal class DeepSeekSpeech(
     private var observer: ScheduledFuture<*>? = null
     private var activeTurn: TurnMetrics? = null
     private var activeText: String? = null
+    private var opening: CompletableFuture<AudioTrack?>? = null
+
+    private fun discardOpening() {
+        opening?.thenAccept { it?.release() }
+        opening = null
+    }
 
     private fun forgetOwner(delivered: Boolean = false) {
+        discardOpening()
         observer?.cancel(false)
         observer = null
         remoteToken = null
@@ -129,6 +141,18 @@ internal class DeepSeekSpeech(
             .setBufferSizeInBytes(bytes)
             .build()
     }
+
+    // Construction alone writes no samples, takes no output ownership and never calls play().
+    // If the speculative build fails, retain the ordinary on-demand path.
+    private fun prepareTrack(rate: Int, request: Generation): CompletableFuture<AudioTrack?>? =
+        try {
+            CompletableFuture.supplyAsync(
+                { if (request.cancelled) null else runCatching { openTrack(rate) }.getOrNull() },
+                openings,
+            )
+        } catch (_: RejectedExecutionException) {
+            null
+        }
 
     @Synchronized
     fun speak(
@@ -228,6 +252,7 @@ internal class DeepSeekSpeech(
                         synchronized(this) {
                             if (!active()) return@execute
                             checkPending()
+                            opening = prepareTrack(rate, request)
                             metrics?.request(TurnStage.TTS, request.timing)
                         }
                         response = stream(text, request)
@@ -246,14 +271,16 @@ internal class DeepSeekSpeech(
                     initial = chunks.next()
                     onset = initial.indexOfFirst { kotlin.math.abs(it) > 0.001f }
                 } while (onset < 0)
-                synchronized(this) {
-                    if (!active()) return@execute
-                    checkPending()
-                    onAudioReady(submitted, SystemClock.elapsedRealtime())
-                    checkPending()
-                }
+                val pending =
+                    synchronized(this) {
+                        if (!active()) return@execute
+                        checkPending()
+                        onAudioReady(submitted, SystemClock.elapsedRealtime())
+                        checkPending()
+                        opening.also { opening = null }
+                    }
                 val skip = (onset - rate / 40).coerceAtLeast(0)
-                val sink = openTrack(rate)
+                val sink = pending?.get() ?: openTrack(rate)
                 track = sink
                 var frames = 0
                 var announced = false
@@ -297,6 +324,19 @@ internal class DeepSeekSpeech(
                 synchronized(this) {
                     if (!active()) return@execute
                     checkPending()
+                    // Prime only with the PCM already in hand. Keep Android's normal start
+                    // threshold. A short write is resumed at its exact sample offset below.
+                    frames =
+                        sink.write(
+                            initial,
+                            skip,
+                            initial.size - skip,
+                            AudioTrack.WRITE_NON_BLOCKING,
+                        )
+                    check(frames >= 0) { "audioFailed" }
+                    if (frames > 0) metrics?.mark(TurnStep.FIRST_WRITE)
+                    if (!active()) return@execute
+                    checkPending()
                     observer?.cancel(false)
                     playing = sink
                     sink.play()
@@ -309,7 +349,7 @@ internal class DeepSeekSpeech(
                         )
                 }
                 var samples = initial
-                var offset = skip
+                var offset = skip + frames
                 while (true) {
                     if (!active()) return@execute
                     checkPlayback()
