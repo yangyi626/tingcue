@@ -76,6 +76,13 @@ export type Board = {
   remainingTasks: number;
   remainingCalls: number;
   tokens: number;
+  usage?: {
+    input: number;
+    output: number;
+    uncertain: number;
+    noMeter: number;
+    metered: number;
+  };
   drafts: Skill[];
   methods: Skill[];
   sync: { pending: number; failed: number; erase: number };

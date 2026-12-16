@@ -5,6 +5,11 @@ import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -128,14 +133,59 @@ internal class NativePrivacyTest : ReviewFixture() {
             assertFalse(vocabulary.any { String(bytes).contains(it) })
             val response = contract(selection)
             var calls = 0
-            val review = experiment { body ->
-                calls++
-                val text = body.toString()
-                check(text.contains(pair) && forbidden.none(text::contains))
-                check(listOf(job, realm, doc, anchor, profile).none(text::contains))
-                answer(response)
+            // Exercise the normal Android keystore, endpoint, headers and JSON adapter.
+            // Only HTTP delivery is intercepted. Block DNS as a second offline guard.
+            val synthetic = UUID.randomUUID().toString()
+            val keys = Credentials(app, UUID.randomUUID().toString())
+            val client =
+                OkHttpClient.Builder()
+                    .dns(
+                        object : okhttp3.Dns {
+                            override fun lookup(hostname: String): List<java.net.InetAddress> =
+                                error("unexpected network access")
+                        }
+                    )
+                    .addInterceptor { chain ->
+                        val request = chain.request()
+                        calls++
+                        check(
+                            request.method == "POST" &&
+                                request.url.toString() ==
+                                    "https://api.deepseek.com/v1/chat/completions"
+                        )
+                        check(request.headers("Authorization") == listOf("Bearer $synthetic"))
+                        val buffer = okio.Buffer()
+                        checkNotNull(request.body).writeTo(buffer)
+                        val text = buffer.readUtf8()
+                        check(JSONObject(text).getString("model") == "deepseek-flash")
+                        check(text.contains(pair) && forbidden.none(text::contains))
+                        check(
+                            listOf(job, realm, doc, anchor, profile, synthetic).none(text::contains)
+                        )
+                        Response.Builder()
+                            .request(request)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("fixture")
+                            .body(answer(response).toString().toResponseBody())
+                            .build()
+                    }
+                    .build()
+            try {
+                keys.save(synthetic)
+                val review = HermesReviews(db, api, { true }, Agent(keys, client)::review)
+                assertTrue(review.step { true })
+            } finally {
+                keys.erase()
             }
-            assertTrue(review.step { true })
+            assertFalse(keys.configured())
+            assertEquals(0, logicalHits(synthetic))
+            val usage = db.studyBoard().getJSONObject("usage")
+            assertEquals(1, usage.getInt("metered"))
+            assertEquals(0, usage.getInt("uncertain"))
+            assertEquals(0, usage.getInt("noMeter"))
+            assertEquals(100, usage.getInt("input"))
+            assertEquals(20, usage.getInt("output"))
             assertEquals(listOf("observed"), states())
             assertFalse(File(search, ".review").exists())
             assertEquals(1, calls)

@@ -148,6 +148,13 @@ internal fun Library.createHermesSchema(version: Long) {
         PRIMARY KEY(item,revision), FOREIGN KEY(item,revision) REFERENCES experience(id,revision)
         ON DELETE CASCADE)"""
     )
+    // Daily aggregates intentionally outlive deleted content. An interrupted request
+    // must keep its reservation and must never be presented as a confirmed free call.
+    val budgetFields = rows("PRAGMA table_info(review_budget)") { it.getText(1) }
+    for (field in listOf("acknowledged", "metered")) {
+        if (field !in budgetFields)
+            exec("ALTER TABLE review_budget ADD COLUMN $field INTEGER NOT NULL DEFAULT 0")
+    }
     createHermesFeedback()
     // A process death may leave a temporary reviewer home. Invalidate its whole generation,
     // then erase the directory before rebuilding any still-authorized fragments.

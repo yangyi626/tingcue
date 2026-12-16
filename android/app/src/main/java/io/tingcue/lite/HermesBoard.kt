@@ -95,12 +95,12 @@ internal fun Library.studyBoard() =
         val o = learningOptions()
         val usage =
             rows(
-                    "SELECT tasks,requests,input_tokens,output_tokens FROM review_budget WHERE day=?",
+                    "SELECT tasks,requests,input_tokens,output_tokens,acknowledged,metered FROM review_budget WHERE day=?",
                     localDay(System.currentTimeMillis()),
                 ) {
-                    List(4) { i -> it.getLong(i) }
+                    List(6) { i -> it.getLong(i) }
                 }
-                .singleOrNull() ?: List(4) { 0L }
+                .singleOrNull() ?: List(6) { 0L }
         val pending =
             rows("SELECT id FROM skill_draft ORDER BY stamp DESC") { it.getText(0) }
                 .mapNotNull { skillDraft(it) }
@@ -188,6 +188,14 @@ internal fun Library.studyBoard() =
             "remainingTasks" to (DAILY_TASKS - usage[0]),
             "remainingCalls" to (DAILY_CALLS - usage[1]),
             "tokens" to (usage[2] + usage[3]),
+            "usage" to
+                obj(
+                    "input" to usage[2],
+                    "output" to usage[3],
+                    "uncertain" to (usage[1] - usage[4]),
+                    "noMeter" to (usage[4] - usage[5]),
+                    "metered" to usage[5],
+                ),
             "drafts" to jsonList(pending),
             "methods" to jsonList(methods),
             "sync" to sync,

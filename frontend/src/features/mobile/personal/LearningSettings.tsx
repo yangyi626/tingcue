@@ -27,6 +27,7 @@ export function LearningSettings({
 }) {
   const [edit, set] = useState<Flags>(board.options);
   const { keep, reflect, use, revision } = edit;
+  const usage = board.usage;
   const dirty =
     keep !== board.options.keep ||
     reflect !== board.options.reflect ||
@@ -68,8 +69,8 @@ export function LearningSettings({
             />
             <small>
               {l(
-                "每次发送前单独确认。最多两组原句和一条方法会发给 DeepSeek，按量计费。每日最多 5 次反思，每次最多 3 个请求。",
-                "Confirm each send. Up to two exchanges and one method go to DeepSeek. Up to five reviews daily, three metered calls each.",
+                "每次反思需单独确认。最多两组原句和一条方法会发给 DeepSeek。每天最多 5 次反思，每次最多发出 3 个计费请求。",
+                "Approve each review separately. Up to two exchanges and one method go to DeepSeek. Up to five reviews daily, three metered calls each.",
               )}
             </small>
             {reflect && !hasKey && (
@@ -116,6 +117,44 @@ export function LearningSettings({
         >
           {l("保存设置", "Save settings")}
         </button>
+        {usage && usage.metered + usage.uncertain + usage.noMeter > 0 && (
+          <section
+            className="studyPaper"
+            aria-label={l("今日反思用量", "Review usage today")}
+          >
+            <h3>{l("今日反思用量", "Review usage today")}</h3>
+            {usage.metered > 0 && (
+              <p>
+                {l(
+                  `已收到 ${usage.metered} 次用量明细，共输入 ${usage.input}、输出 ${usage.output} 个 token。`,
+                  `Usage reports received · ${usage.metered}. Total usage includes ${usage.input} input and ${usage.output} output tokens.`,
+                )}
+              </p>
+            )}
+            {usage.uncertain > 0 && (
+              <p className="studyWarning">
+                {l(
+                  `${usage.uncertain} 个请求尚未收到结果，可能已计费，不会自动重发。`,
+                  `Requests without a response · ${usage.uncertain}. Charges may apply. No automatic retry.`,
+                )}
+              </p>
+            )}
+            {usage.noMeter > 0 && (
+              <p>
+                {l(
+                  `另有 ${usage.noMeter} 个请求未返回完整用量。`,
+                  `Responses missing complete usage data · ${usage.noMeter}`,
+                )}
+              </p>
+            )}
+            <small>
+              {l(
+                "费用请以 DeepSeek 账单为准。清空学习数据后仍保留每日用量统计，不含会议内容。",
+                "Check your DeepSeek bill for charges. Daily totals remain after clearing learning data. They contain no meeting content.",
+              )}
+            </small>
+          </section>
+        )}
         {board.options.keep && board.preferences.length > 0 && (
           <section className="studyPaper studyToggles">
             <h3>{l("本机偏好记忆", "Local memory")}</h3>

@@ -65,6 +65,7 @@ async function mount(page: Page, lang: "zh" | "en" = "zh", enabled = true) {
         remainingTasks: 3,
         remainingCalls: 12,
         tokens: 150,
+        usage: { input: 125, output: 25, metered: 1, uncertain: 1, noMeter: 1 },
         drafts: enabled ? [sample] : [],
         methods: enabled
           ? [
@@ -365,6 +366,16 @@ for (const lang of ["zh", "en"] as const) {
           ).click();
           await layout(dialog(page));
           await capture("settings-" + size);
+          const usage = dialog(page).getByRole("region", {
+            name: en ? "Review usage today" : "今日反思用量",
+          });
+          await expect(usage).toContainText("125");
+          await expect(usage).toContainText(
+            en ? "No automatic retry" : "不会自动重发",
+          );
+          await expect(usage).toContainText(
+            en ? "missing complete usage" : "未返回完整用量",
+          );
           await expect(
             dialog(page).getByRole("checkbox").first(),
           ).toBeChecked();

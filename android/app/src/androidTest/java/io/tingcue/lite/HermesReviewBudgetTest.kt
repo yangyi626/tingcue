@@ -16,6 +16,7 @@ internal class HermesReviewBudgetTest : StudyFixture() {
     var before: () -> Unit = {}
     var onSend: () -> Unit = {}
     var fail = false
+    var receipt = obj("ok" to true)
 
     fun pass(connection: () -> Boolean = { online }): Boolean {
         val fake =
@@ -46,7 +47,7 @@ internal class HermesReviewBudgetTest : StudyFixture() {
                     sent++
                     onSend()
                     if (fail) error("connection lost")
-                    obj("ok" to true)
+                    receipt
                 },
                 { now },
                 { tick },
@@ -147,6 +148,44 @@ internal class HermesReviewBudgetTest : StudyFixture() {
             listOf(15L, 5L),
             db.rows("SELECT requests FROM review_budget ORDER BY day") { it.getLong(0) },
         )
+    }
+
+    @Test
+    fun onlyReportedUsageCountsAndUnknownChargesOutliveEvidenceDeletion() {
+        options()
+        val counts = {
+            db.rows(
+                    "SELECT tasks,requests,acknowledged,metered,input_tokens,output_tokens FROM review_budget"
+                ) { row ->
+                    List(6) { row.getLong(it) }
+                }
+                .single()
+        }
+        queue()
+        receipt = obj("usage" to obj("prompt_tokens" to 120, "completion_tokens" to 30))
+        assertTrue(pass())
+        assertEquals(listOf(1L, 1L, 1L, 1L, 120L, 30L), counts())
+        for (invalid in
+            listOf(
+                obj("prompt_tokens" to 22),
+                obj("prompt_tokens" to -4, "completion_tokens" to 2),
+                obj("prompt_tokens" to 0.4, "completion_tokens" to 10),
+            )) {
+            queue()
+            receipt = obj("usage" to invalid)
+            assertTrue(pass())
+        }
+        assertEquals(listOf(4L, 4L, 4L, 1L, 120L, 30L), counts())
+        queue()
+        fail = true
+        assertTrue(pass())
+        assertEquals("unknown", stage())
+        db.eraseUserProfile()
+        restart()
+        assertTrue(jobs().isEmpty())
+        assertFalse(pass())
+        assertEquals(listOf(5L, 5L, 4L, 1L, 120L, 30L), counts())
+        assertEquals(5, sent)
     }
 
     @Test

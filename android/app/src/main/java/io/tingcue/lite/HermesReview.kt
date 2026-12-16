@@ -110,6 +110,31 @@ private fun Library.reserveSend(t: NativeTask, day: String, now: Long): Boolean 
     return true
 }
 
+// Accept integer provider counts only. Missing, truncated or malformed usage stays
+// unreconciled. Never turn an unknown amount into a displayed estimate.
+private fun JSONObject.tokenCount(name: String): Long? {
+    val value = opt(name)
+    return if (value is Int || value is Long)
+        (value as Number).toLong().takeIf { it in 0L..1_000_000L }
+    else null
+}
+
+private fun Library.recordResponse(day: String, reply: JSONObject) {
+    val usage = reply.optJSONObject("usage")
+    val input = usage?.tokenCount("prompt_tokens")
+    val output = usage?.tokenCount("completion_tokens")
+    val measured = input != null && output != null
+    exec(
+        """UPDATE review_budget SET acknowledged=acknowledged+1,metered=metered+?,
+        input_tokens=input_tokens+?,output_tokens=output_tokens+?
+        WHERE day=? AND acknowledged<requests""",
+        if (measured) "1" else "0",
+        if (measured) input.toString() else "0",
+        if (measured) output.toString() else "0",
+        day,
+    )
+}
+
 /**
  * One task runs on the serial idle worker. Each HTTP call must independently acquire permission.
  */
@@ -227,16 +252,7 @@ internal class HermesReviews(
             }
             if (!current()) return ""
             val reply = send(body, token, ::current)
-            val usage = reply.optJSONObject("usage")
-            if (usage != null)
-                synchronized(db) {
-                    db.exec(
-                        """UPDATE review_budget SET input_tokens=input_tokens+?,output_tokens=output_tokens+? WHERE day=?""",
-                        usage.optLong("prompt_tokens").coerceIn(0, 1_000_000).toString(),
-                        usage.optLong("completion_tokens").coerceIn(0, 1_000_000).toString(),
-                        day,
-                    )
-                }
+            synchronized(db) { db.recordResponse(day, reply) }
             val value = reply.toString()
             if (!current() || value.length > 65536) return ""
             unknown.set(false)
