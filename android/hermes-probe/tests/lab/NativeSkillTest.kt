@@ -346,4 +346,48 @@ internal class NativeSkillTest : ReviewFixture() {
         assertEquals(methods[1], draft().method.action)
         assertEquals(2, draft().proofs.size)
     }
+
+    @Test
+    fun aFullIndexKeepsTheMethodAndItsOriginalSessionUntilExplicitWithdrawal() {
+        val profile = options(use = true).profile
+        review(record())
+        val realm = scopes().single()
+        try {
+            review(record("谁来确认回滚预案？"), listOf(write(0, "create")))
+            approveDraft(draft())
+            for (i in 3..127) assertTrue(approve(record("第${i}组谁来确认回滚方案？"), false))
+            val last = record("海风组谁来确认回滚方案？", "Harborlane 计划周五上线。")
+            assertTrue(approve(last, false))
+            drain()
+            val original = location()
+            assertTrue(original.isFile)
+            val ids = jobs()
+            assertEquals(128, ids.size)
+            val extra = record("山林组谁来确认回滚方案？")
+            for (online in listOf(true, false)) {
+                val rejected =
+                    assertThrows(IllegalStateException::class.java) { approve(extra, online) }
+                assertEquals("SESSION_CAPACITY", rejected.message)
+                assertEquals(ids, jobs())
+                assertTrue(db.rows("SELECT 1 FROM hermes_sync") { true }.isEmpty())
+            }
+            restart()
+            assertTrue(db.skillReady(db.currentSkill(realm)!!))
+            assertEquals(original, location())
+            val result = HermesIndex(db, api).search(ids.last(), "Harborlane") { true }
+            assertEquals(1, result.length())
+            assertEquals(last.getString("meeting"), result.getJSONObject(0).getString("doc"))
+
+            // Free only a local, unlinked exchange. The two signed proofs stay intact.
+            db.withdrawStudy(operation(2).put("id", ids[2]).put("stage", "local"))
+            assertTrue(approve(extra, false))
+            drain()
+            assertTrue(db.skillReady(db.currentSkill(realm)!!))
+            assertEquals(128, jobs().size)
+            assertFalse(jobs().contains(ids[2]))
+            assertTrue(jobs().containsAll(ids.take(2)))
+        } finally {
+            LearningFiles(app).erase(profile, realm)
+        }
+    }
 }

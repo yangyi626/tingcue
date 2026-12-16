@@ -143,4 +143,35 @@ internal class StudyTest : StudyFixture() {
         assertEquals(0, jobs().size)
         assertTrue(db.rows("SELECT * FROM hermes_projection") { true }.isEmpty())
     }
+
+    @Test
+    fun escapedPayloadCannotInvalidateAnEarlierIndexOrCreateAPaidTask() {
+        options()
+        // A backslash occupies two characters on the wire. Enforce the serialized size, too.
+        val padding = "\\".repeat(155)
+        var saturated = false
+        for (i in 1..128) {
+            val turn = record("第${i}组${padding}谁来确认回滚方案？", "${padding}周五上线。")
+            val before = jobs()
+            val sync = db.rows("SELECT token FROM hermes_sync") { it.getText(0) }
+            val result = runCatching { approve(turn, false) }
+            if (result.isSuccess) {
+                assertTrue(result.getOrThrow())
+                continue
+            }
+            assertEquals("SESSION_CAPACITY", result.exceptionOrNull()?.message)
+            assertTrue(before.size in 1..127)
+            val paid = assertThrows(IllegalStateException::class.java) { approve(turn, true) }
+            assertEquals("SESSION_CAPACITY", paid.message)
+            assertEquals(before, jobs())
+            assertEquals(sync, db.rows("SELECT token FROM hermes_sync") { it.getText(0) })
+            assertTrue(
+                db.rows("SELECT 1 FROM review_run WHERE stage <> 'local'") { true }.isEmpty()
+            )
+            assertTrue(approve(record(pin = makeAnchor()), false))
+            saturated = true
+            break
+        }
+        assertTrue(saturated)
+    }
 }

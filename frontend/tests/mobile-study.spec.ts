@@ -261,6 +261,13 @@ async function mount(page: Page, lang: "zh" | "en" = "zh", enabled = true) {
                 (!a.allowContext || a.ticket !== "t")
               )
                 throw Error("Missing proof");
+              if (
+                method === "hermes.queue" &&
+                sessionStorage.getItem("fullIndex")
+              ) {
+                window.tingcueReply?.({ id, error: "SESSION_CAPACITY" });
+                return;
+              }
               value = true;
             }
             if (!["hermes.board", "hermes.preview"].includes(method))
@@ -496,4 +503,24 @@ test("can inspect revisions, search on device and go back to a verified quote", 
     id: "j",
     query: "外部依赖",
   });
+});
+
+test("a full index leaves the reviewed quotes open and gives a way to recover", async ({
+  page,
+}) => {
+  await mount(page);
+  await page.evaluate(() => sessionStorage.setItem("fullIndex", "1"));
+  await page.locator(".studyEntry").click();
+  await dialog(page).locator("button.studyCard").first().click();
+  await dialog(page).getByText("定位到原句").first().click();
+  await page.locator(".turnReview button[aria-current=true]").click();
+  await btn(dialog(page), "预览学习片段").click();
+  await dialog(page).getByRole("checkbox").check();
+  await btn(dialog(page), "发送并反思").click();
+  const sheet = dialog(page);
+  await expect(sheet.getByRole("alert")).toContainText("未保存，也未发送");
+  await expect(sheet.getByRole("alert")).toContainText("授权片段");
+  await expect(sheet.locator(".studyDialogue")).toHaveCount(2);
+  await expect(btn(sheet, "返回")).toBeEnabled();
+  await expect(page.getByText(/已加入反思队列/)).toHaveCount(0);
 });

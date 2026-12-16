@@ -30,6 +30,61 @@ private data class PendingIndex(
     val options: LearningOptions,
 )
 
+// The Android adapter passes up to 128 exchanges to SessionDB. The skill file and
+// MemoryStore are separate from that count. Query one extra row to detect overflow.
+private const val MAX_SESSIONS = 128
+
+private fun Library.projectedSessions(scope: String, epoch: Long): List<ProjectionObject> =
+    rows(
+        """SELECT j.id,j.revision,j.signal,j.body FROM current_observation j
+        JOIN review_run r ON j.id=r.job JOIN hermes_session h ON j.doc=h.doc
+        WHERE r.scope=? AND j.extractor=2 AND j.stage NOT IN ('invalid','ignored') AND j.consent=?
+        ORDER BY j.id LIMIT ${MAX_SESSIONS + 1}""",
+        scope,
+        epoch.toString(),
+    ) {
+        ProjectionObject(
+            it.getText(0),
+            it.getLong(1),
+            "session",
+            obj("id" to it.getText(0), "other" to it.getText(2), "self" to it.getText(3)),
+        )
+    }
+
+private fun projectionPayload(
+    token: String,
+    records: List<ProjectionObject>,
+    skill: JSONObject?,
+): JSONObject {
+    val sessions = records.filter { it.kind == "session" }
+    check(sessions.size <= MAX_SESSIONS) { "SESSION_CAPACITY" }
+    val request =
+        obj(
+            "token" to token,
+            "preferences" to
+                jsonList(records.filter { it.kind == "user" }.map { it.data.getString("value") }),
+            "sessions" to jsonList(sessions.map { it.data }),
+        )
+    if (skill != null) request.put("skill", skill)
+    check(request.toString().length <= 65536) {
+        if (sessions.isEmpty()) "CAPACITY" else "SESSION_CAPACITY"
+    }
+    return request
+}
+
+/**
+ * Called in the approval transaction, before invalidating the last working index. Budget for a
+ * later confirmation or change to any of this realm's allowed phrasings. A job UUID and a
+ * projection token have the same wire length.
+ */
+internal fun Library.checkSessionCapacity(pair: StudyPair, job: String) {
+    val sample = pair.sample
+    val lang = sample.scope.lang
+    val largest = sample.check.phrasings(lang).maxBy { it.length }
+    val reserve = skillFile(sample.check.skillText(lang, largest), "agent")
+    projectionPayload(job, projectedSessions(pair.realm, pair.epoch), reserve)
+}
+
 internal fun Library.projectedObjects(
     scope: String,
     options: LearningOptions,
@@ -46,23 +101,7 @@ internal fun Library.projectedObjects(
         }
     }
     val records = mutableListOf<ProjectionObject>()
-    if (options.keep)
-        records +=
-            rows(
-                """SELECT j.id,j.revision,j.signal,j.body FROM current_observation j
-        JOIN review_run r ON j.id=r.job JOIN hermes_session h ON j.doc=h.doc
-        WHERE r.scope=? AND j.extractor=2 AND j.stage NOT IN ('invalid','ignored') AND j.consent=?
-        ORDER BY j.id LIMIT 129""",
-                scope,
-                options.epoch.toString(),
-            ) {
-                ProjectionObject(
-                    it.getText(0),
-                    it.getLong(1),
-                    "session",
-                    obj("id" to it.getText(0), "other" to it.getText(2), "self" to it.getText(3)),
-                )
-            }
+    if (options.keep) records += projectedSessions(scope, options.epoch)
     val card = currentSkill(scope)
     if (card != null && card.status == "active" && validSkill(card))
         records += ProjectionObject(card.id, card.revision, "skill", card.file(skillOwner(card)))
@@ -123,20 +162,9 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
                     } else false
                 }
             }
-            check(records.size <= 128) { "CAPACITY" }
             val token = UUID.randomUUID().toString()
-            val request =
-                obj(
-                    "token" to token,
-                    "preferences" to
-                        jsonList(
-                            records.filter { it.kind == "user" }.map { it.data.getString("value") }
-                        ),
-                    "sessions" to jsonList(records.filter { it.kind == "session" }.map { it.data }),
-                )
             val skill = records.singleOrNull { it.kind == "skill" }?.data
-            if (skill != null) request.put("skill", skill)
-            check(request.toString().length <= 65536) { "CAPACITY" }
+            val request = projectionPayload(token, records, skill)
             val reply = port.execute(p.options.profile, p.scope, "publish", request, ::current)
             if (skill != null) check(reply.getString("skill") == skill.getString("digest"))
             val profileText =

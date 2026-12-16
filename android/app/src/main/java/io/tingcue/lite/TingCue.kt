@@ -274,6 +274,7 @@ open class TingCue : Application() {
                 "BUDGET",
                 "INDEX_UNAVAILABLE",
                 "CAPACITY",
+                "SESSION_CAPACITY",
                 "NO_SPACE",
                 "noKey",
                 "keyDenied",

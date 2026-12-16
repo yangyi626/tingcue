@@ -311,6 +311,7 @@ internal fun Library.queueStudy(args: JSONObject) =
                 revision.toString(),
                 state,
             )
+            checkSessionCapacity(p, id)
             if (reflect) bindPlan(id, preview)
             blockContradiction(p, id)
             if (s.counter)

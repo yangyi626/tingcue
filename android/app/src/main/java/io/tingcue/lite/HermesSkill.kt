@@ -109,8 +109,10 @@ internal fun Library.skillOwner(c: MethodCard) =
         }
         .single()
 
-internal fun MethodCard.file(owner: String) =
-    skillText().let { obj("content" to it, "digest" to skillHash(it), "owner" to owner) }
+internal fun skillFile(text: String, owner: String) =
+    obj("content" to text, "digest" to skillHash(text), "owner" to owner)
+
+internal fun MethodCard.file(owner: String) = skillFile(skillText(), owner)
 
 internal data class StudyPlan(
     val pair: StudyPair,

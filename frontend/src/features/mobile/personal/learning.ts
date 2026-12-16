@@ -117,6 +117,11 @@ export function study<T>(
 export function studyError(err: unknown, l: Localize) {
   const code = err instanceof Error ? err.message : "";
   switch (code) {
+    case "SESSION_CAPACITY":
+      return l(
+        "这组学习片段已满。本次片段未保存，也未发送。请在「个人学习 → 授权片段」撤回不再需要的片段后重试。",
+        "This set of exchanges is full. Nothing was saved or sent. Withdraw an unused exchange in Personal learning, then retry.",
+      );
     case "CAPACITY":
       return l(
         "偏好记忆已满，请先移除不再需要的内容。",
