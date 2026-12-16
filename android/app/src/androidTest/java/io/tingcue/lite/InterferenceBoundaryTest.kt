@@ -112,4 +112,38 @@ class InterferenceBoundaryTest {
         assertEquals(q, MixedSpeech.select(q, "排期", "", true) { "WHOLE" }.text)
         assertTrue(MixedSpeech.select(q, "排期", "", true) { "UNSURE" }.uncertain)
     }
+
+    @Test
+    fun aSeparateWorkSentenceCannotExemptUnrelatedSpeech() {
+        for (outside in listOf("喂，爸爸，我晚点回你。", "帮我点杯咖啡。", "感谢收看，我们下期再见。", "限时特价，马上下单。")) {
+            for (room in listOf("谁来审核文案？", "我们的脚本由同事确认。", "付款流程异常，应该怎么处理？", "今天讨论转化率。")) {
+                for (raw in listOf(outside + room, room + outside)) {
+                    val selected = MixedSpeech.select(raw, "运营评审", "", false) { "EXCERPT" }
+                    assertEquals(raw, room, selected.text)
+                    assertTrue(selected.mixed)
+                    val disputed = MixedSpeech.select(raw, "运营评审", "", false) { "WHOLE" }
+                    assertTrue(raw, disputed.uncertain && disputed.text.isEmpty())
+                }
+            }
+        }
+        val middle = "合同已签署。帮我点杯咖啡。谁来审核文案？"
+        assertTrue(
+            MixedSpeech.select(middle, "运营评审", "", false) { error("unsafe splice") }.text.isEmpty()
+        )
+        val script = "感谢收看，我们下期再见。这句台词自然吗？"
+        assertEquals(script, screen(script).text)
+    }
+
+    @Test
+    fun theRemainderOfAPitchOrAnOrderIsNotAMeetingExcerpt() {
+        for (text in
+            listOf("还在为库存发愁吗？点击链接领取优惠。", "直播间的朋友们。点击购物车，限时特价。", "帮我点杯咖啡。少糖。", "帮我点杯咖啡。加冰。")) {
+            val choice = MixedSpeech.select(text, "排期", "", false) { "EXCERPT" }
+            assertTrue(text, choice.text.isBlank())
+        }
+        val work = "谁来改“年度计划”那段文案？"
+        val raw = "感谢收看，我们下期再见。" + work
+        assertEquals(work, MixedSpeech.select(raw, "排期", "", false) { "EXCERPT" }.text)
+        assertTrue(MixedSpeech.select(raw, "排期", "", false) { "WHOLE" }.text.isEmpty())
+    }
 }

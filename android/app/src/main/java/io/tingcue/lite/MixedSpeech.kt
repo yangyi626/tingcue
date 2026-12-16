@@ -123,7 +123,8 @@ internal object MixedSpeech {
             return it
         }
         val outside = OutsideSpeech.plan(text, topic, previous, ::safeEdge)
-        if (outside != null && outside.middle.isEmpty()) return Selection("", mixed = true)
+        if (outside != null && (outside.middle.isEmpty() || continuation.matches(outside.middle)))
+            return Selection("", mixed = true)
         val plan =
             outside
                 ?: propose(text)
@@ -276,9 +277,10 @@ private object OutsideSpeech {
                 """本(?:节目由|期视频就到)|主播带你|欢迎(?:回到|来到)直播间|\b(?:this episode|our channel)\b""",
             RegexOption.IGNORE_CASE,
         )
+    private val salesQuestion = Regex("""(?:还在为|想省|想抢|为.{1,12}发愁).{0,24}(?:吗|[?？])""")
     private val pitch =
         Regex(
-            """(?:还在为|想省|想抢|为.{1,12}发愁).{0,24}(?:吗|[?？])|限时(?:抢|特价|优惠)|拍[一二三\d]发[二三四五\d]|立减|免费|优惠|赞助|领券|""" +
+            """限时(?:抢|特价|优惠)|拍[一二三\d]发[二三四五\d]|立减|免费|优惠|赞助|领券|""" +
                 """\b(?:sponsored by|promo code|limited time)\b""",
             RegexOption.IGNORE_CASE,
         )
@@ -318,13 +320,22 @@ private object OutsideSpeech {
                 return true
         }
         val addressed = audience.containsMatchIn(text)
-        val offer = pitch.containsMatchIn(text)
+        val offer = pitch.containsMatchIn(text) || salesQuestion.containsMatchIn(text)
         if (!addressed && !offer) return false
         if (processQuestion.containsMatchIn(text)) return false
         return (addressed && offer) || callToAction.containsMatchIn(text)
     }
 
     private val sentenceBreak = Regex("""(?<=[。！？!?；;])\s*|(?<=\.)\s+""")
+
+    // Quoting a pitch can span sentence boundaries. A generic reference to copy
+    // or scripts in a separate sentence does not license the entire recording.
+    private val quotesEdge =
+        Regex(
+            """(?:^|[。！？?!，,；;][”」"]?\s*)(?:这|那|上面这)(?:句|段|个例子)|下面是.{0,10}(?:原话|示例)|""" +
+                """\b(?:that phrase|this line|the following example|it says)\b""",
+            RegexOption.IGNORE_CASE,
+        )
 
     // null leaves ambiguous speech to the normal judge. A nonempty excerpt is only
     // a proposal for the existing isolate check, never a grant to answer or archive.
@@ -335,22 +346,44 @@ private object OutsideSpeech {
         safeEdge: (String) -> Boolean,
     ): MixedSpeech.Choice? {
         val context = topic + "\n" + previous.takeLast(450)
-        if (!outside(text, context)) return null
+        val full = outside(text, context)
+        if (
+            !full &&
+                (!discussion.containsMatchIn(text) && !processQuestion.containsMatchIn(text) ||
+                    quotesEdge.containsMatchIn(text))
+        )
+            return null
         val reject = MixedSpeech.Choice(text, "")
-        if (text.length > 1200) return reject
+        if (text.length > 1200) return if (full) reject else null
 
         // Only cut full edge sentences. Never skip an intervening fact to reach a
         // later question, splice disjoint phrases or silently discard a restriction.
         val parts = sentenceBreak.split(text).filter { it.isNotBlank() }
-        if (parts.size !in 2..12) return reject
+        if (parts.size !in 2..12) return if (full) reject else null
+        val risks =
+            parts.map { part ->
+                // ASR can put the closing quote just after the sentence terminator.
+                val quoted = part.trimStart().first() in "“「\"" && !full
+                !quoted && outside(part, context)
+            }
+        if (!full && risks.none { it }) return null
+        if ((1 until risks.lastIndex).any { risks[it] }) return reject
         var from = 0
         var until = text.length
-        if (outside(parts.first(), context) && safeEdge(parts.first())) from = parts.first().length
-        if (outside(parts.last(), context) && safeEdge(parts.last()))
-            until = text.lastIndexOf(parts.last())
+        if (risks.first() && safeEdge(parts.first())) from = parts.first().length
+        if (risks.last() && safeEdge(parts.last())) until = text.lastIndexOf(parts.last())
+        if ((risks.first() && from == 0) || (risks.last() && until == text.length)) return reject
         if (from >= until || (from == 0 && until == text.length)) return reject
         val room = text.substring(from, until).trim()
         if (room.isBlank() || invalid(room) != null || outside(room, context)) return reject
+        // A pitch often splits into a rhetorical hook followed by checkout
+        // instructions. Removing the latter must not promote its own question.
+        if (
+            callToAction.containsMatchIn(text) &&
+                !discussion.containsMatchIn(room) &&
+                (audience.containsMatchIn(room) || salesQuestion.containsMatchIn(room))
+        )
+            return reject
         return MixedSpeech.Choice(text, room)
     }
 }

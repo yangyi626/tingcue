@@ -222,6 +222,10 @@ class InterferenceReplayTest {
             assertEquals(kept, draft.text)
             // Use the approved room lines verbatim as the deterministic meeting note.
             assertNotNull(db.saveArchive(draft, "offline", draft.text))
+            assertEquals(
+                kept,
+                db.rows("SELECT body FROM docs WHERE id=?", id) { it.getText(0) }.single(),
+            )
             val chunks =
                 db.rows("SELECT body FROM chunks WHERE doc=? ORDER BY n", id) { it.getText(0) }
             assertTrue(chunks.isNotEmpty())
