@@ -101,12 +101,26 @@ internal object ReplyReview {
         Regex("""(?:举个例子|(?:示例|例|样)题|原话)(?:是)?[：:，,]\s*[“「"]?[^。！？?!]{1,100}[?？][”」"]?[。.\s]*$""")
     private val shortAnswer =
         Regex(
-            """[?？]\s*(?:我(?:刚)?(?:看|查|确认)了[，,])?(?:就|是|就是|定在)?(?:不行|可以|没问题|[本下]?(?:周|星期)[一二三四五六日天]|(?:[\d一二三四五六七八九十]+月)?[\d零一二两三四五六七八九十百千万亿.]+(?:万元?|元|人|分钟|小时|日|号|天|%))[。.!！\s]*$"""
+            """[?？]\s*(?:我(?:刚)?(?:看|查|确认)了[，,])?(?:就|是|就是|定在|就定)?(?:不行|可以|没问题|[本下]?(?:周|星期)[一二三四五六日天]|(?:[\d一二三四五六七八九十]+月)?[\d零一二两三四五六七八九十百千万亿.]+(?:万元?|元|人|分钟|小时|日|号|天|%))[。.!！\s]*$"""
         )
+
+    private val answeredAction =
+        Regex(
+            """[？?]\s*(?:我(?:们)?(?:想清楚了|决定了)[，,]?先?|就先|先)(?:不|做|选|用|保留|安排|采用|去掉|按)[\p{IsHan}A-Za-z0-9]{1,24}[。！!.\s]*$"""
+        )
+    private val followup = Regex("""谁|哪|几|是否|何时|要不要|行不行|对不对|能不能|可不可以""")
 
     // A second model call may recover a missed opportunity, but a mistaken
     // REPLY must not overrule a clear addressee or an explicit self-answer.
     fun hasVeto(text: String): Boolean {
+        if (TurnRouting.delegatedToOthers(text)) return true
+        val closing = answeredAction.find(text)?.value?.drop(1)
+        if (
+            closing != null &&
+                !possibleRequest.containsMatchIn(closing) &&
+                !followup.containsMatchIn(closing)
+        )
+            return true
         if (
             closed.containsMatchIn(text) ||
                 example.containsMatchIn(text) ||

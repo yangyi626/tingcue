@@ -37,7 +37,7 @@ internal object TurnRouting {
     // history (such as a previously decided date) are evidence, not a veto.
     private val possibleHandoff =
         Regex(
-            """请.{0,14}(?:你|您|回答|说说|讲讲|发言|谈谈|分享|介绍|补充)|(?:留给|交给|轮到|由|让).{1,15}(?:来|答|谈|说|经理|总监|老师|同学)|(?:不用|不要|不需要|别|无需)(?:急着|马上|先)?(?:回答|作答|回应)|[下这]一?(?:个问题|题).{0,14}(?:你|您|回答|来答)|\b(?:your turn|question (?:is )?(?:just )?for|let .{1,24} answer|please (?:answer|respond)|no need to answer)\b""",
+            """请.{0,14}(?:你|您|回答|说说|讲讲|发言|谈谈|分享|介绍|补充)|(?:留给|交给|轮到|由|让).{1,15}(?:来|答|谈|说|经理|总监|老师|同学|组|团队)|(?:不用|不要|不需要|别|无需)(?:急着|马上|先)?(?:回答|作答|回应)|[下这]一?(?:个问题|题).{0,14}(?:你|您|回答|来答)|\b(?:your turn|question (?:is )?(?:just )?for|let .{1,24} answer|please (?:answer|respond)|no need to answer)\b""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -45,7 +45,7 @@ internal object TurnRouting {
     // Restrict this to introductions, not a name embedded in a completed question.
     private val assigned =
         Regex(
-            """(?:请|让|由)(?:[小老阿][\p{IsHan}]{1,2}|[\p{IsHan}]{1,5}(?:经理|总监|主任|总|老师|同学|工|组|团队))[,，\s]*(?:来|先|再|您|你)?(?:回答|发言|说说|谈谈|讲讲|分享|补充)(?:一下|这[道个]题|这个问题)?[。.!！:：\s]*$|(?:问题|一题).{0,6}(?:交给|留给)[\p{IsHan}]{1,8}(?:总监|经理|老师|组|团队)[。.!！:：\s]*$|^[A-Z][a-z]+,\s*(?i:(?:this |the )?(?:next )?question (?:is )?(?:just )?for you)[.!:\s]*$"""
+            """(?:请|让|由)(?:[小老阿][\p{IsHan}]{1,2}|[\p{IsHan}]{1,5}(?:经理|总监|主任|总|老师|同学|工|组|团队))[,，\s]*(?:来|先|再|您|你)?(?:回答|答|发言|说说|谈谈|讲讲|分享|补充)(?:一下|这[道个]题|这个问题)?[。.!！:：\s]*$|(?:问题|一题|这题).{0,6}(?:交给|留给)[\p{IsHan}]{1,8}(?:总监|经理|老师|组|团队)[。.!！:：\s]*$|^[A-Z][a-z]+,\s*(?i:(?:this |the )?(?:next )?question (?:is )?(?:just )?for you)[.!:\s]*$"""
         )
     private val addressedIntro =
         Regex("""(?:请)?(?:你|您)(?:来|先)?(?:回答|发言|说说|谈谈|讲讲|分享|补充)(?:一下)?[。.!！:：\s]*$""")
@@ -62,6 +62,16 @@ internal object TurnRouting {
             """(?:说|读|念|引用|讲)完了|(?:轮到|交给|改问)(?:大家|各位|全组|其他人)(?:了|吧|[，。！？\s]|$)|换个话题|下一个问题|回到正题|\b(?:end quote|next question|moving on|open (?:it |this )?up to (?:everyone|the group))\b""",
             RegexOption.IGNORE_CASE,
         )
+
+    private val delegated =
+        Regex(
+            """(?:请|让|由)[\p{IsHan}]{1,6}(?:组|团队|同事|部门|代表)(?:来|先)?(?:答|回答|发言|说说|谈谈)|(?:这题|这个问题|下一题)(?:交给|留给)[\p{IsHan}]{1,6}(?:组|团队|同事|部门|代表)"""
+        )
+
+    fun delegatedToOthers(text: String): Boolean {
+        val match = delegated.findAll(text).lastOrNull() ?: return false
+        return !invitesGroup(text.substring(match.range.last + 1))
+    }
 
     fun invitesGroup(text: String) = groupInvitation.containsMatchIn(text)
 
@@ -131,6 +141,9 @@ internal object TurnRouting {
         if (action == TurnAction.DROP || action == TurnAction.BACKGROUND) return action
         if (
             live?.settled == true ||
+                (quote(context) &&
+                    !released.containsMatchIn(context.getString("utterance")) &&
+                    !invitesGroup(context.getString("utterance"))) ||
                 reserved(context.optString("leadIn"), context.getString("utterance"))
         ) {
             metrics.mark(TurnStep.SETTLED)

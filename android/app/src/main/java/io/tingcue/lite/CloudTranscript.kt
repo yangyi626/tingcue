@@ -59,7 +59,9 @@ internal class CloudTranscript(
             ?.put("text", text)
     }
 
-    private val excluded = mutableSetOf<Int>()
+    // Only an accepted, archivable REPLY grants one coach write. Expire unused grants
+    // along with the diagnostic window, even if a late callback arrives after drain().
+    private val coachGrants = linkedSetOf<Int>()
     private val gaps = ArrayDeque<Long>()
 
     fun inputReopened(reason: InputRecovery, samplesRead: Long, silentSamples: Long) {
@@ -80,7 +82,7 @@ internal class CloudTranscript(
         if (!slot.gap) return
         val withdraw = slot.withhold ?: return
         slot.withhold = null
-        slot.turn?.let { excluded.add(it) }
+        slot.turn?.let { coachGrants.remove(it) }
         withdraw()
     }
 
@@ -121,6 +123,10 @@ internal class CloudTranscript(
             sessionOnly: Boolean = false,
         ) {
             val save = !sessionOnly && (action == TurnAction.REPLY || action == TurnAction.NOTE)
+            if (save && action == TurnAction.REPLY && liveTurn != null && !closed) {
+                coachGrants.add(liveTurn)
+                if (coachGrants.size > 120) coachGrants.remove(coachGrants.first())
+            }
             val suspect =
                 save &&
                     liveTurn != null &&
@@ -322,7 +328,7 @@ internal class CloudTranscript(
         sources: List<InputSource> = emptyList(),
         citation: Citation? = null,
     ) {
-        if (turn in excluded) return
+        if (closed || !coachGrants.remove(turn)) return
         val save = Runnable {
             try {
                 store.recordInputs(meeting, turn, sources, text, citation)
@@ -345,6 +351,7 @@ internal class CloudTranscript(
         this.onDrained = onDrained
         this.interrupted = interrupted
         closed = true
+        coachGrants.clear()
         drain()
     }
 

@@ -148,13 +148,22 @@ class TipCitationTest {
                 Citation.select(data(refs), refs, answer, answer, "zh", refs.indexOf(source))
             )
         val meeting = db.start("蓝鹭", "zh")
-        db.roomLine(meeting, question)
         val transcript =
             CloudTranscript(db, meeting, inline, inline, inline, { _, _ -> error("offline") }, {})
         val sources = refs.map { InputSource("doc", it.id, it.updated) }
-        transcript.coach(4, answer, sources, selected)
-        transcript.coach(5, answer, sources)
-        db.finish(meeting)
+        for (turn in 4..5) {
+            transcript.appendRoom(
+                question,
+                null,
+                null,
+                { TurnAction.REPLY },
+                { fail() },
+                liveTurn = turn,
+            ) { _, _, _ ->
+            }
+            transcript.coach(turn, answer, sources, selected.takeIf { turn == 4 })
+        }
+        transcript.close()
         db.saveArchive(db.pending().single(), "蓝鹭会议", "待复核。")
         db.close()
         db = Library(ctx, name)
