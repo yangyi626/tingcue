@@ -21,7 +21,7 @@ internal data class LiveDecision(
                     "briefing" ->
                         "Lead with the status, decision or risk the leader asked about. Add the actual blocker or next check only if useful. Distinguish a target from an approved deadline. A missing sign-off is not a refusal."
                     "speech" ->
-                        "For an invitation, address the audience directly. Turn one concrete detail from the topic or latest difficulty into an opening question or observation. Stop there. No outline, solution, greeting, advice on speaking or invented personal story."
+                        "Address the audience directly. Open on one concrete detail from the topic or latest difficulty. For a transition link that detail to the next topic. For a closing, leave one takeaway without claiming consensus. No greeting, outline or invented anecdote."
                     else ->
                         "For an open choice, pick a feasible option and name the constraint it meets. Without options, give a test the group can apply now, e.g. defer work whose absence still lets users finish. Avoid '保留核心功能' or '合理分配资源' alone. Respect limits on voting and staffing. Never delegate the choice to an unmentioned moderator or invent a feature."
                 }

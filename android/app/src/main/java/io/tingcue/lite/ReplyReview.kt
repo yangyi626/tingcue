@@ -12,11 +12,15 @@ internal object ReplyReview {
     // These weak signals may ask for review, but cannot reopen an answered question.
     private val factualFollowup =
         Regex(
-            """周几|星期几|礼拜几|哪天|几号|几点|(?<!为)何时(?!常)|多久|哪[里儿]|为啥|(?:还剩|还差|预算(?:是|有)?)几万|几(?:分钟|小时|人|天|周|个月)|(?:由|归|交给|人是)谁|(?:谁|哪位)(?:负责|跟进|牵头|对接|接手|开场|主讲|审批|签字|主持|确认|联系|管|决定)|是否|是不是|可不可以|要不要|行不行|定了没|能.{1,16}么[。！\s]*$"""
+            """周几|星期几|礼拜几|哪天|几号|几点|(?<!为)何时(?!常)|多久|哪[里儿]|为啥|(?:还剩|还差|预算(?:是|有)?)几万|几(?:分钟|小时|人|天|周|个月)|(?:由|归|交给|人是)谁|(?:谁|哪位)(?:负责|跟进|牵头|对接|接手|开场|主讲|审批|签字|主持|确认|联系|管|决定|整理|收件)|是否|是不是|可不可以|要不要|行不行|定了没|能.{1,16}么[。！\s]*$"""
         )
     private val invitation =
         Regex(
-            """(?:请(?:你|您|大家)?|(?:你|您)来)(?:(?:围绕|就|接着|关于)[^，。！？]{1,16})?(?:先|来|简单|做个|说一句|给个)?(?:开个头|起个头|开场白?|发言|[说讲谈]两句|讲讲|评估|介绍)|(?:^|[，,])(?:给|来)(?:一)?个(?:开场白|开头)"""
+            """(?:请(?:你|您|大家)?|(?:你|您)来)(?:(?:围绕|就|接着|关于|从|给)[^，。！？]{1,16})?(?:先|来|简单|做个|说一句|给个|用一句话|做个简短的)?(?:开个头|起个头|开场白?|发言|[说讲谈]两句|讲讲|谈谈|评估|介绍|概括|总结|过渡|收尾|补充)|^(?:用一句话(?:概括|总结)|谈谈|大家说说|怎样|请简述)|(?:^|[，,])(?:给|来)(?:一)?个(?:开场白|开头)"""
+        )
+    private val scopedRequest =
+        Regex(
+            """^(?:我|我们)?(?:现在)?(?:只问|改问|问一下)(?!了)[\p{IsHan}A-Za-z]{0,16}(?:负责人|交期|经费|费用|额度|预算|日期|报价|时间|进度|风险)$"""
         )
     private val indirect =
         Regex(
@@ -29,7 +33,9 @@ internal object ReplyReview {
     private fun openFollowup(text: String): Boolean {
         val words = text.trimEnd().trimEnd('。', '！', '!')
         val last = words.substring(words.lastIndexOfAny(boundary) + 1).trim()
-        return (factualFollowup.containsMatchIn(last) || invitation.containsMatchIn(last)) &&
+        return (factualFollowup.containsMatchIn(last) ||
+            invitation.containsMatchIn(last) ||
+            scopedRequest.matches(last)) &&
             !ownAnswer.containsMatchIn(last) &&
             !indirect.containsMatchIn(last)
     }
@@ -94,7 +100,7 @@ internal object ReplyReview {
 
     private val invited =
         Regex(
-            """(?:请|由|让)(?:[小老阿][\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{1,3}(?:经理|总监|主任|总|老师|同学|工|博士|女士|先生))[,，\s]*(?:来|先|再|您|你)?(?:回答|发言|介绍|说说|谈谈|讲讲|分享|补充|开场|开个头|起个头|[说讲]两句)"""
+            """(?:请|由|让)(?:[小老阿][\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{1,3}(?:经理|总监|主任|总|老师|同学|工|博士|女士|先生))[,，\s]*(?:来|先|再|您|你|用一句话)?(?:回答|发言|介绍|说说|谈谈|讲讲|分享|补充|开场|开个头|起个头|[说讲]两句|概括|总结|过渡|收尾)"""
         )
 
     private val englishName =
@@ -116,7 +122,7 @@ internal object ReplyReview {
     // Anchor to the end. A hold or an answer followed by a new request is not final.
     private val closed =
         Regex(
-            """(?:(?:先)?(?:不用|无需|不必|别(?:急着)?|不要)(?:回答|回应|插话|说)|(?:等我|让我|先听我)[说讲]完|请先听完|请先等一下|(?:这个)?问题撤回|撤回(?:这个)?问题|我自己(?:说|来|回答)|(?i:never mind|no need to answer|please wait))[了吧。！!.\s]*$"""
+            """(?:(?:先)?(?:不用|无需|不必|别(?:急着)?|不要)(?:回答|回应|插话|说)|(?:等我|让我|先听我)(?:把话)?[说讲]完|请先听完|请先等一下|(?:这个)?问题撤回|撤回(?:这个)?问题|我自己(?:说|来|回答)|(?i:never mind|no need to answer|please wait|wait until (?:I|we) finish|(?:I'm|I’m|I am) not done yet))[了吧。！!.\s]*$"""
         )
     private val example =
         Regex("""(?:举个例子|(?:示例|例|样)题|原话)(?:是)?[：:，,]\s*[“「"]?[^。！？?!]{1,100}[?？]?[”」"]?[。.\s]*$""")
