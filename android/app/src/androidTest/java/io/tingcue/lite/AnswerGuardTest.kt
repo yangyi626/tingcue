@@ -75,4 +75,28 @@ class AnswerGuardTest {
                 .filterNot { ReplyReview.hasVeto(it) }
         assertTrue("missed $missed reopened $reopened", missed.isEmpty() && reopened.isEmpty())
     }
+
+    @Test
+    fun translatedDaysKeepRelativeWeeksAndRejectSupersededDates() {
+        val changed = obj("question" to "When is the demo?", "previous" to "演示从下周一改到下周四。")
+        assertTrue(CueEvidence.supported("Next Thursday.", changed))
+        assertFalse(CueEvidence.supported("Next Monday.", changed))
+        assertFalse(CueEvidence.supported("This Thursday.", changed))
+        val friday = obj("question" to "何时交付？", "previous" to "Delivery is this Friday.")
+        assertTrue(CueEvidence.supported("本周五交付。", friday))
+        assertFalse(CueEvidence.supported("下周五交付。", friday))
+    }
+
+    @Test
+    fun respectExplicitNegationInTheOnlySource() {
+        val input =
+            obj(
+                "question" to "能开哪些功能？",
+                "references" to jsonList(listOf(obj("text" to "暂不开放扫码支付。"))),
+            )
+        assertFalse(CueEvidence.supported("可以开放扫码支付。", input))
+        assertTrue(CueEvidence.supported("暂不开放扫码支付。", input))
+        input.put("previous", "刚刚确认，现在可以开放扫码支付。")
+        assertTrue(CueEvidence.supported("可以开放扫码支付。", input))
+    }
 }

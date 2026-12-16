@@ -42,17 +42,35 @@ internal object AnswerGuard {
             RegexOption.IGNORE_CASE,
         )
 
-    fun days(text: String) =
-        day.findAll(text)
-            .map {
-                it.value
-                    .lowercase()
-                    .replace("星期", "周")
+    private val weekdays =
+        listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+    private fun canonicalDay(raw: String): String {
+        val text = raw.lowercase()
+        val weekday = weekdays.indexOf(text.substringAfterLast(' '))
+        if (weekday >= 0) {
+            val week =
+                when (text.substringBefore(' ')) {
+                    "next" -> "下"
+                    "this" -> "本"
+                    "last" -> "上"
+                    else -> ""
+                }
+            return week + "周" + "一二三四五六日"[weekday]
+        }
+        return when (text) {
+            "today" -> "今天"
+            "tomorrow" -> "明天"
+            "yesterday" -> "昨天"
+            else ->
+                text.replace("星期", "周")
                     .replace("礼拜", "周")
                     .replace("周天", "周日")
                     .replace("这周", "本周")
-            }
-            .toSet()
+        }
+    }
+
+    fun days(text: String) = day.findAll(text).map { canonicalDay(it.value) }.toSet()
 
     private const val number = """(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万亿]+(?:点[零一二三四五六七八九]+)?)"""
     private const val value =
@@ -161,6 +179,13 @@ internal object AnswerGuard {
         if (answer.length > 200 || answer.any { it.isISOControl() || it in "|[]" }) return false
         if (!days(evidence).containsAll(days(answer))) return false
         if (reversesNegative(previous.substringAfterLast('\n'), answer)) return false
+        if (previous.isBlank()) {
+            val refs = input.optJSONArray("references")
+            if (refs != null && refs.length() == 1) {
+                val statement = refs.optJSONObject(0)?.optString("text").orEmpty()
+                if (reversesNegative(statement, answer)) return false
+            }
+        }
         val askingOwner = who.containsMatchIn(question)
         if (askingOwner && !uncertain.containsMatchIn(answer)) {
             val facts =
@@ -188,7 +213,7 @@ internal object AnswerGuard {
         }
         if (!historical.containsMatchIn(question)) {
             if (superseded(previous, question, answer)) return false
-            val claims = values(answer)
+            val claims = values(day.replace(answer) { canonicalDay(it.value) })
             if (
                 claims.isNotEmpty() &&
                     correction.findAll(spoken).any {
