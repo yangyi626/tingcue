@@ -53,6 +53,9 @@ def run(runtime, directory, operation, payload, relay):
         if operation in ("publish", "search"):
             write = operation == "publish"
             result = {"memory": _profile(home, request, write), "hits": _sessions(home, request, write)}
+        elif operation == "review":
+            from tc_review import Review
+            result = Review(relay, request["sample"]).run(home)
         else:
             raise ValueError("Unsupported operation")
     return json.dumps(result, ensure_ascii=False)

@@ -137,7 +137,18 @@ internal fun Library.createHermesSchema(version: Long) {
         INSERT OR REPLACE INTO hermes_sync(scope,token,op) VALUES('$preferenceRealm',lower(hex(randomblob(16))),'refresh');
         END"""
     )
+    // A process death may leave a temporary reviewer home. Invalidate its whole generation,
+    // then erase the directory before rebuilding any still-authorized fragments.
+    exec(
+        """INSERT OR REPLACE INTO hermes_sync(scope,token,op)
+        SELECT scope,lower(hex(randomblob(16))),'refresh' FROM review_run
+        WHERE stage IN ('authorized','sending')"""
+    )
+    exec("DELETE FROM hermes_projection WHERE scope IN (SELECT scope FROM hermes_sync)")
     // A paid request may have left the phone. Recovery never silently resends it.
     exec("UPDATE review_run SET stage='unknown', reason='INTERRUPTED' WHERE stage='sending'")
+    exec(
+        "UPDATE learning_job SET stage='queued' WHERE extractor=2 AND stage='authorized' AND id IN (SELECT job FROM review_run WHERE request_count=0)"
+    )
     exec("UPDATE review_run SET stage='queued' WHERE stage='authorized' AND request_count=0")
 }

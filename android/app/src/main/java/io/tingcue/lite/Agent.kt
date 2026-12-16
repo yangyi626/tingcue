@@ -154,6 +154,28 @@ internal constructor(private val credentials: Credentials, private val http: OkH
             source.readByteArray()
         }
 
+    internal fun review(body: JSONObject, token: Generation, current: () -> Boolean): JSONObject {
+        check(!token.cancelled && current()) { "STALE" }
+        val request = Request.Builder().url("https://api.deepseek.com/v1/chat/completions")
+            .header("Authorization", "Bearer " + credentials.read())
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        val once = java.util.concurrent.atomic.AtomicBoolean()
+        val client = http.newBuilder().followRedirects(false).retryOnConnectionFailure(false)
+            .callTimeout(REVIEW_LIMIT_MS,TimeUnit.MILLISECONDS)
+            .addNetworkInterceptor { chain ->
+                if (!once.compareAndSet(false,true) || !current()) throw IOException("cancelled")
+                chain.proceed(chain.request())
+            }.build()
+        val call = client.newCall(request)
+        token.bind(call)
+        return call.execute().use { response ->
+            check(response.isSuccessful) { "provider" }
+            val stream = response.body?.source() ?: error("provider")
+            check(!stream.request(65537)) { "provider" }
+            JSONObject(stream.readUtf8())
+        }
+    }
+
     internal fun readKnowledge(body: JSONObject, token: Generation): JSONObject {
         check(!token.cancelled) { "STALE" }
         val req =

@@ -51,6 +51,7 @@ open class TingCue : Application() {
             field = value
             if (value) {
                 listeningEpoch++
+                interruptReview()
                 reviews.pause()
             }
         }
@@ -93,6 +94,12 @@ open class TingCue : Application() {
                 "tingcue-style",
             )
         }
+    private val nativeReviews by lazy {
+        learningPort?.let { HermesReviews(library, it, ::connected, agent::review) }
+    }
+    private val nativeIndex by lazy { HermesIndex(library, learningPort) }
+    @Volatile private var reviewInFlight: HermesReviews? = null
+    internal fun interruptReview() { reviewInFlight?.cancel() }
     private var styleBusy = false
     private var styleRequested = false
     private val retryStyle = Runnable { resumeStyles() }
@@ -104,7 +111,7 @@ open class TingCue : Application() {
         if (
             erasing ||
                 startingMeeting ||
-                !styleOptIn ||
+                !hasHermes ||
                 meeting.phase != "idle" ||
                 contextFence.blocked
         )
@@ -121,10 +128,12 @@ open class TingCue : Application() {
             var handled = false
             var wake: Long? = null
             try {
-                if (idle() && keys.configured() && !library.allowed("paused")) {
-                    handled = proposeStyle()
-                    if (!handled && deliveryLab) {
-                        val epoch = contextFence.version
+                val epoch = contextFence.version
+                val available = { idle() && !erasing && contextFence.current(epoch) && !contextFence.blocked }
+                if (available()) handled = nativeIndex.step(available)
+                if (!handled && available() && keys.configured() && !library.allowed("paused")) {
+                    if (styleOptIn) handled = proposeStyle()
+                    if (!handled && deliveryLab && styleOptIn) {
                         handled = library.processDelivery(
                             consent,
                             { idle() && styleOptIn && styleConsent == consent && !erasing && contextFence.current(epoch) },
@@ -132,9 +141,19 @@ open class TingCue : Application() {
                             analyze = ::analyzeDelivery,
                         )
                     }
+                    if (!handled && learningPort != null) {
+                        val runner = nativeReviews
+                        reviewInFlight = runner
+                        try {
+                            handled = runner?.step(available) == true
+                        } finally {
+                            reviewInFlight = null
+                        }
+                    }
                     if (!handled) wake = listOfNotNull(
-                        library.nextStyleRetry(styleConsent),
-                        if (deliveryLab) library.nextDeliveryRetry(consent) else null,
+                        if (styleOptIn) library.nextStyleRetry(styleConsent) else null,
+                        if (learningPort != null && synchronized(library) { library.learningOptions().reflect }) library.reviewWake() else null,
+                        if (deliveryLab && styleOptIn) library.nextDeliveryRetry(consent) else null,
                     ).minOrNull()
                 }
             } catch (error: Exception) {
@@ -148,7 +167,7 @@ open class TingCue : Application() {
             } finally {
                 main.post {
                     styleBusy = false
-                    if (handled && idle() && styleOptIn && consent == styleConsent) {
+                    if (handled && idle() && (learningPort != null || (styleOptIn && consent == styleConsent))) {
                         documentRevision++
                         update()
                     }
