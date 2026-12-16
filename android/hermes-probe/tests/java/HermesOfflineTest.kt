@@ -12,6 +12,14 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
+// The main interpreter retains certifi's absolute bundle path after a test ends. Recreate
+// the APK runtime at the same process-local path, as in the app. Each test still removes it
+// and uses a new database, temporary profile and agent. Never touch the app's real runtime.
+private val styleTestRoot = "qa-hermes-style-" + UUID.randomUUID()
+
+internal fun HermesApplication.freshStyleTestRoot(): File =
+    File(cacheDir, styleTestRoot).apply { check(mkdirs()) }
+
 /** Synthetic inputs and a private database. Never read or change the app credentials. */
 class HermesOfflineTest {
     @Test
@@ -19,7 +27,7 @@ class HermesOfflineTest {
         val ins = InstrumentationRegistry.getInstrumentation()
         val app = ins.targetContext.applicationContext as HermesApplication
         val name = "qa-hermes-" + UUID.randomUUID() + ".db"
-        val root = File(app.cacheDir, name).apply { mkdirs() }
+        val root = app.freshStyleTestRoot()
         val driver = File(root, "fixture.py")
         ins.context.assets.open("style_endpoint.py").use { src ->
             driver.outputStream().use { src.copyTo(it) }

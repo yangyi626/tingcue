@@ -29,6 +29,7 @@ internal class NativeConcurrentTest : ReviewFixture() {
         check(Settings.Global.getInt(tc.contentResolver, Settings.Global.AIRPLANE_MODE_ON) == 1)
         val idle = tc.styleWindow()
         val callbacks = CountDownLatch(2)
+        val styleCallbacks = AtomicInteger()
         val release = CountDownLatch(1)
         val pool = Executors.newFixedThreadPool(3)
         val sends = AtomicInteger()
@@ -48,7 +49,7 @@ internal class NativeConcurrentTest : ReviewFixture() {
             ins.startActivitySync(
                 Intent(tc, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
-        val temp = File(tc.cacheDir, name).apply { mkdirs() }
+        val temp = tc.freshStyleTestRoot()
         val files = LearningFiles(app)
         val profile = db.learningOptions().profile
         var scope = ""
@@ -88,6 +89,7 @@ internal class NativeConcurrentTest : ReviewFixture() {
                                 "en",
                                 temp,
                                 {
+                                    styleCallbacks.incrementAndGet()
                                     callbacks.countDown()
                                     check(release.await(35, TimeUnit.SECONDS))
                                     false
@@ -98,7 +100,10 @@ internal class NativeConcurrentTest : ReviewFixture() {
                         }
                         .isFailure
                 }
-            assertTrue(callbacks.await(30, TimeUnit.SECONDS))
+            val blocked = callbacks.await(30, TimeUnit.SECONDS)
+            assertTrue("style=${styleCallbacks.get()} review=${sends.get()}", blocked)
+            assertEquals(1, styleCallbacks.get())
+            assertEquals(1, sends.get())
             val start = SystemClock.elapsedRealtime()
             val clear = pool.submit { db.eraseUserProfile() }
             ins.runOnMainSync {
