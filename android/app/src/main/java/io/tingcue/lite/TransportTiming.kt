@@ -62,6 +62,21 @@ internal class TransportTiming(private val now: () -> Long = { SystemClock.elaps
         headers = now()
     }
 
+    // Retry only when the HTTP client observed the call and never started
+    // writing audio. Missing telemetry is not proof that no bytes were sent.
+    @Synchronized
+    fun disconnectedBeforeUpload(error: Exception): Boolean {
+        val begin = started ?: return false
+        return attempts == 0 &&
+            headers == null &&
+            now() - begin in 0L..1200L &&
+            (error is java.io.EOFException ||
+                error is java.net.SocketTimeoutException ||
+                (error is java.net.SocketException &&
+                    error !is java.net.ConnectException &&
+                    error !is java.net.NoRouteToHostException))
+    }
+
     @Synchronized
     fun snapshot(): JSONObject {
         val payload = JSONObject()

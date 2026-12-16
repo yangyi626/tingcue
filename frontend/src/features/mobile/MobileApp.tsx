@@ -443,7 +443,23 @@ export function MobileApp() {
   };
 
   const playbackNotice = cueNotice(s, l);
-  const pendingTranscript = s.turnStatus === "SCREENING";
+  function pendingReply(status?: string) {
+    switch (status) {
+      case "TRANSCRIBING":
+        return l("正在转写刚才的发言…", "Transcribing the last segment…");
+      case "SCREENING":
+        return l(
+          "正在判断这句话是否需要回应…",
+          "Checking whether this needs a reply…",
+        );
+      case "GENERATING":
+        return l("正在生成回复建议…", "Preparing a reply…");
+      default:
+        return s?.lines.length
+          ? l("正在聆听，等待回应机会…", "Listening for a chance to respond…")
+          : t("waiting");
+    }
+  }
   const code = error || s.notice;
   const message =
     code in errors
@@ -905,17 +921,9 @@ export function MobileApp() {
                       aria-live="polite"
                     >
                       {s.cue ||
-                        (s.phase === "active" && pendingTranscript
-                          ? l(
-                              "正在判断这句话是否需要回应…",
-                              "Checking whether this needs a reply…",
-                            )
-                          : s.phase === "active" && s.lines.length
-                            ? l(
-                                "正在聆听，等待回应机会…",
-                                "Listening for a chance to respond…",
-                              )
-                            : t("waiting"))}
+                        (s.phase === "active"
+                          ? pendingReply(s.turnStatus)
+                          : t("waiting"))}
                     </p>
                     {playbackNotice && (
                       <div className="cueNotice" role="status">

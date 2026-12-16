@@ -7,6 +7,10 @@ internal object ReplyReview {
             """[?？]|什么|怎么|为什么|如何|哪[一个项种些]|多少|能否|能不能|怎么办|谁来|你[们]?(?:觉得|认为|建议|看呢)|大家(?:觉得|认为|建议)|请.{0,5}(?:谈谈|说说)|(?:吗|呢)[。！\s]*$|\b(?:what|why|how|where|which|when|who|can you|could you|should we|would you)\b""",
             RegexOption.IGNORE_CASE,
         )
+    // ASR often omits the question mark from a short request for a date or owner.
+    // These weak signals may ask for review, but cannot reopen an answered question.
+    private val factualFollowup =
+        Regex("""周几|星期几|哪天|几号|几点|(?:还剩|还差|预算(?:是|有)?)几万|谁(?:负责|跟进|牵头|对接)""")
     // A clipped heading can match a source perfectly without asking a question.
     private val heading =
         Regex(
@@ -140,11 +144,14 @@ internal object ReplyReview {
         val vocative = addressed.findAll(text).lastOrNull()
         if (vocative != null && !TurnRouting.invitesGroup(text.substring(vocative.range.last + 1)))
             return true
-        return last != null && ownAnswer.containsMatchIn(text.substring(last.range.last + 1))
+        val request = last ?: factualFollowup.find(text) ?: return false
+        return ownAnswer.containsMatchIn(text.substring(request.range.last + 1))
     }
 
     private fun eligible(text: String): Boolean {
-        return !hasVeto(text) && possibleRequest.containsMatchIn(text)
+        if (hasVeto(text)) return false
+        if (possibleRequest.containsMatchIn(text)) return true
+        return factualFollowup.containsMatchIn(text) && !ownAnswer.containsMatchIn(text)
     }
 
     fun retryAfterWait(text: String, alreadyRetried: Boolean) = !alreadyRetried && eligible(text)

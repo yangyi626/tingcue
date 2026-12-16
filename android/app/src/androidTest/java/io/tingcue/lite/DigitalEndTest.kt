@@ -89,6 +89,71 @@ class DigitalEndTest {
     private val zero = ShortArray(640)
     private val inline = Executor { it.run() }
 
+    // The second clause follows a 270 ms pause in the synthetic fixture.
+    // Keep all samples after the midpoint of that pause, including its soft ending.
+    @Test
+    fun briefSpeechAtEightFrameOffsets() {
+        val bytes = ins.context.assets.open("budget-half.pcm").use { it.readBytes() }
+        val words = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        words.position(16 * 1230)
+        val clause = ShortArray(words.remaining()) { words.get() }
+        for (shift in 0..7) {
+            val input = ShortArray(16000 + shift * 80) + clause + ShortArray(16000)
+            var cursor = 0
+            var submitted = 0
+            var sent: ByteArray? = null
+            val early =
+                EarlyTranscript(inline) { pcm, _ ->
+                    assertNull(sent)
+                    sent = pcm
+                    submitted = cursor
+                    "local"
+                }
+            var turns = 0
+            val capture =
+                Capture(
+                    ins.targetContext,
+                    object : CaptureEvents {
+                        override fun ready() {}
+
+                        override fun onset() {}
+
+                        override fun final(
+                            end: Long,
+                            continued: Boolean,
+                            pcm: ByteArray,
+                            range: LongRange,
+                        ) {
+                            turns++
+                            val ticket = requireNotNull(early.take(continued))
+                            assertTrue(ticket.shortDigital)
+                            assertFalse(ticket.token.cancelled)
+                            assertArrayEquals(asrInput(pcm), sent)
+                            val entire =
+                                ByteBuffer.allocate(input.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                            entire.asShortBuffer().put(input)
+                            assertArrayEquals(asrInput(entire.array()), sent)
+                            val confirmed = cursor / 16L
+                            assertTrue(confirmed - end >= 400)
+                            val report =
+                                "offset=${shift*5} vad=$end request=${submitted/16} confirm=$confirmed"
+                            ins.sendStatus(2, Bundle().apply { putString("stream", "\n$report\n") })
+                        }
+                    },
+                )
+            capture.earlyTranscript = early
+            capture.decodeFrames {
+                if (cursor + 640 > input.size) null
+                else {
+                    val start = cursor
+                    cursor += 640
+                    Frame(input.copyOfRange(start, cursor), 640, cursor / 16L, start.toLong())
+                }
+            }
+            assertEquals(1, turns)
+        }
+    }
+
     private fun hold(early: EarlyTranscript, span: Int = 48000, block: ShortArray = zero) {
         for (i in 1..3) {
             early.frame(

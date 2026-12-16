@@ -203,6 +203,7 @@ function TurnDetails({
       t.asrStartMs,
       t.asrDoneMs ?? t.asrFailedMs,
     ],
+    [l("筛选排队", "Screening queue"), t.screenQueuedMs, t.screenWorkerMs],
     [l("旁聊核对", "Side speech check"), t.isolateStartMs, t.isolateDoneMs],
     [
       l("筛选及复核", "Screening and review"),
@@ -267,6 +268,14 @@ function TurnDetails({
         {l("分段耗时", "Stage timings")} · {l("请求次数", "Requests")}{" "}
         {Object.values(row.requests).reduce((n, v) => n + v, 0)}
       </summary>
+      {t.asrReconnectMs != null && (
+        <div>
+          {l(
+            "发送语音前连接中断，已重试一次",
+            "Connection interrupted before upload. Retried once.",
+          )}
+        </div>
+      )}
       {t.jointDecisionMs != null && (
         <div>
           {l("同一次请求完成判断和作答", "One request for screening and reply")}

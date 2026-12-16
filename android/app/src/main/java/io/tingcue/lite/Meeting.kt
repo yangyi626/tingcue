@@ -12,6 +12,13 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
+// Two slow requests must not serialize the next question. Keep both stages bounded
+// and let idle workers exit between meetings. Archive ordering stays in CloudTranscript.
+internal fun liveWorkers(backlog: Int) =
+    ThreadPoolExecutor(3, 3, 30L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(backlog)).apply {
+        allowCoreThreadTimeOut(true)
+    }
+
 // ASR commonly restores Chinese pauses and terminal punctuation. Keep word
 // boundaries, signs, decimal points, letter case and all other corrections.
 internal fun sameWording(first: String, second: String): Boolean {
@@ -45,10 +52,8 @@ class Meeting(private val app: TingCue) {
     private val captureThread = Executors.newSingleThreadExecutor()
     private val persistence = Executors.newSingleThreadExecutor()
     private val liveRequests = Executors.newFixedThreadPool(2)
-    private val screening =
-        ThreadPoolExecutor(2, 2, 0L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(4))
-    private val corrections =
-        ThreadPoolExecutor(2, 2, 0L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(2))
+    private val screening = liveWorkers(4)
+    private val corrections = liveWorkers(2)
     private lateinit var transcript: CloudTranscript
     private val retrieval = Executors.newSingleThreadExecutor()
     // A slow optional synthesis must not occupy a live ASR, decision or playback worker.

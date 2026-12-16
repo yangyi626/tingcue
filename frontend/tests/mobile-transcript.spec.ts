@@ -61,6 +61,12 @@ test("cloud transcription keeps accepted turns visible during the next upload", 
         window.dispatchEvent(new CustomEvent("fixture-state", { detail })),
       detail,
     );
+  await patch({ turnStatus: "TRANSCRIBING" });
+  await expect(page.locator(".cuePlaceholder")).toContainText("正在转写");
+  await patch({ turnStatus: "GENERATING" });
+  await expect(page.locator(".cuePlaceholder")).toContainText(
+    "正在生成回复建议",
+  );
   await patch({ turnStatus: "SCREENING" });
   await expect(page.locator(".cuePlaceholder")).toContainText("正在判断");
   await patch({

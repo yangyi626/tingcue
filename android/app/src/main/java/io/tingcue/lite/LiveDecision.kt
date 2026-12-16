@@ -43,8 +43,15 @@ internal data class LiveDecision(
         fun attempt(metrics: TurnMetrics, call: () -> LiveDecision?): LiveDecision? =
             try {
                 call()
-            } catch (error: java.io.EOFException) {
-                if (!metrics.canRescreen()) throw error
+            } catch (error: java.io.IOException) {
+                // Reclassify only a broken stream, never a provider rejection,
+                // explicit cancellation, DNS failure or a late response.
+                val disconnected =
+                    error is java.io.EOFException ||
+                        (error is java.net.SocketException &&
+                            error !is java.net.ConnectException &&
+                            error !is java.net.NoRouteToHostException)
+                if (!disconnected || !metrics.canRescreen()) throw error
                 metrics.failed(TurnStage.SCREEN, error)
                 null
             }

@@ -14,7 +14,10 @@ internal enum class TurnStep(val field: String) {
     BRIEF_ASR("briefAsrMs"),
     ASR_QUEUED("asrQueuedMs"),
     ASR_START("asrStartMs"),
+    ASR_RECONNECT("asrReconnectMs"),
     ASR_DONE("asrDoneMs"),
+    SCREEN_QUEUED("screenQueuedMs"),
+    SCREEN_WORKER("screenWorkerMs"),
     VERIFY_START("verifyStartMs"),
     VERIFY_DONE("verifyDoneMs"),
     EARLY_ASR("earlyAsrMs"),
@@ -146,6 +149,14 @@ internal class TurnMetrics(
         if (transport != null) network[stage] = transport
         mark(requireNotNull(stage.start))
         counts[stage] = (counts[stage] ?: 0) + 1
+    }
+
+    // Preserve the first start so a failed connection isn't counted as queue time.
+    @Synchronized
+    fun reconnect(timing: TransportTiming) {
+        mark(TurnStep.ASR_RECONNECT)
+        network[TurnStage.ASR] = timing
+        counts[TurnStage.ASR] = (counts[TurnStage.ASR] ?: 0) + 1
     }
 
     @Synchronized

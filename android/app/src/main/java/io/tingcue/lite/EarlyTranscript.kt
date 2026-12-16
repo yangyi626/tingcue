@@ -207,12 +207,32 @@ internal class EarlyTranscript(
         // request or rely on steady hum for these short turns.
         val span = age - silence
         val brief = span < 2 * recordingRate
+        // Require 280 ms of continuous digital silence (including VAD hangover)
+        // before letting a short turn overlap another 40–80 ms
+        // of the 400 ms endpoint. Keep the usual window for less certain tails.
+        val digitalPause =
+            brief &&
+                settled &&
+                silence in 1920..2560 &&
+                previousZeros >= 240 * 16 &&
+                zeroTail == previousZeros + 640 &&
+                raw?.size == 640 &&
+                raw.all { it.toInt() == 0 }
         if (
             pending != null ||
                 (brief &&
-                    (span < 960 * 16 || silence !in 200 * 16..240 * 16 || zeroTail < 120 * 16)) ||
+                    (span < 960 * 16 ||
+                        (!digitalPause && silence !in 200 * 16..240 * 16) ||
+                        zeroTail < 120 * 16)) ||
                 (!settled && silence < 1920) ||
                 silence >= 6400
+        )
+            return
+        // Leave queue slots for finalized speech during sustained congestion.
+        if (
+            network is ThreadPoolExecutor &&
+                network.queue.remainingCapacity() <= 1 &&
+                network.activeCount >= network.maximumPoolSize
         )
             return
         val pcm = asrInput(snapshot())

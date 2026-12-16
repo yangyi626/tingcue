@@ -107,6 +107,8 @@ test("diagnostics show skipped and played turns and export only on request", asy
             ttsStartMs: 1850,
             asrStartMs: 401,
             asrDoneMs: 940,
+            screenQueuedMs: 940,
+            screenWorkerMs: 979,
             ttsRequestMs: 1410,
             briefAsrMs: 401,
             renderingOfferMs: 1000,
@@ -181,7 +183,7 @@ test("diagnostics show skipped and played turns and export only on request", asy
           output: null,
           requests: { asr: 1 },
           failures: { asr: "NETWORK", earlyAsr: "AUDIO_LENGTH" },
-          timings: { asrStartMs: 400, asrFailedMs: 555 },
+          timings: { asrStartMs: 400, asrReconnectMs: 450, asrFailedMs: 555 },
         },
         {
           turn: 8,
@@ -373,6 +375,7 @@ test("diagnostics show skipped and played turns and export only on request", asy
     page.getByText(/本轮使用现场合成，未复用备稿语音/),
   ).toBeVisible();
   await expect(page.getByText("语音转写 539 ms")).toBeVisible();
+  await expect(page.getByText("筛选排队 39 ms")).toBeVisible();
   await expect(page.getByText("语音首包 360 ms")).toBeVisible();
   await expect(page.getByText("写入播放器 10 ms")).toBeVisible();
   await expect(page.getByText("写入后等待起播 40 ms")).toBeVisible();
@@ -398,6 +401,7 @@ test("diagnostics show skipped and played turns and export only on request", asy
     page.getByText("提前转写 · 转写服务返回的音频时长异常"),
   ).toBeVisible();
   await expect(page.getByText("语音转写 155 ms")).toBeVisible();
+  await expect(page.getByText("发送语音前连接中断，已重试一次")).toBeVisible();
   await page.getByText("预览导出内容").click();
   await expect(page.locator(".diagnosticCard pre")).toContainText(
     '"ttsStartMs": 1850',

@@ -173,9 +173,22 @@ internal class CloudTranscript(
                                 val audio = asrInput(cleaned?.audio ?: it)
                                 val token = Generation()
                                 metrics?.asr(audio.size / 2, null, token.timing)
-                                return transcribe(audio, token).trim().also {
-                                    metrics?.mark(TurnStep.ASR_DONE)
-                                }
+                                val result =
+                                    try {
+                                        transcribe(audio, token).trim()
+                                    } catch (e: java.io.IOException) {
+                                        // No stacked retries or submitted payloads.
+                                        if (
+                                            early != null ||
+                                                token.cancelled ||
+                                                !token.timing.disconnectedBeforeUpload(e)
+                                        )
+                                            throw e
+                                        val retry = Generation()
+                                        metrics?.reconnect(retry.timing)
+                                        transcribe(audio, retry).trim()
+                                    }
+                                return result.also { metrics?.mark(TurnStep.ASR_DONE) }
                             }
                             val text =
                                 if (tentative == null) {
@@ -237,7 +250,9 @@ internal class CloudTranscript(
                     }
                 val original = BudgetCheck.checked(draft, corrected)
                 try {
+                    if (!direct) metrics?.mark(TurnStep.SCREEN_QUEUED)
                     val screen = Runnable {
+                        metrics?.mark(TurnStep.SCREEN_WORKER)
                         // Filter once, before recall and archive. Neither a failed half-decision
                         // nor a later coach can restore discarded text.
                         var text = ""
@@ -285,6 +300,7 @@ internal class CloudTranscript(
                 EarlyTranscript.Ticket.Dispatch.ATTACHED -> Unit
                 EarlyTranscript.Ticket.Dispatch.SCREEN -> {
                     submission = TurnStage.SCREEN
+                    metrics?.mark(TurnStep.SCREEN_QUEUED)
                     screening.execute { process(true) }
                 }
                 else -> network.execute(upload)
