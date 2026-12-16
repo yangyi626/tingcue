@@ -78,10 +78,12 @@ def main():
         parser.error("--follow-up-case needs --follow-up-pcm")
     if args.follow_up_pcm and (args.scene_test != "briefing" or not args.paced or args.filler_suffix or args.hands_free_prefix or args.pinned_voice):
         parser.error("--follow-up-pcm needs --scene-test briefing --paced without other speech fixtures")
-    if args.flow_controlled and (not args.paced or args.check_pcm or args.attach_early):
-        parser.error("--flow-controlled requires a paced microphone test without --attach-early")
-    if args.attach_early and (not args.paced or not args.ingress):
-        parser.error("--attach-early requires --ingress --paced")
+    if args.flow_controlled and (not args.paced or args.check_pcm):
+        parser.error("--flow-controlled requires a paced microphone test")
+    if args.attach_early and (not args.paced or not (args.ingress or args.continuity)):
+        parser.error("--attach-early requires --paced and an offline ingress or continuity test")
+    if args.attach_early and args.flow_controlled and not args.continuity:
+        parser.error("Use --continuity for a flow-controlled early-attachment comparison")
     if args.two_pins:
         if not args.microphone_only or args.ingress or args.scene_test or args.continuity or args.hermes_style or args.check_pcm or args.prepared_voice:
             parser.error("--two-pins requires the dedicated pinned microphone check")
