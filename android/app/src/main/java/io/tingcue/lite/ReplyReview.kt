@@ -10,7 +10,9 @@ internal object ReplyReview {
     // ASR often omits the question mark from a short request for a date or owner.
     // These weak signals may ask for review, but cannot reopen an answered question.
     private val factualFollowup =
-        Regex("""周几|星期几|哪天|几号|几点|(?:还剩|还差|预算(?:是|有)?)几万|谁(?:负责|跟进|牵头|对接)""")
+        Regex(
+            """周几|星期几|哪天|几号|几点|(?:还剩|还差|预算(?:是|有)?)几万|几(?:分钟|小时|人|天|周|个月)|谁(?:负责|跟进|牵头|对接|接手|开场|主讲|审批|签字)|请(?:你|您)?(?:开个头|开场|发言)"""
+        )
     // A clipped heading can match a source perfectly without asking a question.
     private val heading =
         Regex(
@@ -90,9 +92,27 @@ internal object ReplyReview {
             RegexOption.IGNORE_CASE,
         )
 
+    // Anchor to the end. A hold or an answer followed by a new request is not final.
+    private val closed =
+        Regex(
+            """(?:(?:先)?(?:不用|无需|不必|别(?:急着)?|不要)(?:回答|回应|插话|说)|(?:等我|让我)[说讲]完|请先听完|(?:这个)?问题撤回|撤回(?:这个)?问题|我自己(?:说|来|回答)|(?i:never mind|no need to answer|please wait))[了吧。！!.\s]*$"""
+        )
+    private val example =
+        Regex("""(?:举个例子|(?:示例|例|样)题|原话)(?:是)?[：:，,]\s*[“「"]?[^。！？?!]{1,100}[?？][”」"]?[。.\s]*$""")
+    private val shortAnswer =
+        Regex(
+            """[?？]\s*(?:我(?:刚)?(?:看|查|确认)了[，,])?(?:就|是|就是|定在)?(?:不行|可以|没问题|[本下]?(?:周|星期)[一二三四五六日天]|(?:[\d一二三四五六七八九十]+月)?[\d零一二两三四五六七八九十百千万亿.]+(?:万元?|元|人|分钟|小时|日|号|天|%))[。.!！\s]*$"""
+        )
+
     // A second model call may recover a missed opportunity, but a mistaken
     // REPLY must not overrule a clear addressee or an explicit self-answer.
     fun hasVeto(text: String): Boolean {
+        if (
+            closed.containsMatchIn(text) ||
+                example.containsMatchIn(text) ||
+                shortAnswer.containsMatchIn(text)
+        )
+            return true
         if (answeredLocation.containsMatchIn(text)) {
             val tail =
                 text

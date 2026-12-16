@@ -60,7 +60,7 @@ internal object CueEvidence {
 
     private val figure =
         Regex(
-            """(?<![0-9.])(?:[+-]?\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万亿]+(?:点[零一二三四五六七八九]+)?)\s*(?:亿元|万元|万人|元|万|亿|%|％|天|个月|周|小时|套|人|名|位|家|台|份|笔|次|日|号|年|[Uu][Ss][Dd]\b|people\b|users?\b|days?\b|months?\b|weeks?\b|years?\b|units?\b|dollars?\b)"""
+            """(?<![0-9.])(?:[+-]?\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万亿]+(?:点[零一二三四五六七八九]+)?)\s*(?:[万亿](?:人|件|台|份|笔|次|张|吨|公里)|亿元|万元|元|万|亿|分钟|秒钟?|公里|千克|公斤|吨|件|张|%|％|天|个月|周|小时|套|人|名|位|家|台|份|笔|次|日|号|年|[Uu][Ss][Dd]\b|minutes?\b|seconds?\b|people\b|users?\b|days?\b|months?\b|weeks?\b|years?\b|units?\b|dollars?\b)"""
         )
     private val contacts =
         Regex(
@@ -72,7 +72,7 @@ internal object CueEvidence {
     private val tens = Regex("[一二三四五六七八九]?十[一二三四五六七八九]?")
     private val numerals = Regex("""[零〇一二两三四五六七八九十]+""")
 
-    private fun normalized(raw: String): String {
+    internal fun normalized(raw: String): String {
         val plain =
             raw.lowercase()
                 .replace("万元", "万")
@@ -292,7 +292,6 @@ internal object CueEvidence {
         val quantities =
             facts(if (dateQuestion) CalendarChange.withoutDates(sentence) else sentence)
         val people = contacts.findAll(sentence).map { it.value }.toList()
-        if (quantities.isEmpty() && people.isEmpty() && !dateQuestion) return true
         val source = buildString {
             appendLine(input.optString("question"))
             appendLine(input.optString("previous"))
@@ -300,7 +299,8 @@ internal object CueEvidence {
             if (refs != null)
                 for (i in 0 until refs.length()) appendLine(refs.getJSONObject(i).optString("text"))
         }
-        if (dateQuestion && !CalendarChange.datesSupported(sentence, source)) return false
+        if (!CalendarChange.datesSupported(sentence, source)) return false
+        if (!AnswerGuard.accepts(sentence, input, source)) return false
         val known = facts(if (dateQuestion) CalendarChange.withoutDates(source) else source)
         // “一人负责入口，一人负责服务台” can distribute an explicitly stated pair.
         return quantities.all { it in known || (it == "1人" && "2人" in known) } &&
