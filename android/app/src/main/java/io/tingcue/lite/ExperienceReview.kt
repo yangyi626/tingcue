@@ -20,11 +20,12 @@ internal data class MethodCard(
     val action: String,
     val reasoning: String,
     val boundary: String,
+    val realm: String = "",
 )
 
 internal fun Library.cards(where: String, vararg args: String) =
     rows(
-        """SELECT id,revision,project,scene,lang,goal,status,consent,expires,judgment,action,reasoning,boundary
+        """SELECT id,revision,project,scene,lang,goal,status,consent,expires,judgment,action,reasoning,boundary,realm
         FROM experience WHERE $where ORDER BY stamp DESC,revision DESC""",
         *args,
     ) {
@@ -40,6 +41,7 @@ internal fun Library.cards(where: String, vararg args: String) =
             it.getText(10),
             it.getText(11),
             it.getText(12),
+            it.getText(13),
         )
     }
 
@@ -47,7 +49,7 @@ internal fun Library.publish(card: MethodCard, jobs: List<String>) {
     experienceEpoch.incrementAndGet()
     exec("UPDATE experience SET current=0 WHERE id=? AND current=1", card.id)
     exec(
-        """INSERT INTO experience VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        """INSERT INTO experience VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         card.id,
         card.revision.toString(),
         card.scope.project,
@@ -62,6 +64,7 @@ internal fun Library.publish(card: MethodCard, jobs: List<String>) {
         card.reasoning,
         card.boundary,
         System.currentTimeMillis().toString(),
+        card.realm,
     )
     for (job in jobs) exec(
         "INSERT INTO experience_evidence VALUES(?,?,?)",
@@ -75,11 +78,11 @@ internal fun Library.combineDelivery(s: DeliverySample, consent: Long) {
     val (project, scene, lang) = s.scope
     val args = arrayOf(project, scene, lang, s.check.name)
     val scope = "project=? AND scene=? AND lang=? AND goal=?"
-    val old = cards("current=1 AND $scope", *args).singleOrNull()
+    val old = cards("current=1 AND realm='' AND $scope", *args).singleOrNull()
     if (old?.status == "invalid") return
     val observations =
         rows(
-            """SELECT id,role FROM current_observation WHERE $scope AND stage='observed'
+            """SELECT id,role FROM current_observation WHERE $scope AND extractor=1 AND stage='observed'
         AND (consent=? OR id IN (SELECT job FROM experience_evidence WHERE item=? AND revision=?))
         ORDER BY n""",
             *args,

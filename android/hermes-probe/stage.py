@@ -14,11 +14,21 @@ parser.add_argument("--self-test-launcher", action="store_true",
                     help="Build a developer-only APK that runs the Hermes probe at launch")
 parser.add_argument("--delivery-lab", action="store_true",
                     help="Expose manual two-turn delivery analysis for isolated experiments")
+parser.add_argument("--learning-lab", action="store_true",
+                    help="Build the opt-in native learning experiment (isolated tests only)")
 args = parser.parse_args()
+if args.learning_lab and (args.delivery_lab or args.self_test_launcher):
+    parser.error("Use a dedicated learning build")
 stage = args.directory.resolve()
 if stage == root or stage in root.parents or root in stage.parents:
     raise ValueError("Choose a staging directory outside the repository")
 
+flavor = "learning" if args.learning_lab else "delivery" if args.delivery_lab else "ordinary"
+marker = stage / ".tingcue-kind"
+if marker.exists() and marker.read_text() != flavor:
+    raise ValueError("Do not mix experiments in the same staging directory")
+stage.mkdir(parents=True, exist_ok=True)
+marker.write_text(flavor)
 android = stage / "android"
 app = android / "app"
 app.mkdir(parents=True, exist_ok=True)
@@ -48,6 +58,16 @@ if args.delivery_lab:
 for module in ["probe.py", "probe_turn.py", "style.py"]:
     shutil.copy2(here / module, src / "python" / module)
 
+if args.learning_lab:
+    package = src / "java/io/tingcue/lite"
+    application = package / "HermesApplication.kt"
+    application.write_text(application.read_text().replace(
+        "override val hasHermes = true",
+        "override val hasHermes = true\n    override val learningPort: LearningPort = HermesLearningPort(this)"))
+    for folder in ("aidl", "python"):
+        shutil.copytree(here / "lab" / folder, src / folder, dirs_exist_ok=True)
+    shutil.copytree(here / "lab/java", package, dirs_exist_ok=True)
+
 python = root / "backend/.runtime/hermes/venv/bin/python"
 subprocess.run([
     python, here / "package-runtime.py", root / "backend/integrations/hermes/source",
@@ -68,7 +88,12 @@ gradle += '\nchaquopy { defaultConfig { version = "3.12"; buildPython(' + json.d
 gradle += '\nandroid.sourceSets.getByName("androidTest") {\n'
 for kind in ("java", "assets"):
     gradle += f"    {kind}.srcDir(" + json.dumps(str(here / "tests" / kind)) + ")\n"
+gradle += "    assets.srcDir(" + json.dumps(str(here / "tests/learning")) + ")\n"
+if args.learning_lab:
+    gradle += "    java.srcDir(" + json.dumps(str(here / "tests/lab")) + ")\n"
 gradle += "}\n"
+if args.learning_lab:
+    gradle += "android.buildFeatures.aidl = true\n"
 (app / "build.gradle.kts").write_text(gradle)
 
 ns = "http://schemas.android.com/apk/res/android"
@@ -77,6 +102,11 @@ manifest = ET.parse(src / "AndroidManifest.xml")
 application = manifest.find("application")
 application.set(f"{{{ns}}}name", ".HermesApplication")
 application.set(f"{{{ns}}}label", "TingCue Hermes Probe" if args.self_test_launcher else "TingCue")
+if args.learning_lab:
+    ET.SubElement(application, "service", {
+        f"{{{ns}}}name": ".HermesLearningService", f"{{{ns}}}exported": "false",
+        f"{{{ns}}}process": ":learning",
+    })
 original = application.find(f"activity[@{{{ns}}}name='.MainActivity']")
 launcher = original.find("intent-filter")
 if args.self_test_launcher:

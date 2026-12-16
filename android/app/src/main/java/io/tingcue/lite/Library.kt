@@ -138,8 +138,8 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     private fun openDatabase() {
         val schema = rows("PRAGMA user_version") { it.getLong(0) }.single()
-        check(schema in 0L..1L) { "DATABASE" }
-        val upgrading = schema == 0L ||
+        check(schema in 0L..LEARNING_SCHEMA) { "DATABASE" }
+        val upgrading = schema < LEARNING_SCHEMA ||
             rows(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('docs','personal_profile')"
             ) {
@@ -254,6 +254,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             createStyleSources()
             createMemoryTables()
             createExperienceTables(schema)
+            createHermesSchema(schema)
             exec("UPDATE meetings SET state='pending' WHERE state='active'")
             if (upgrading)
                 check(rows("PRAGMA quick_check") { it.getText(0) } == listOf("ok")) { "DATABASE" }

@@ -9,7 +9,7 @@ internal class ExperienceMigrationTest : DeliveryFixture() {
     @Test
     fun emptyAndReopen() {
         repeat(3) {
-            assertEquals(1L, db.rows("PRAGMA user_version") { it.getLong(0) }.single())
+            assertEquals(2L, db.rows("PRAGMA user_version") { it.getLong(0) }.single())
             assertTrue(db.rows("PRAGMA foreign_key_check") { true }.isEmpty())
             assertTrue(db.rows("SELECT * FROM learning_job") { true }.isEmpty())
             restart()
@@ -33,6 +33,23 @@ internal class ExperienceMigrationTest : DeliveryFixture() {
             run {
                 val old = BundledSQLiteDriver().open(path)
                 fun exec(sql: String) = old.prepare(sql).use { it.step() }
+                // Restore the v0 table layout, including removal of dependent v2 objects.
+                for (trigger in
+                    listOf("move_anchor", "forget_review", "forget_method", "forget_anchor")) exec(
+                    "DROP TRIGGER $trigger"
+                )
+                for (table in
+                    listOf(
+                        "hermes_feedback",
+                        "skill_proof",
+                        "skill_draft",
+                        "review_budget",
+                        "review_run",
+                        "hermes_projection",
+                        "hermes_sync",
+                        "hermes_session",
+                        "hermes_settings",
+                    )) exec("DROP TABLE $table")
                 exec("DROP VIEW current_observation")
                 for (table in
                     listOf(

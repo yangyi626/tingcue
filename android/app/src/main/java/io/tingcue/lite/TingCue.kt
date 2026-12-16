@@ -10,6 +10,7 @@ import java.util.concurrent.Executors
 
 open class TingCue : Application() {
     open val hasHermes = false
+    internal open val learningPort: LearningPort? = null
     internal open val deliveryLab = false
     internal open fun analyzeDelivery(payload: String, authorize: () -> Boolean): String =
         error("styleUnavailable")
