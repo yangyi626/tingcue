@@ -159,12 +159,17 @@ internal class RecordingReview(private val db: Library) {
                     choices
                 } else {
                     check(valid(id, ticket) in setOf("paused", "failed")) { "STALE" }
-                    JSONObject(
-                        db.rows("SELECT options FROM recording_jobs WHERE ticket=?", ticket) {
-                                it.getText(0)
-                            }
-                            .single()
-                    )
+                    val restored =
+                        JSONObject(
+                            db.rows("SELECT options FROM recording_jobs WHERE ticket=?", ticket) {
+                                    it.getText(0)
+                                }
+                                .single()
+                        )
+                    // Claim a resumed job under the same lock as the phase check.
+                    // A second runner must not send the next unfinished segment.
+                    db.exec("UPDATE recording_jobs SET phase='speech' WHERE ticket=?", ticket)
+                    restored
                 }
             }
         fun active() {
@@ -295,16 +300,30 @@ internal class RecordingReview(private val db: Library) {
                     doc,
                 )
                 db.exec("INSERT INTO recording_notes VALUES(?,?)", id, doc)
-                val insights = input.getJSONArray("insights")
+                // Editing text or removing rows is allowed. Moving a result to
+                // another passage or duplicating a source slot is not.
+                fun checkedRows(field: String): JSONArray {
+                    val allowed = original.getJSONArray(field)
+                    val remaining =
+                        (0 until allowed.length())
+                            .groupingBy { allowed.getJSONObject(it).getInt("n") }
+                            .eachCount()
+                            .toMutableMap()
+                    val rows = input.getJSONArray(field)
+                    require(rows.length() <= allowed.length()) { "invalid" }
+                    for (i in 0 until rows.length()) {
+                        val n = rows.getJSONObject(i).opt("n") as? Int ?: error("invalid")
+                        val count = remaining[n] ?: 0
+                        require(count > 0) { "invalid" }
+                        remaining[n] = count - 1
+                    }
+                    return rows
+                }
+                val insights = checkedRows("insights")
                 val verified = JSONArray()
-                val allowed = original.getJSONArray("insights")
-                val sources =
-                    (0 until allowed.length()).map { allowed.getJSONObject(it).getInt("n") }.toSet()
-                require(insights.length() <= allowed.length()) { "invalid" }
                 for (i in 0 until insights.length()) {
                     val item = insights.getJSONObject(i)
                     val n = item.getInt("n")
-                    require(n in sources) { "invalid" }
                     val quote = lines.getJSONObject(n).getString("text")
                     val page = first + n + 1
                     val (chunk, offset) =
@@ -325,20 +344,12 @@ internal class RecordingReview(private val db: Library) {
                 }
                 if (verified.length() > 0)
                     FileInsights.saveReviewed(db, doc, version, verified, recording = true)
-                val tasks = input.getJSONArray("tasks")
-                require(tasks.length() <= original.getJSONArray("tasks").length()) { "invalid" }
+                val tasks = checkedRows("tasks")
+                val seen = db.meetingTaskTitles(id)
                 for (i in tasks.length() - 1 downTo 0) {
                     val titleText = tasks.getJSONObject(i).getString("title").trim()
-                    if (
-                        db.rows(
-                                "SELECT 1 FROM followups WHERE meeting=? AND title=?",
-                                id,
-                                titleText,
-                            ) {
-                                true
-                            }
-                            .isEmpty()
-                    )
+                    require(titleText.length in 1..240) { "invalid" }
+                    if (seen.add(TaskExtraction.titleKey(titleText)))
                         db.writeTask(obj("title" to titleText, "status" to "open", "meeting" to id))
                 }
                 db.exec("DELETE FROM recording_jobs WHERE ticket=?", ticket)

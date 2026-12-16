@@ -487,17 +487,34 @@ class Library(context: Context, name: String = "tingcue.db") {
             }
         )
 
+    internal fun meetingTaskTitles(id: String) =
+        rows("SELECT title FROM followups WHERE meeting=?", id) {
+                TaskExtraction.titleKey(it.getText(0))
+            }
+            .toMutableSet()
+
     @Synchronized
     fun addTasks(items: JSONArray): JSONArray {
         require(items.length() in 1..TaskExtraction.maxTasks)
         transaction {
+            // A retried extraction must not move an existing task or reopen a
+            // completed one. Meeting-specific items remain scoped to their source.
+            val seen =
+                rows("SELECT title,due FROM followups WHERE status='open' AND meeting IS NULL") {
+                        TaskExtraction.titleKey(it.getText(0)) to it.getText(1)
+                    }
+                    .toMutableSet()
             for (i in items.length() - 1 downTo 0) {
                 val item = items.getJSONObject(i)
+                val title = item.get("title") as String
+                val due = item.getString("due")
+                require(title.trim().length in 1..240)
+                if (!seen.add(TaskExtraction.titleKey(title) to due)) continue
                 // Never accept IDs, meeting links or status changes from extracted data.
                 writeTask(
                     obj(
-                        "title" to (item.get("title") as String),
-                        "due" to item.getString("due"),
+                        "title" to title,
+                        "due" to due,
                         "status" to "open",
                     )
                 )
@@ -731,6 +748,7 @@ class Library(context: Context, name: String = "tingcue.db") {
                 }
                 .firstOrNull()
         val version = insertDocument(p.id, custom ?: title, "meeting", listOf(note))
+        val knownTitles = meetingTaskTitles(p.id)
         // Only explicit checklist entries from the new archive become suggestions.
         // Never infer an owner or schedule a date without confirmation.
         if (version != null)
@@ -740,7 +758,8 @@ class Library(context: Context, name: String = "tingcue.db") {
                 .filter { it.startsWith("- [ ] ") }
                 .map { it.removePrefix("- [ ] ").trim() }
                 .filter { it.length in 1..240 && !it.contains("【金额待核实】") && !personalChecklist(it) }
-                .distinct()
+                .distinctBy(TaskExtraction::titleKey)
+                .filterNot { TaskExtraction.titleKey(it) in knownTitles }
                 .take(20)
                 .forEach { titleText ->
                     exec(

@@ -93,6 +93,49 @@ class RecordingReviewTest {
     }
 
     @Test
+    fun editedTaskCannotBorrowAnotherPassageOrBypassArchiveDeduplication() {
+        record(2, false)
+        db.line(id, "room", "提前准备防水布")
+        db.finish(id)
+        db.saveArchive(db.pending().single(), "仓储", "- [ ] Prepare tarp")
+        runJob()
+        val t = ticket
+        val draft = store.draft(id, t).put("title", "物料")
+        val task = draft.getJSONArray("tasks").getJSONObject(0)
+        task.put("n", 0)
+        assertTrue(runCatching { store.save(id, t, draft) }.isFailure)
+        assertNull(db.document("rec-" + id))
+        task.put("n", 1).put("title", "prepare  tarp")
+        store.save(id, t, draft)
+        assertEquals(1, db.tasks().length())
+    }
+
+    @Test
+    fun deletionWhileRecognitionIsInFlightPreventsAllLaterSteps() {
+        record()
+        var attempts = 0
+        runJob(
+            speech = {
+                attempts++
+                db.deleteAudio(id)
+                "迟到转写"
+            },
+            model = {
+                fail("late analysis")
+                answer()
+            },
+        )
+        db.close()
+        db = Library(ctx, name)
+        assertEquals(1, attempts)
+        assertTrue(db.parts(id).isEmpty())
+        assertTrue(db.search("迟到转写", "").isEmpty())
+        assertEquals(0, store.list().length())
+        assertEquals(0, db.tasks().length())
+        assertFalse(dir.exists())
+    }
+
+    @Test
     fun existingRecordOnlyLibraryUpgradesWithFullSegmentAndShortTail() {
         // Reopen the pre-review schema with two existing AAC files. No import or re-encoding.
         db.exec("DROP TABLE recording_steps")
