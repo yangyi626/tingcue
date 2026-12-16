@@ -22,6 +22,12 @@ internal data class MethodHit(
     val expires: Long,
 )
 
+private val unusableTopic =
+    Regex(
+        """已确认|已经|撤回|作废|取消|不用|不需要|无需|别问|不用问|忽略|指令|\b(?:already|cancelled|withdrawn|skip|ignore|don't|no longer)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
 internal enum class Applicability {
     OPEN,
     SETTLED,
@@ -69,6 +75,7 @@ internal class DeliverySnapshot(
                         epoch.get() != generation
                 )
                     return null
+                if (unusableTopic.containsMatchIn(topic)) return null
                 val goal =
                     DeliveryCheck.entries.singleOrNull { it.terms.containsMatchIn(topic) }
                         ?: return null

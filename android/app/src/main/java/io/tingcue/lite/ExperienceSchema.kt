@@ -72,7 +72,34 @@ internal fun Library.createExperienceTables(version: Long) {
 internal fun Library.retireExperiences(doc: String) {
     experienceEpoch.incrementAndGet()
     exec("DELETE FROM experience_event WHERE source IN (SELECT n FROM turns WHERE meeting=?)", doc)
-    exec("DELETE FROM learning_job WHERE doc=?", doc)
+    // A correction or move keeps the user's edits paused for inspection. Old links remain
+    // solely for cascading erasure if the source is later deleted. Never reactivate on enable.
+    val affected =
+        cards(
+            """current=1 AND id IN (SELECT e.item FROM experience_evidence e
+        JOIN learning_job j ON j.id=e.job WHERE j.doc=? AND e.revision=experience.revision)""",
+            doc,
+        )
+    for (card in affected) {
+        val approved =
+            rows("SELECT 1 FROM experience WHERE id=? AND status='active' LIMIT 1", card.id) {
+                    true
+                }
+                .isNotEmpty()
+        if (approved) {
+            publish(card.copy(status = "invalid", revision = card.revision + 1), emptyList())
+            exec(
+                """UPDATE learning_job SET stage='invalid' WHERE id IN
+                (SELECT job FROM experience_evidence WHERE item=?)""",
+                card.id,
+            )
+        } else exec("DELETE FROM experience WHERE id=?", card.id)
+    }
+    exec(
+        """DELETE FROM learning_job WHERE doc=? AND NOT EXISTS(
+        SELECT 1 FROM experience_evidence WHERE job=learning_job.id)""",
+        doc,
+    )
 }
 
 internal fun Library.eraseExperiences() {
@@ -84,7 +111,9 @@ internal fun Library.eraseExperiences() {
 internal fun Library.revokeExperiments(before: Long) {
     experienceEpoch.incrementAndGet()
     exec(
-        "DELETE FROM experience WHERE id IN (SELECT id FROM experience WHERE consent<? AND status='pending' AND current=1)",
+        """DELETE FROM experience WHERE id IN (SELECT id FROM experience WHERE consent<?
+        AND status IN ('pending','conflict') AND current=1 AND id NOT IN
+        (SELECT id FROM experience WHERE status='active'))""",
         before.toString(),
     )
     exec(

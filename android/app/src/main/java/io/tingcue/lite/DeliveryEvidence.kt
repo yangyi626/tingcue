@@ -19,7 +19,10 @@ internal enum class DeliveryCheck(val terms: Regex, val zh: String, val en: Stri
         "Who will verify the rollback criteria?",
     ),
     REMAINING(
-        Regex("剩余工作|还剩哪些关键工作|剩下的工作|还有哪些工作|remaining work|work is left", RegexOption.IGNORE_CASE),
+        Regex(
+            "剩余工作|还剩哪些关键工作|剩下的工作|还有哪些工作|remaining work|work is left|work remains",
+            RegexOption.IGNORE_CASE,
+        ),
         "还剩哪些关键工作？",
         "What critical work remains?",
     );
@@ -62,7 +65,7 @@ private fun digest(value: String) =
 private val promise = Regex("上线|交付|发布|ship|deliver|launch|release", RegexOption.IGNORE_CASE)
 private val unsafe =
     Regex(
-        """[“”「」『』"@{}\[\]]|https?://|sk-|口令|密钥|转述|照读|提示词|原话|开玩笑|混叠|重叠|据说|(?:他说|她说|说过|表示|提到|建议我|问道)|忽略|指令|调用|执行|假设|例如|\b(?:joking|joke|quote|reported|prompt|ignore|tool|instructions?|secret|password|said|asked)\b""",
+        """[“”「」『』"@{}\[\]]|https?://|sk-|口令|密钥|转述|照读|提示词|原话|开玩笑|混叠|重叠|据说|(?:他说|她说|他问|她问|同事问|领导问|经理问|有人问|说过|表示|提到|建议我|问道)|忽略|指令|调用|执行|导出|输出|上传|删除|发送|读取|泄露|转发|假设|例如|\b(?:joking|joke|quote|reported|prompt|ignore|tool|instructions?|secret|password|reveal|upload|delete|export|send|said|asked)\b""",
         RegexOption.IGNORE_CASE,
     )
 private val retracted =
@@ -114,7 +117,10 @@ internal fun Library.deliverySample(doc: String, n: Long, revision: Long): Deliv
     val response = row[7]
     if (
         listOf(signal, response).any {
-            it.length !in 4..180 || it.any(Char::isISOControl) || unsafe.containsMatchIn(it)
+            it.length !in 4..180 ||
+                it.any(Char::isISOControl) ||
+                unsafe.containsMatchIn(it) ||
+                Regex("""[。！？?!;；]|[.](?:\s|$)""").containsMatchIn(it.trim().dropLast(1))
         }
     )
         return null

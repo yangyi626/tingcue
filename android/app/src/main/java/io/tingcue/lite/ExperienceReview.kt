@@ -39,7 +39,7 @@ internal fun Library.cards(where: String, vararg args: String) =
         )
     }
 
-private fun Library.publish(card: MethodCard, jobs: List<String>) {
+internal fun Library.publish(card: MethodCard, jobs: List<String>) {
     experienceEpoch.incrementAndGet()
     exec("UPDATE experience SET current=0 WHERE id=? AND current=1", card.id)
     exec(
@@ -72,6 +72,7 @@ internal fun Library.combineDelivery(s: DeliverySample, consent: Long) {
     val args = arrayOf(project, scene, lang, s.check.name)
     val scope = "project=? AND scene=? AND lang=? AND goal=?"
     val old = cards("current=1 AND $scope", *args).singleOrNull()
+    if (old?.status == "invalid") return
     val observations =
         rows(
             """SELECT id,role FROM current_observation WHERE $scope AND stage='observed'
@@ -175,8 +176,13 @@ internal fun Library.reviewDelivery(args: JSONObject, consent: Long) =
                     else {
                         val jobs =
                             rows(
-                                "SELECT DISTINCT job FROM experience_evidence WHERE item=?",
+                                """SELECT job FROM experience_evidence WHERE item=?
+                                UNION SELECT id FROM current_observation WHERE project=? AND scene=? AND lang=? AND goal=?""",
                                 card.id,
+                                card.scope.project,
+                                card.scope.scene,
+                                card.scope.lang,
+                                card.goal.name,
                             ) {
                                 it.getText(0)
                             }

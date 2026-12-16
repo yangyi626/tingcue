@@ -179,4 +179,38 @@ internal class DeliveryLearningTest : LearningFixture() {
         db.eraseSpeakerHistory()
         assertTrue(state().isEmpty())
     }
+
+    @Test
+    fun sourceChangeSuspendsEditsAndEventualDeletionErasesEveryRevision() {
+        seed()
+        db.reviewDelivery(edit("confirm").put("method", "核对回退由谁负责？"), 3)
+        val doc =
+            db.rows("SELECT doc,version FROM learning_job ORDER BY n LIMIT 1") {
+                    it.getText(0) to it.getLong(1)
+                }
+                .single()
+        db.revise(doc.first, doc.second, "Other", true, null)
+        restart()
+        val invalid = current().single()
+        assertEquals("invalid", invalid.status)
+        assertEquals("核对回退由谁负责？", invalid.action)
+        assertTrue(db.cardJobs(invalid).isEmpty())
+        assertTrue(runCatching { db.reviewDelivery(edit("resume"), 3) }.isFailure)
+        db.delete(doc.first)
+        restart()
+        assertTrue(db.cards("1").isEmpty())
+        assertTrue(state().isEmpty())
+    }
+
+    @Test
+    fun earlierPromptBlocksRephrasedStyleAndDecisionAsWell() {
+        val id = db.start("QA", "zh", scene = "discussion", styleConsent = 3)
+        db.line(id, "coach", "不妨把重点提前，并考虑交付风险。")
+        db.roomLine(id, "我习惯先说结论。", identity = Identity.SELF)
+        db.roomLine(id, "我做决定时先看交付风险。", identity = Identity.SELF)
+        db.finish(id)
+        db.saveArchive(db.pending().single(), "QA", "QA")
+        assertNull(db.nextStyle(3))
+        assertTrue(db.rows("SELECT * FROM decision_signal") { true }.isEmpty())
+    }
 }

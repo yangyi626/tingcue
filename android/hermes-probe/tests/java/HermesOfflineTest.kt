@@ -100,14 +100,73 @@ class HermesOfflineTest {
                         db.editPreference(reply, "")
                         assertEquals(listOf("PREVIOUS_PRIVATE_NOTE"), db.preferences())
                     }
-                    val payload = obj("S" to "周五上线。", "A" to "谁来确认回滚？").toString()
-                    val expected =
-                        """{"context":"delivery","signal":"S","judgment":"ROLLBACK","action":"ask","reasoning":"observed","boundary":"unresolved_only","outcome":"unknown","provenance":"A"}"""
-                    ns.callAttr("get", "expected").call("谁来确认回滚", expected)
-                    assertEquals(
-                        expected,
-                        app.runDelivery(payload, root, { true }) { "offline-test" },
+                    val pin =
+                        db.addDocument(
+                            "private-project",
+                            "QA",
+                            "note",
+                            listOf("PREVIOUS_PRIVATE_NOTE"),
+                            "QA",
+                        )
+                    val scope = DeliveryScope("QA", "briefing", "zh")
+                    for (response in listOf("谁来确认回滚？", "回退条件由谁核实？")) {
+                        val id = db.start("QA", "zh", pinned = pin, scene = "briefing")
+                        db.roomLine(id, "EXCLUDED_MEETING_CONTENT")
+                        val prior = db.roomLine(id, "周五上线。")
+                        val turn = db.roomLine(id, response)
+                        db.finish(id)
+                        db.saveArchive(db.pending().single(), "QA", "EXCLUDED_MEETING_CONTENT")
+                        for ((n, identity) in listOf(prior to "OTHER", turn to "SELF")) db
+                            .correctSpeaker(
+                                obj(
+                                    "meeting" to id,
+                                    "n" to n,
+                                    "identity" to identity,
+                                    "expectedRevision" to 1,
+                                    "opId" to UUID.randomUUID().toString(),
+                                )
+                            )
+                        val args = obj("meeting" to id, "n" to turn, "revision" to 2)
+                        val preview = db.deliveryPreview(args, 3)
+                        assertTrue(
+                            db.queueDelivery(
+                                args
+                                    .put("ticket", preview.getString("ticket"))
+                                    .put("confirmed", true)
+                                    .put("consent", 3),
+                                3,
+                            )
+                        )
+                        val expected =
+                            """{"context":"delivery","signal":"S","judgment":"ROLLBACK","action":"ask","reasoning":"observed","boundary":"unresolved_only","outcome":"unknown","provenance":"A"}"""
+                        ns.callAttr("get", "expected").call(response, expected)
+                        assertTrue(
+                            db.processDelivery(3, { true }, { true }) { payload, authorize ->
+                                app.runDelivery(payload, root, authorize) { "offline-test" }
+                            }
+                        )
+                    }
+                    db.exec("INSERT INTO personal_consent VALUES('profile',1,1)")
+                    assertNull(db.prepareDelivery(scope, true) { true })
+                    val card = db.cards("current=1").single()
+                    db.reviewDelivery(
+                        obj(
+                            "id" to card.id,
+                            "expectedRevision" to card.revision,
+                            "action" to "confirm",
+                            "opId" to UUID.randomUUID().toString(),
+                        ),
+                        3,
                     )
+                    db.close()
+                    db = Library(app, name)
+                    val snap = db.prepareDelivery(scope, true) { true }!!
+                    val hit = snap.match(scope, "回滚", Applicability.OPEN)!!
+                    db.delete(hit.source.doc)
+                    assertFalse(snap.current(hit))
+                    db.close()
+                    db = Library(app, name)
+                    assertNull(db.prepareDelivery(scope, true) { true })
                 } finally {
                     summary = JSONObject(ns.callAttr("get", "finish").call().toString())
                     ins.sendStatus(
@@ -118,8 +177,8 @@ class HermesOfflineTest {
                     )
                 }
                 assertEquals(1, summary.getInt("archives"))
-                assertEquals(4, summary.getInt("requests"))
-                assertEquals(5, summary.getInt("profiles"))
+                assertEquals(5, summary.getInt("requests"))
+                assertEquals(6, summary.getInt("profiles"))
                 assertEquals(0, summary.getJSONArray("faults").length())
             }
         } finally {

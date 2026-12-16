@@ -1145,6 +1145,8 @@ class Library(context: Context, name: String = "tingcue.db") {
             invalidatePersonalSource(id)
             exec("DELETE FROM docs WHERE id=?", id)
             exec("DELETE FROM meetings WHERE id=?", id)
+            exec("""DELETE FROM learning_job WHERE stage='invalid' AND NOT EXISTS(
+                SELECT 1 FROM experience_evidence WHERE job=learning_job.id)""")
         }
         return runCatching { finishAudioRemoval(id) }.getOrDefault(false)
     }
@@ -1207,11 +1209,11 @@ class Library(context: Context, name: String = "tingcue.db") {
     // turn or room transcript can wrap it in greetings and other sentences.
     internal fun eligibleTurns(id: String, observe: (Long, String) -> Unit): Boolean {
         val window = StyleEvidence.Window()
-        val echoes =
-            rows("SELECT body FROM turns WHERE meeting=? AND role='coach'", id) {
-                    StyleEvidence.signature(it.getText(0))
-                }
-                .toHashSet()
+        val coach = rows("SELECT n,body FROM turns WHERE meeting=? AND role='coach'", id) {
+            it.getLong(0) to StyleEvidence.signature(it.getText(1))
+        }
+        val echoes = coach.mapTo(hashSetOf()) { it.second }
+        val firstCue = coach.minOfOrNull { it.first } ?: Long.MAX_VALUE
         db.prepare(
                 """SELECT t.n,t.body,coalesce(a.identity='SELF' AND a.quality='clear',0)
             FROM turns t LEFT JOIN turn_attribution a ON a.n=t.n
@@ -1225,7 +1227,10 @@ class Library(context: Context, name: String = "tingcue.db") {
                         if (window.revoked) return false
                         continue
                     }
-                    if (stmt.getLong(2) != 1L || StyleEvidence.signature(text) in echoes) continue
+                    // A reworded cue may have no lexical overlap. Until validated, don't
+                    // count any subsequent utterance as independent preference evidence.
+                    if (stmt.getLong(0) > firstCue || stmt.getLong(2) != 1L ||
+                        StyleEvidence.signature(text) in echoes) continue
                     val sample = styleExample(text)
                     if (sample != null) {
                         val signature = StyleEvidence.signature(sample)

@@ -78,10 +78,22 @@ internal fun Library.queueDelivery(args: JSONObject, consent: Long) =
                     args.getLong("revision"),
                 ) ?: error("SOURCE_GONE")
             check(s.ticket() == args.getString("ticket")) { "STALE" }
+            check(
+                cards(
+                        "current=1 AND status='invalid' AND project=? AND scene=? AND lang=? AND goal=?",
+                        s.scope.project,
+                        s.scope.scene,
+                        s.scope.lang,
+                        s.check.name,
+                    )
+                    .isEmpty()
+            ) {
+                "CONFLICT"
+            }
             // One observation per meeting and goal. Copies with new document IDs also collide.
             if (
                 rows(
-                        """SELECT 1 FROM current_observation WHERE goal=? AND
+                        """SELECT 1 FROM current_observation WHERE goal=? AND stage<>'invalid' AND
             (doc=? OR (project=? AND scene=? AND lang=? AND fingerprint=?)) LIMIT 1""",
                         s.check.name,
                         s.doc,

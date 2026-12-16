@@ -47,7 +47,8 @@ internal class DeliverySnapshotTest : SnapshotFixture() {
                 scope.copy(scene = "briefing"),
             )) assertNull(snap.match(other, "回滚", open))
         for (state in Applicability.entries - open) assertNull(snap.match(scope, "回滚", state))
-        for (text in listOf("回滚和外部依赖", "代办", "", "回退".repeat(130))) assertNull(
+        for (text in
+            listOf("已经确认回滚", "无需回滚", "取消备用方案", "回滚和外部依赖", "代办", "", "回退".repeat(130))) assertNull(
             snap.match(scope, text, open)
         )
         assertNull(snap.match(scope, "回滚", open, 0))
@@ -149,5 +150,47 @@ internal class DeliverySnapshotTest : SnapshotFixture() {
         restart()
         assertTrue(state().isEmpty())
         assertTrue(current().isEmpty())
+    }
+
+    @Test
+    fun englishExpiryAndSessionFence() {
+        permit()
+        learn(
+            meeting("What work is left?", "We ship on Friday.", lang = "en"),
+            meeting("Who owns the remaining work?", "Release on Friday.", lang = "en"),
+        )
+        val card = current().single()
+        val expires = System.currentTimeMillis() + 60000
+        db.reviewDelivery(edit("confirm").put("expires", expires), 3)
+        val sc = scope.copy(lang = "en")
+        val snap = db.prepareDelivery(sc, true) { true }!!
+        val query = DeliveryCheck.REMAINING.question("en")
+        val hit = snap.match(sc, query, Applicability.OPEN)!!
+        val expired =
+            DeliverySnapshot(
+                sc,
+                listOf(hit),
+                db.experienceEpoch,
+                db.experienceEpoch.get(),
+                { true },
+                wall = { expires },
+            )
+        assertFalse(expired.current(hit))
+        val failed =
+            DeliverySnapshot(
+                sc,
+                listOf(hit),
+                db.experienceEpoch,
+                db.experienceEpoch.get(),
+                { error("offline") },
+            )
+        assertNull(failed.match(sc, query, Applicability.OPEN))
+        assertNull(snap.match(sc, "Already settled the remaining work", Applicability.OPEN))
+        db.clearCandidates(4)
+        assertFalse(snap.current(hit))
+        assertEquals(1, active().size)
+        db.reviewDelivery(edit("forget").put("confirmed", true), 4)
+        restart()
+        assertNull(db.prepareDelivery(sc, true) { true })
     }
 }

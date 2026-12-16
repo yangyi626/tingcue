@@ -153,6 +153,10 @@ type Props = {
 
 function label(key: string, l: Localize) {
   const words: Record<string, [string, string]> = {
+    invalid: [
+      "来源已变更，已停用。忘记后可重新核对学习。",
+      "Source changed. Disabled. Forget before learning again.",
+    ],
     pending: ["待确认", "Proposed"],
     active: ["已确认", "Confirmed"],
     paused: ["已暂停", "Paused"],
