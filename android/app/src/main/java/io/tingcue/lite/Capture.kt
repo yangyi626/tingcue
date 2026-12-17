@@ -122,6 +122,8 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
         private set
 
     private var startupChecked = false
+    private var startupSignalNeeded = 0
+    private var startupRetry = false
     private var probeAfterOpen: Long? = null
     private var probeUntil = Long.MAX_VALUE
     private var strong = false
@@ -168,6 +170,9 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
         if (playing) afterPlayback = now + 1000L
         if (now > probeUntil) probeAfterOpen = null
         if (peak != 0) {
+            if (startupSignalNeeded > 0 && !nearSilent && !overloaded && now >= afterPlayback) {
+                startupSignalNeeded = (startupSignalNeeded - count).coerceAtLeast(0)
+            }
             observeStartup(frame, count, peak)
             if (probeAfterOpen?.let { total - zeroSamples - it >= recordingRate } == true)
                 probeAfterOpen = null
@@ -215,7 +220,20 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
         // reading, then allow the audio driver to settle before reopening it.
         // A stuck output must not suppress recovery from real signal loss.
         if (now < afterPlayback && silentSamples < 12L * recordingRate) return false
-        if ((!secondStall && now < retryAt) || now < checkPermissionAt) return false
+        // A startup restart can deliver more than a second of audio, then
+        // break up and go flat again. The brief-burst probe has disarmed by
+        // then. Do not strand this second outage behind the 30 s cooldown.
+        // Require an independent hard interruption, keep the normal loss
+        // threshold, and share the single extra attempt with the burst probe.
+        val startupRelapse =
+            now < retryAt &&
+                startupRetry &&
+                startupSignalNeeded == 0 &&
+                interruptions.interruptedTail &&
+                abruptLoss &&
+                now >= afterPlayback
+        if ((!secondStall && !startupRelapse && now < retryAt) || now < checkPermissionAt)
+            return false
         if (
             try {
                 muted()
@@ -237,8 +255,16 @@ internal class InputWatchdog(var clock: StartupClock? = null) {
         startupChecked = true
         strong = false
         probeAfterOpen = null
-        if (first && !established) probeAfterOpen = total - zeroSamples
-        else if (!secondStall && established && abruptLoss && silentSamples >= 6L * recordingRate) {
+        startupRetry = first && !established
+        startupSignalNeeded = if (startupRetry) recordingRate else 0
+        if (startupRetry) probeAfterOpen = total - zeroSamples
+        else if (
+            !secondStall &&
+                !startupRelapse &&
+                established &&
+                abruptLoss &&
+                silentSamples >= 6L * recordingRate
+        ) {
             // A failed first reopen must not strand a live meeting behind the
             // 30 s cooldown. Only a short burst followed immediately by 3 s of
             // zeros qualifies. Keep the cooldown for normal pauses and late noise.

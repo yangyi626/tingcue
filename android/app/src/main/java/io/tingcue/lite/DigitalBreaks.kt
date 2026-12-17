@@ -24,6 +24,12 @@ internal class DigitalBreaks {
     var flatline = false
         private set
 
+    // A *single* verified hole followed closely by another hard cut is weaker
+    // evidence than a cluster. Never use this alone to reject speech or shorten
+    // the ordinary six-second gate.
+    var interruptedTail = false
+        private set
+
     var damaged = false
         private set
 
@@ -46,8 +52,10 @@ internal class DigitalBreaks {
             if (zeros++ == 0) hardEdge = strongEdge(false)
             // A gap needs strong audio on BOTH sides. A following flatline
             // needs two such gaps nearby and its own strong falling edge.
-            if (zeros == 120 * 16 && hardEdge && position + 1 - zeros - clusterEnd <= 120 * 16) {
-                flatline = true
+            if (zeros == 120 * 16 && hardEdge) {
+                val cut = position + 1 - zeros
+                interruptedTail = cut - confirmedEnd in 0L..120L * 16
+                flatline = cut - clusterEnd in 0L..120L * 16
             }
         } else {
             if (zeros >= 8 * 16) {
@@ -55,6 +63,7 @@ internal class DigitalBreaks {
             }
             zeros = 0
             flatline = false
+            interruptedTail = false
         }
         val slot = position.toInt() and (edge.size - 1)
         val square = value * value
