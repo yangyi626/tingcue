@@ -253,11 +253,12 @@ export function LearningMethod({
                   onClick={() =>
                     revise(pending ? "approve" : "edit", {
                       method: draft,
-                      expires: 0,
                     })
                   }
                 >
-                  {l("保存并确认", "Approve edit")}
+                  {c.status === "paused"
+                    ? l("保存并保持暂停", "Save and keep paused")
+                    : l("保存并确认", "Approve edit")}
                 </button>
                 <button
                   className="stageSecondary"
@@ -288,7 +289,9 @@ export function LearningMethod({
                       revise("edit", { method: c.method, expires: 0 })
                     }
                   >
-                    {l("重新确认", "Renew method")}
+                    {c.status === "paused"
+                      ? l("重新确认并保持暂停", "Renew and keep paused")
+                      : l("重新确认", "Renew method")}
                   </button>
                 )}
                 {c.status === "paused" && !c.expired && (
@@ -300,9 +303,11 @@ export function LearningMethod({
                     {l("恢复使用", "Resume method")}
                   </button>
                 )}
-                <button className="stageSecondary" onClick={() => show(true)}>
-                  {l("修改说法", "Change wording")}
-                </button>
+                {!c.expired && (
+                  <button className="stageSecondary" onClick={() => show(true)}>
+                    {l("修改说法", "Change wording")}
+                  </button>
+                )}
               </>
             ))}
           {c.status === "active" && !editing && (

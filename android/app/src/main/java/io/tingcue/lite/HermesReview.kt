@@ -239,7 +239,8 @@ internal class HermesReviews(
             if (!idle() || clock() >= deadline) token.cancel()
             return !token.cancelled
         }
-        fun current() = window() && synchronized(db) { db.stillAuthorized(t) }
+        // The DB lock and evidence checks may outlive the deadline or the idle window.
+        fun current() = window() && synchronized(db) { db.stillAuthorized(t) } && window()
         fun exchange(raw: String): String {
             if (budget.get() || !current() || !unknown.compareAndSet(false, true)) return ""
             val body = JSONObject(raw)

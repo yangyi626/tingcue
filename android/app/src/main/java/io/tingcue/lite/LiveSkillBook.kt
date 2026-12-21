@@ -32,6 +32,7 @@ private data class ProjectedSkill(
     val token: String,
     val digest: String,
     val profile: String,
+    val fingerprint: String,
 ) {
     // Verify the published native file against both the approval and the closed grammar.
     // Never read unconstrained model text into a live prompt.
@@ -104,25 +105,30 @@ internal fun Library.liveSkills(
     val records =
         readRows(
             """SELECT e.id,e.revision,e.consent,h.epoch,e.goal,e.action,e.boundary,e.expires,
-            j.doc,j.version,j.n,j.revision,e.realm,p.locator,p.digest,p.profile
+            j.doc,j.version,j.n,j.revision,e.realm,p.locator,p.digest,p.profile,
+            j.signal,j.body,j.fingerprint,j.id,sp.digest
         FROM experience e
         JOIN hermes_projection p ON p.scope=e.realm AND p.kind='skill' AND p.object_id=e.id AND p.revision=e.revision
         JOIN hermes_settings h ON h.epoch=p.consent AND h.profile=p.profile
         JOIN skill_revision s ON s.item=e.id AND s.revision=e.revision AND s.digest=p.digest AND s.owner IN ('user','agent')
         JOIN experience_evidence x ON x.item=e.id AND x.revision=e.revision
-        LEFT JOIN current_observation j ON j.id=x.job AND j.stage='observed' AND j.extractor=2 AND j.role='support'
+        JOIN current_observation j ON j.id=x.job AND j.stage='observed' AND j.extractor=2 AND j.role='support'
             AND j.project=e.project AND j.scene=e.scene AND j.lang=e.lang AND j.goal=e.goal
-        LEFT JOIN review_run r ON r.job=j.id AND r.scope=e.realm AND r.stage='observed'
-        LEFT JOIN hermes_session m ON m.doc=j.doc AND m.anchor=? AND m.role_key=?
+        JOIN review_run r ON r.job=j.id AND r.scope=e.realm AND r.stage='observed'
+        JOIN hermes_session m ON m.doc=j.doc AND m.anchor=? AND m.role_key=? AND m.epoch=j.consent
+        LEFT JOIN hermes_projection sp ON sp.scope=e.realm AND sp.profile=h.profile AND sp.kind='session'
+            AND sp.object_id=j.id AND sp.revision=j.revision AND sp.consent=h.epoch
         WHERE e.current=1 AND e.status='active' AND e.project=? AND e.scene=? AND e.lang=?
         AND e.realm IN (${realms.values.joinToString { "?" }})
         AND (e.expires=0 OR e.expires>?)
         AND NOT EXISTS(SELECT 1 FROM hermes_sync WHERE scope=e.realm)
         AND NOT EXISTS(SELECT 1 FROM review_run a JOIN current_observation b ON b.id=a.job
             WHERE a.scope=e.realm AND b.role='counter' AND b.stage NOT IN ('invalid','ignored'))
-        GROUP BY e.id,e.revision
-        HAVING count(*)>=2 AND count(DISTINCT m.doc)=count(*) AND count(r.job)=count(*)
-        AND count(DISTINCT j.fingerprint)=count(*) AND count(DISTINCT j.n)=count(*)""",
+        AND (h.keep=0 OR j.consent<>h.epoch OR sp.locator=p.locator)
+        AND $CLEAN_EXCHANGE
+        AND (SELECT count(*) FROM experience_evidence proof
+            WHERE proof.item=e.id AND proof.revision=e.revision)=2
+        ORDER BY e.id,j.n DESC LIMIT 6""",
             meeting.pin,
             role,
             meeting.project,
@@ -131,6 +137,15 @@ internal fun Library.liveSkills(
             *realms.values.toTypedArray(),
             System.currentTimeMillis().toString(),
         ) {
+            val signal = it.getText(16)
+            val body = it.getText(17)
+            val fingerprint = it.getText(18)
+            if (
+                !matchesObservation(signal, body, it.getText(4), false, fingerprint) ||
+                    (!it.isNull(20) &&
+                        it.getText(20) != learningKey("session", it.getText(19), signal, body))
+            )
+                return@readRows null
             ProjectedSkill(
                 MethodHit(
                     it.getText(0),
@@ -147,11 +162,21 @@ internal fun Library.liveSkills(
                 it.getText(13),
                 it.getText(14),
                 it.getText(15),
+                fingerprint,
             )
         }
     val files = LearningFiles(appContext)
     val hits =
+        // At most three goals and two proofs per goal. Drop both if either failed validation.
         records
+            .filterNotNull()
+            .groupBy { it.realm }
+            .values
+            .mapNotNull { proofs ->
+                if (proofs.size != 2) return@mapNotNull null
+                val (a, b) = proofs
+                a.takeIf { a.fingerprint != b.fingerprint && a.hit.source.doc != b.hit.source.doc }
+            }
             .filter { realms[it.hit.goal] == it.realm && it.verified(files, lang) }
             .map { it.hit }
     if (!authorized() || version != experienceEpoch.get()) return null

@@ -32,15 +32,24 @@ internal fun Library.skillDraft(id: String): SkillDraft? {
             content.toByteArray().size > 4096 ||
             skillHash(content) != hash ||
             hasCounter(realm) ||
-            (old != null &&
-                (old.status != "active" || !validSkill(old) || skillOwner(old) != "agent"))
+            (old != null && (!old.activeNow() || !validSkill(old) || skillOwner(old) != "agent"))
     )
         return null
     val proofs =
         rows("SELECT job FROM skill_proof WHERE draft=? ORDER BY job", id) { it.getText(0) }
     if (proofs.size != 2 || job !in proofs) return null
     val pair = validProof(job, realm) ?: return null
-    val other = validProof(proofs.single { it != job }, realm) ?: return null
+    val peer = proofs.single { it != job }
+    val other = validProof(peer, realm) ?: return null
+    // Two individually valid observations still have to be the exact pair the user previewed.
+    val plan = StudyPlan(pair, peer, other, old)
+    if (
+        rows("SELECT seal FROM review_input WHERE job=? AND peer=?", job, plan.peer) {
+                it.getText(0)
+            }
+            .singleOrNull() != plan.seal()
+    )
+        return null
     val sample = pair.sample
     if (
         pair.epoch != o.epoch ||
@@ -72,8 +81,7 @@ internal fun Library.skillDraft(id: String): SkillDraft? {
 }
 
 internal fun Library.skillReady(c: MethodCard) =
-    c.status == "active" &&
-        (c.expires == 0L || c.expires > System.currentTimeMillis()) &&
+    c.activeNow() &&
         validSkill(c) &&
         !hasCounter(c.realm) &&
         rows(
@@ -177,11 +185,7 @@ internal fun Library.reviewSkill(args: JSONObject) =
                             val method = args.getString("method")
                             require(method in c.goal.phrasings(c.scope.lang)) { "invalid" }
                             check(c.status == "active" || c.status == "paused") { "STALE" }
-                            c.copy(
-                                action = method,
-                                status = "active",
-                                expires = args.optLong("expires", c.expires),
-                            )
+                            c.copy(action = method, expires = args.optLong("expires", c.expires))
                         }
                         "restore" -> base
                         else -> error("invalid")

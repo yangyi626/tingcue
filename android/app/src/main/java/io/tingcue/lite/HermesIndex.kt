@@ -34,22 +34,50 @@ private data class PendingIndex(
 // MemoryStore are separate from that count. Query one extra row to detect overflow.
 private const val MAX_SESSIONS = 128
 
+// Recheck the source even for old indexes. The view already binds both manual speakers
+// and their revisions. Gaps or a preceding suggestion disqualify independent evidence.
+internal const val CLEAN_EXCHANGE =
+    """NOT EXISTS(SELECT 1 FROM turns t WHERE t.meeting=j.doc AND t.role='coach' AND t.n<j.n)
+    AND NOT EXISTS(SELECT 1 FROM recording_gaps g WHERE g.meeting=j.doc)
+    AND NOT EXISTS(SELECT 1 FROM meeting_usage u WHERE u.meeting=j.doc AND u.interrupted=1)"""
+
+internal fun matchesObservation(
+    signal: String,
+    body: String,
+    goal: String,
+    counter: Boolean,
+    fingerprint: String,
+) =
+    studyTextEligible(signal, body, DeliveryCheck.valueOf(goal), counter) &&
+        skillHash(StyleEvidence.signature(body)) == fingerprint
+
 private fun Library.projectedSessions(scope: String, epoch: Long): List<ProjectionObject> =
     rows(
-        """SELECT j.id,j.revision,j.signal,j.body FROM current_observation j
-        JOIN review_run r ON j.id=r.job JOIN hermes_session h ON j.doc=h.doc
-        WHERE r.scope=? AND j.extractor=2 AND j.stage NOT IN ('invalid','ignored') AND j.consent=?
+            """SELECT j.id,j.revision,j.signal,j.body,j.goal,j.role,j.fingerprint FROM current_observation j
+        JOIN review_run r ON j.id=r.job JOIN hermes_session h ON j.doc=h.doc AND j.consent=h.epoch
+        WHERE r.scope=? AND j.extractor=2 AND j.stage NOT IN ('invalid','ignored') AND j.consent=? AND $CLEAN_EXCHANGE
         ORDER BY j.id LIMIT ${MAX_SESSIONS + 1}""",
-        scope,
-        epoch.toString(),
-    ) {
-        ProjectionObject(
-            it.getText(0),
-            it.getLong(1),
-            "session",
-            obj("id" to it.getText(0), "other" to it.getText(2), "self" to it.getText(3)),
-        )
-    }
+            scope,
+            epoch.toString(),
+        ) {
+            if (
+                !matchesObservation(
+                    it.getText(2),
+                    it.getText(3),
+                    it.getText(4),
+                    it.getText(5) == "counter",
+                    it.getText(6),
+                )
+            )
+                return@rows null
+            ProjectionObject(
+                it.getText(0),
+                it.getLong(1),
+                "session",
+                obj("id" to it.getText(0), "other" to it.getText(2), "self" to it.getText(3)),
+            )
+        }
+        .filterNotNull()
 
 private fun projectionPayload(
     token: String,
@@ -94,7 +122,7 @@ internal fun Library.projectedObjects(
         return rows(
             """SELECT p.uid,p.revision,p.text FROM hermes_preference h
             JOIN pref_metadata p ON p.uid=h.uid AND p.revision=h.revision
-            WHERE p.active=1 AND p.doc IS NULL ORDER BY p.uid"""
+            WHERE $GLOBAL_MEMORY ORDER BY p.uid"""
         ) {
             check(learningTextAllowed(it.getText(2))) { "UNSAFE_CONTENT" }
             ProjectionObject(it.getText(0), it.getLong(1), "user", obj("value" to it.getText(2)))
@@ -103,7 +131,7 @@ internal fun Library.projectedObjects(
     val records = mutableListOf<ProjectionObject>()
     if (options.keep) records += projectedSessions(scope, options.epoch)
     val card = currentSkill(scope)
-    if (card != null && card.status == "active" && validSkill(card))
+    if (card != null && card.activeNow() && !hasCounter(scope) && validSkill(card))
         records += ProjectionObject(card.id, card.revision, "skill", card.file(skillOwner(card)))
     return records
 }
@@ -258,6 +286,14 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
                     Unit
                 }
                 check(digests.has(job)) { "SOURCE_GONE" }
+                val records = db.projectedSessions(scope, o.epoch)
+                if (
+                    records.size != digests.length() ||
+                        records.any { it.digest() != digests.optString(it.id) }
+                ) {
+                    db.scheduleProjection(scope)
+                    error("INDEX_UNAVAILABLE")
+                }
                 digests
             }
         val hits =
@@ -284,13 +320,19 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
             jsonList(
                 (0 until minOf(hits.length(), 3)).mapNotNull { index ->
                     db.rows(
-                            """SELECT j.doc,j.title,j.n,j.revision,j.body,j.version FROM hermes_projection p
+                            """SELECT j.doc,j.title,j.n,j.revision,j.body,j.version,j.signal,j.id FROM hermes_projection p
                     JOIN current_observation j ON p.object_id=j.id AND j.revision=p.revision
-                    WHERE p.scope=? AND p.locator=? AND p.object_id=? AND p.kind='session'""",
+                    WHERE p.scope=? AND p.locator=? AND p.object_id=? AND p.kind='session' AND j.consent=p.consent AND $CLEAN_EXCHANGE""",
                             scope,
                             token,
                             hits.getString(index),
                         ) {
+                            val id = it.getText(7)
+                            if (
+                                learningKey("session", id, it.getText(6), it.getText(4)) !=
+                                    expected.optString(id)
+                            )
+                                return@rows null
                             obj(
                                 "doc" to it.getText(0),
                                 "title" to it.getText(1),

@@ -134,8 +134,7 @@ internal fun Library.studyBoard() =
                 rows(
                     """SELECT p.uid,p.revision,p.text,h.uid IS NOT NULL FROM pref_metadata p
         LEFT JOIN hermes_preference h ON h.uid=p.uid AND h.revision=p.revision
-        WHERE p.active=1 AND p.doc IS NULL AND NOT EXISTS(SELECT 1 FROM pref_scope s
-        WHERE s.text=p.text AND (s.lang<>'' OR s.scene<>'')) ORDER BY p.rowid DESC"""
+        WHERE $GLOBAL_MEMORY ORDER BY p.rowid DESC"""
                 ) {
                     if (!learningTextAllowed(it.getText(2))) return@rows null
                     obj(
