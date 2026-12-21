@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>TingCue Tone Check</string>
+<key>CFBundleIdentifier</key><string>io.tingcue.tonecheck</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleExecutable</key><string>ToneCheck</string>
+<key>LSUIElement</key><true/>
+<key>NSBluetoothAlwaysUsageDescription</key><string>连接 TingCue 录音豆，检查合成测试音传输。不会开启麦克风。</string>
+</dict></plist>

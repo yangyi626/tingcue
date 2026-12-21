@@ -35,3 +35,20 @@ __pycache__/
 *.pfx
 *.key
 *.pem
+
+# Private per-board credentials and firmware images containing them
+/firmware/**/pairing.txt
+/firmware/**/pairing.h
+/firmware/**/build-*/
+/firmware/**/*.bin
+/firmware/**/*.hex
+/firmware/**/*.elf
+/firmware/**/*.zip
+/firmware/**/*.uf2
+/firmware/**/out/
+/firmware/**/*.o
+/firmware/**/*.map
+/firmware/**/*.su
+/firmware/**/*.app/
+/firmware/**/*.pcm
+/firmware/**/*.wav

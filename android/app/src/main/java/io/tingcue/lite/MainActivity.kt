@@ -168,6 +168,49 @@ class MainActivity : Activity() {
 
     private val waveVersion = java.util.concurrent.atomic.AtomicLong()
     private val playback = RecordingPlayback { tc.message("recordingFailed") }
+    private var testingBean = false
+    private var testingMic = false
+    @Volatile private var cancelBeanTest = false
+
+    private fun beginBeanTest() {
+        if (tc.erasing || tc.meeting.phase != "idle" || tc.startingMeeting || cancelBeanTest) {
+            testingBean = false
+            tc.update()
+            return
+        }
+        val mic = testingMic
+        tc.beanMonitor.begin(if (mic) "mic" else "tone")
+        kotlin.concurrent.thread(name = "TingCue-bean-check") {
+            val result =
+                try {
+                    val code = tc.beanKey.read()
+                    if (mic)
+                        checkBeanMic(applicationContext, code, tc.beanMonitor) { cancelBeanTest }
+                    else testBean(applicationContext, code, tc.beanMonitor) { cancelBeanTest }
+                } catch (e: Exception) {
+                    tc.errorCode(e)
+                }
+            tc.main.post {
+                testingBean = false
+                if (cancelBeanTest || tc.erasing) tc.beanMonitor.clear()
+                else tc.beanMonitor.finish(result)
+                if (!isDestroyed && !cancelBeanTest && !tc.erasing) tc.message(result)
+                else tc.update()
+            }
+        }
+    }
+
+    private var beanNext = false
+    private var awaitingInputPermission = false
+
+    private fun inputPermissions(): List<String> =
+        when {
+            !beanNext -> listOf(Manifest.permission.RECORD_AUDIO)
+            Build.VERSION.SDK_INT >= 31 ->
+                listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+            else -> listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+
     private var denoiseNext = false
     private var localOnly = false
     private var keepNextAudio = false
@@ -181,6 +224,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        if (testingBean && testingMic) cancelBeanTest = true
         if (ready) tc.owner.cancel()
         ownerPermission?.let { reply(it.first, error = "MIC_DENIED") }
         ownerPermission = null
@@ -190,6 +234,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        cancelBeanTest = true
         waveVersion.incrementAndGet()
         fetching?.cancel()
         tc.fileImport?.cancel()
@@ -224,6 +269,12 @@ class MainActivity : Activity() {
             "owner" to true,
             "meetingId" to m.meetingId,
             "recordOnly" to m.recordOnly,
+            "beanPaired" to tc.beanKey.configured(),
+            "beanManager" to true,
+            "beanReconnect" to tc.settings.getBoolean("beanReconnect", true),
+            "testingMic" to (testingBean && testingMic),
+            "testingBean" to testingBean,
+            "usingBean" to (m.phase != "idle" && m.usingBean),
             "organizer" to tc.reviews.state(),
             "cueTurn" to m.visibleTurn,
             "cueStatus" to m.cueStatus(),
@@ -695,6 +746,80 @@ class MainActivity : Activity() {
                             reply(id, state())
                             tc.update()
                         }
+                        "bean.status" -> reply(id, tc.beanMonitor.snapshot())
+                        "bean.reconnect" -> {
+                            check(
+                                tc.meeting.phase == "idle" &&
+                                    !tc.startingMeeting &&
+                                    !testingBean &&
+                                    !awaitingInputPermission
+                            ) {
+                                "BUSY"
+                            }
+                            tc.settings
+                                .edit()
+                                .putBoolean("beanReconnect", args.getBoolean("enabled"))
+                                .apply()
+                            reply(id)
+                            tc.update()
+                        }
+                        "bean.cancel" -> {
+                            if (testingBean) cancelBeanTest = true
+                            reply(id)
+                        }
+                        "testBean",
+                        "bean.mic" -> {
+                            check(
+                                !testingBean &&
+                                    !awaitingInputPermission &&
+                                    tc.meeting.phase == "idle" &&
+                                    !tc.startingMeeting
+                            ) {
+                                "BUSY"
+                            }
+                            check(tc.beanKey.configured()) { "beanPair" }
+                            beanNext = true
+                            testingMic = method == "bean.mic"
+                            testingBean = true
+                            cancelBeanTest = false
+                            tc.beanMonitor.clear()
+                            tc.notice = ""
+                            try {
+                                val perms = inputPermissions()
+                                if (perms.isEmpty()) beginBeanTest()
+                                else requestPermissions(perms.toTypedArray(), 18)
+                            } catch (e: Exception) {
+                                testingBean = false
+                                throw e
+                            }
+                            reply(id)
+                            tc.update()
+                        }
+                        "beanKey" -> {
+                            check(!testingBean) { "BUSY" }
+                            check(
+                                tc.meeting.phase == "idle" &&
+                                    !tc.startingMeeting &&
+                                    !awaitingInputPermission
+                            ) {
+                                "BUSY"
+                            }
+                            showKeySheet(
+                                tc.settings.getString("ui", "zh") == "en",
+                                tc.beanKey.configured(),
+                                bean = true,
+                            ) { value ->
+                                if (!tc.erasing && tc.meeting.phase == "idle") {
+                                    runCatching {
+                                            tc.beanKey.save(value)
+                                            tc.beanMonitor.clear()
+                                        }
+                                        .onFailure { tc.message("beanPair") }
+                                    tc.update()
+                                }
+                            }
+                            reply(id)
+                        }
                         "key" -> {
                             check(tc.meeting.phase == "idle") { "BUSY" }
                             keyDialog()
@@ -716,6 +841,15 @@ class MainActivity : Activity() {
                             reply(id)
                         }
                         "start" -> {
+                            check(
+                                !testingBean &&
+                                    !awaitingInputPermission &&
+                                    tc.meeting.phase == "idle"
+                            ) {
+                                "BUSY"
+                            }
+                            beanNext = args.optBoolean("bean")
+                            if (beanNext) check(tc.beanKey.configured()) { "beanPair" }
                             fetching?.cancel()
                             tc.fileImport?.cancel()
                             cancelRefinement()
@@ -743,14 +877,17 @@ class MainActivity : Activity() {
                                 else emptyArray()
                             localOnly = args.optBoolean("recordOnly", false)
                             if (!localOnly && !tc.keys.configured()) error("noKey")
-                            if (
-                                checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
-                                    PackageManager.PERMISSION_GRANTED
-                            ) {
-                                val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                            val perms = inputPermissions().toMutableList()
+                            if (perms.isNotEmpty()) {
                                 if (Build.VERSION.SDK_INT >= 33)
                                     perms.add(Manifest.permission.POST_NOTIFICATIONS)
-                                requestPermissions(perms.toTypedArray(), 12)
+                                awaitingInputPermission = true
+                                try {
+                                    requestPermissions(perms.toTypedArray(), 12)
+                                } catch (e: Exception) {
+                                    awaitingInputPermission = false
+                                    throw e
+                                }
                             } else launchListening()
                             reply(id)
                         }
@@ -1311,6 +1448,7 @@ class MainActivity : Activity() {
         val scope = args.getString("scope")
         check(
             args.getBoolean("confirmed") &&
+                !testingBean &&
                 tc.meeting.phase == "idle" &&
                 !tc.startingMeeting &&
                 !tc.revokingLearning &&
@@ -1436,6 +1574,7 @@ class MainActivity : Activity() {
                     Intent(this, ListeningService::class.java)
                         .putExtra("skipPersonal", skipPersonal)
                         .putExtra("role", role)
+                        .putExtra("bean", beanNext)
                         .putExtra("denoise", denoiseNext)
                         .putExtra("recordOnly", localOnly)
                         .putExtra("keepAudio", keepNextAudio)
@@ -1474,13 +1613,19 @@ class MainActivity : Activity() {
                 }
             return
         }
-        if (
-            code == 12 &&
-                checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED
-        )
-            launchListening()
-        else if (code == 12) tc.message("micDenied")
+        if (code == 18 && testingBean) {
+            if (inputPermissions().isEmpty()) beginBeanTest()
+            else {
+                testingBean = false
+                tc.message("beanPermission")
+            }
+            return
+        }
+        if (code == 12 && awaitingInputPermission) {
+            awaitingInputPermission = false
+            if (inputPermissions().isEmpty()) launchListening()
+            else tc.message(if (beanNext) "beanPermission" else "micDenied")
+        }
     }
 
     private fun keyDialog() {

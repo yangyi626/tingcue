@@ -931,3 +931,35 @@
   font-size: 14px;
   text-align: center;
 }
+
+.mobileApp .beanPair,
+.mobileApp .beanState {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 14px;
+  color: #2555ca;
+}
+.mobileApp .beanPair {
+  width: 100%;
+  min-height: 44px;
+  margin-bottom: 6px;
+  border-radius: 12px;
+  background: #edf3ff;
+}
+.beanTools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+.mobileApp .beanTools .beanPair {
+  flex: 1;
+  margin: 0;
+}
+.beanTools small {
+  width: 100%;
+  color: #56688a;
+  text-align: center;
+}

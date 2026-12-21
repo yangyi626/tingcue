@@ -22,6 +22,12 @@ async function setup(page: Page) {
       fileInsights: true,
       working: 0,
       recordOnly: false,
+      beanPaired: false,
+      beanManager: true,
+      beanReconnect: true,
+      testingBean: false,
+      testingMic: false,
+      usingBean: false,
       recording: "off",
       recordingSamples: 0,
       revision: 1,
@@ -39,7 +45,12 @@ async function setup(page: Page) {
       excerpt: "已有纪要",
       started: Date.now(),
       updated: Date.now(),
-      recording: { samples: 720000, status: "ready", turns: [] },
+      recording: {
+        source: "bean",
+        samples: 720000,
+        status: "ready",
+        turns: [],
+      },
     };
     const quote = "下周一核对预算";
     const memo = {
@@ -70,14 +81,42 @@ async function setup(page: Page) {
           value = args.preview ? null : [1, 5, 7];
         if (method === "read") value = args.id === old.id ? old : memo;
         if (
+          method === "testBean" ||
+          method === "beanKey" ||
           method === "playRecording" ||
           method === "start" ||
           (method.startsWith("review.") && method !== "review.list")
         )
           calls.push({ method, args });
+        if (method === "bean.status")
+          value = {
+            state: state.testingMic || state.usingBean ? "streaming" : "idle",
+            mode: state.testingMic ? "mic" : "capture",
+            levels: Array.from({ length: 48 }, (_, i) =>
+              Math.round(40 + 22 * Math.sin(i / 3) + 17 * Math.cos(i * 3)),
+            ),
+            received: 499,
+            lost: 1,
+            retries: 0,
+            rssi: -54,
+            capability: 1,
+          };
+        if (method === "bean.reconnect") {
+          state.beanReconnect = args.enabled;
+          changed = true;
+        }
+        if (method === "bean.mic" || method === "bean.cancel") {
+          state.testingBean = state.testingMic = method === "bean.mic";
+          changed = true;
+        }
+        if (method === "beanKey") {
+          state.beanPaired = true;
+          changed = true;
+        }
         if (method === "start") {
           Object.assign(state, {
             phase: "active",
+            usingBean: args.bean,
             recordOnly: true,
             recording: "writing",
             recordingSamples: 720000,
@@ -154,6 +193,7 @@ test("existing recording needs consent, resumes a checkpoint and saves reviewed 
   const click = await setup(page);
   await click("知识库");
   await click("录音详情");
+  await expect(page.getByText("收音设备 · 蓝牙录音豆")).toBeVisible();
   await click("一键智能整理");
   await click("稍后处理");
   expect(await calls(page)).toEqual([]);
@@ -221,4 +261,70 @@ test("record-only completion stays local until requested and automatic processin
     { method: "start" },
     { method: "review.defaults", args: { auto: true, confirmed: true } },
   ]);
+});
+
+test("Bean pairing and self-test do not start a session", async ({ page }) => {
+  const click = await setup(page);
+  await click("收音设备");
+  await page.getByRole("radio", { name: "蓝牙录音豆" }).click();
+  await expect(page.getByRole("button", { name: "开始聆听" })).toBeDisabled();
+  await click("输入录音豆配对码");
+  await click("连接自检");
+  await expect(page.getByText("自检只传测试音，不开启麦克风。")).toBeVisible();
+  await click("纯录音");
+  await click("开始录音");
+  await expect(page.getByText("蓝牙录音豆 · 正在收音")).toBeVisible();
+  await expect(page.getByText(/丢包 0.20%/)).toBeVisible();
+  expect(await calls(page)).toEqual([
+    { method: "beanKey", args: {} },
+    { method: "testBean", args: {} },
+    { method: "start", args: { recordOnly: true, bean: true } },
+  ]);
+});
+test("live cues honor the selected Bean input", async ({ page }) => {
+  const click = await setup(page);
+  await click("收音设备");
+  await page.getByRole("radio", { name: "蓝牙录音豆" }).click();
+  await click("输入录音豆配对码");
+  await click("开始聆听");
+  expect((await calls(page)).at(-1)).toMatchObject({
+    method: "start",
+    args: { bean: true },
+  });
+});
+
+test("Bean management separates pairing, test, local mic level and reconnect preference", async ({
+  page,
+}, testInfo) => {
+  const click = await setup(page);
+  await click("我的");
+  await page.getByRole("button", { name: /我的设备/ }).click();
+  await click("输入录音豆配对码");
+  await expect(page.getByText("已配对 · 待机")).toBeVisible();
+  const toggle = page.getByRole("switch", { name: "断线自动重连" });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  if (process.env.BEAN_QA)
+    await page.screenshot({
+      path: process.env.BEAN_QA + "/" + testInfo.project.name + "-manage.png",
+    });
+  await click("麦克风测试");
+  await expect(page.getByText("麦克风测试中")).toBeVisible();
+  await expect(toggle).toBeDisabled();
+  await expect(page.getByText("-54 dBm")).toBeVisible();
+  await expect(page.getByText("0.20%")).toBeVisible();
+  if (process.env.BEAN_QA)
+    await page.screenshot({
+      path: process.env.BEAN_QA + "/" + testInfo.project.name + ".png",
+    });
+  await click("停止测试");
+  await expect(page.getByText("已配对 · 待机")).toBeVisible();
+  await expect(toggle).toBeEnabled();
+  await click("麦克风测试");
+  await expect(page.getByText("麦克风测试中")).toBeVisible();
+  await click("返回");
+  await expect(page.getByText("录音豆已配对")).toBeVisible();
+  expect(await calls(page)).toEqual([{ method: "beanKey", args: {} }]);
 });

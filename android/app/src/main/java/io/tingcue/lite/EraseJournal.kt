@@ -87,7 +87,11 @@ internal fun TingCue.finishErase() {
             EraseJournal.Step.VOICE -> owner.change("delete")
             EraseJournal.Step.AVATAR ->
                 check(java.io.File(noBackupFilesDir, "avatars").deleteRecursively()) { "NO_SPACE" }
-            EraseJournal.Step.CREDENTIALS -> keys.erase()
+            EraseJournal.Step.CREDENTIALS -> {
+                keys.erase()
+                beanKey.erase()
+                beanMonitor.clear()
+            }
             EraseJournal.Step.APP_DATA ->
                 check(
                     getSystemService(android.app.ActivityManager::class.java)

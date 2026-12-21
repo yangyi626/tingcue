@@ -6,6 +6,7 @@ import { useEffect, useState, useImperativeHandle, type Ref } from "react";
 import { native } from "./bridge";
 
 export interface RecordingInfo {
+  source?: "bean" | "phone" | null;
   status: string;
   samples: number;
   gaps?: { sample: number; end?: number; reason: string }[];
@@ -110,6 +111,14 @@ export function RecordingPanel({
             <Icon name="session" size={17} />
             {en ? "Recording" : "会议录音"}
           </h3>
+          {audio.source && (
+            <small className="beanSource">
+              {l("收音设备", "Recorded with")} ·{" "}
+              {audio.source === "bean"
+                ? l("蓝牙录音豆", "TingCue Bean")
+                : l("手机麦克风", "Phone mic")}
+            </small>
+          )}
           {audio.status === "interrupted" && (
             <p>
               {en

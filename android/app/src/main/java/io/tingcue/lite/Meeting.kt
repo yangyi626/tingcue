@@ -500,7 +500,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     }
 
     private fun openRecording(session: String, worker: Capture): RecordingWriter {
-        app.library.beginRecording(session)
+        app.library.beginRecording(session, usingBean)
         return RecordingWriter(
             app.library.audioDir(session),
             { part -> app.library.segment(session, part) },
@@ -525,6 +525,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     }
 
     var recordOnly = false
+        private set
+
+    var usingBean = false
         private set
 
     // Local recording never constructs a transcript, reads a profile, or schedules an agent job.
@@ -575,6 +578,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                         samplesRead: Long,
                         silentSamples: Long,
                     ) {
+                        if (usingBean) app.message("beanGap")
                         interrupted = true
                         persistence.execute {
                             runCatching {
@@ -607,7 +611,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             try {
                 app.library.startSession(title, language, session, "", "recording", null)
                 writer = openRecording(session, worker)
-                worker.run(recordOnly = true)
+                worker.run(recordOnly = true, bean = usingBean)
             } catch (e: Throwable) {
                 issue = if (e is SecurityException) "micDenied" else app.errorCode(e)
             } finally {
@@ -649,10 +653,12 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         skipPersonal: Boolean = false,
         temporaryRole: String = "",
         localOnly: Boolean = false,
+        bean: Boolean = false,
         onSaving: () -> Unit = {},
         onClosed: () -> Unit,
     ) {
         if (phase != "idle") return
+        usingBean = bean
         if (localOnly) return startLocal(onSaving, onClosed)
         if (!app.keys.configured()) {
             app.message("noKey")
@@ -870,7 +876,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                         ui {
                             log.restart(reason, samplesRead, silentSamples)
                             transcript.inputReopened(reason, samplesRead, silentSamples)
-                            app.message("micRecovered")
+                            app.message(if (bean) "beanGap" else "micRecovered")
                         }
                     }
 
@@ -1389,7 +1395,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                             app.message("recordingInterrupted")
                         }
                     }
-                worker.run()
+                worker.run(bean = bean)
             } catch (e: Throwable) {
                 issue = if (e is SecurityException) "micDenied" else app.errorCode(e)
             } finally {

@@ -24,6 +24,12 @@ export interface MobileState {
   cloudOcr?: boolean;
   organizer?: import("./RecordingReview").OrganizerState;
   recordOnly?: boolean;
+  beanPaired?: boolean;
+  beanManager?: boolean;
+  beanReconnect?: boolean;
+  testingMic?: boolean;
+  testingBean?: boolean;
+  usingBean?: boolean;
   knowledgeHub?: boolean;
   scan?:
     | { mediaSeconds?: number; ticket: string; pages: number[]; total: number }

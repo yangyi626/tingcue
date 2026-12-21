@@ -180,7 +180,7 @@ export function Picker({
   options: Option[];
   value: string;
   onChange: (value: string) => void;
-  variant?: "field" | "scene" | "output" | "interface";
+  variant?: "field" | "scene" | "input" | "output" | "interface";
   hint?: string;
   caption?: string;
   disabled?: boolean;
@@ -234,7 +234,13 @@ export function Picker({
       ) : (
         <>
           <Icon
-            name={variant === "scene" ? (selected?.icon ?? "group") : "phones"}
+            name={
+              variant === "input"
+                ? "mic"
+                : variant === "scene"
+                  ? (selected?.icon ?? "group")
+                  : "phones"
+            }
           />
           {label}
           <span className="optionValue">

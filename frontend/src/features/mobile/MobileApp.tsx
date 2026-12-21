@@ -1,3 +1,4 @@
+import { BeanLive } from "./BeanManager";
 import { RefineImage } from "./ImageNote";
 import { SavedTurns } from "./SavedTurns";
 import { PersonalCheck } from "./personal/PersonalCheck";
@@ -188,6 +189,62 @@ const errors: Record<string, [string, string]> = {
     "有一段发言未能完成筛选，已跳过保存。",
     "A segment could not be screened and was omitted.",
   ],
+  beanMicOk: [
+    "麦克风测试完成，已检测到声音。",
+    "Mic test complete. Sound detected.",
+  ],
+  beanMicQuiet: [
+    "测试音量很低，请靠近录音豆说话。",
+    "Very quiet. Speak closer to the Bean.",
+  ],
+  beanMicGap: [
+    "测试中有丢包，请靠近手机重试。",
+    "Packets lost. Move closer to the phone and retry.",
+  ],
+  beanOk: [
+    "连接自检通过。已收到 3 秒测试音，未开启麦克风。",
+    "Received three seconds of test tone. The microphone stayed off.",
+  ],
+  beanWeak: [
+    "测试音出现缺口或延迟，请靠近录音豆再试。",
+    "Test audio was interrupted or delayed. Move closer and try again.",
+  ],
+  beanOff: [
+    "请打开蓝牙，并确认系统支持低功耗蓝牙。",
+    "Turn on Bluetooth and check BLE support.",
+  ],
+  beanPair: [
+    "请核对录音豆配对码，再重新开始。",
+    "Check your Bean pairing code and restart.",
+  ],
+  beanScan: [
+    "未找到录音豆。请靠近已开机的设备，检查蓝牙扫描权限。",
+    "Bean not found. Move closer and check Bluetooth scan permissions.",
+  ],
+  beanLost: [
+    "录音豆连接中断或验证失败。请检查配对码并重新开始，未切换到手机收音。",
+    "Bean connection or verification failed. Check the code and restart. The phone mic stayed off.",
+  ],
+  beanGap: [
+    "录音豆传输短暂中断，部分声音缺失。",
+    "A brief Bean interruption caused an audio gap.",
+  ],
+  beanMtu: [
+    "当前蓝牙连接无法传输所需长度的音频包。",
+    "This BLE connection cannot carry the required audio packet size.",
+  ],
+  beanProtocol: [
+    "录音豆协议不兼容，请检查固件版本。",
+    "Incompatible Bean protocol. Check the firmware.",
+  ],
+  beanMode: [
+    "检测到测试音固件，无法用于会话。",
+    "Test-tone firmware cannot start a meeting.",
+  ],
+  beanPermission: [
+    "请允许访问附近设备。安卓 11 及以下扫描蓝牙需要位置权限。",
+    "Allow Nearby devices. Android 11 and earlier need location for Bluetooth scanning.",
+  ],
   micStalled: [
     "麦克风停止返回数据，会话已结束。请检查麦克风隐私开关和其他录音应用，再重新开始。",
     "The microphone stopped delivering audio. Check microphone privacy and other recording apps before restarting.",
@@ -335,6 +392,7 @@ export function MobileApp() {
   const [docs, setDocs] = useState<Doc[]>([]);
   const [quoteTickets, setQuoteTickets] = useState<string[]>([]);
   const [denoise, setDenoise] = useState(true);
+  const [bean, setBean] = useState(false);
   const [localMode, setLocalMode] = useState(false);
   const [keepAudio, keep] = useState(true);
   const [personalOptions, configure] = useState({
@@ -651,6 +709,84 @@ export function MobileApp() {
     ? { s: { ...s, organizer: s.organizer }, l, fail }
     : undefined;
   const recordingOnly = idle ? localMode : !!s.recordOnly;
+  const input =
+    idle && s.beanPaired !== undefined ? (
+      <>
+        <Picker
+          variant="input"
+          l={l}
+          label={l("收音设备", "Audio input")}
+          disabled={s.testingBean}
+          value={bean ? "bean" : "phone"}
+          onChange={(v) => {
+            setBean(v === "bean");
+            fail("");
+          }}
+          options={[
+            {
+              value: "phone",
+              label: l("手机麦克风", "Phone mic"),
+              icon: "mic",
+            },
+            {
+              value: "bean",
+              label: l("蓝牙录音豆", "TingCue Bean"),
+              icon: "audio",
+              hint: s.beanReconnect
+                ? l(
+                    "开始后连接，短暂断线时自动重连",
+                    "Connect on start and retry brief interruptions",
+                  )
+                : l(
+                    "开始后自动连接，断开时结束会话",
+                    "Connect on start and end the session on disconnect.",
+                  ),
+            },
+          ]}
+        />
+        {bean && (
+          <div className="beanTools">
+            <button
+              disabled={s.testingBean}
+              type="button"
+              className="beanPair"
+              onClick={() => {
+                fail("");
+                void cmd("beanKey");
+              }}
+            >
+              {s.beanPaired
+                ? l("管理配对码", "Manage code")
+                : l("输入录音豆配对码", "Enter pairing code")}
+              <Icon name="right" size={15} />
+            </button>
+            {s.beanPaired && (
+              <button
+                type="button"
+                disabled={s.testingBean}
+                className="beanPair"
+                onClick={() => {
+                  fail("");
+                  void cmd("testBean");
+                }}
+              >
+                {s.testingBean
+                  ? l("自检中…", "Testing…")
+                  : l("连接自检", "Test link")}
+              </button>
+            )}
+            {s.beanPaired && (
+              <small>
+                {l(
+                  "自检只传测试音，不开启麦克风。",
+                  "The link test sends a tone with the mic off.",
+                )}
+              </small>
+            )}
+          </div>
+        )}
+      </>
+    ) : null;
   const history = s.lines.filter((line) => !roomOnly || line.role === "room");
   const output = s.lang === "zh" ? l("中文", "Chinese") : l("英文", "English");
 
@@ -807,6 +943,20 @@ export function MobileApp() {
                 </button>
               </div>
             )}
+            {!idle && s.usingBean && s.beanManager && (
+              <BeanLive l={l} phase={s.phase} />
+            )}
+            {!idle && s.usingBean && !s.beanManager && (
+              <span role="status" className="beanState">
+                <Icon name="audio" size={16} />
+                {s.phase === "connecting"
+                  ? l("正在连接录音豆…", "Connecting to Bean…")
+                  : l("蓝牙录音豆", "TingCue Bean")}
+              </span>
+            )}
+            {recordingOnly && input && (
+              <div className="audioOptions">{input}</div>
+            )}
             {recordingOnly ? (
               <section className="localRecorder">
                 <div
@@ -850,12 +1000,18 @@ export function MobileApp() {
                 <button
                   type="button"
                   className={"stagePrimary" + (idle ? "" : " isStop")}
-                  disabled={s.preview || s.phase === "ending"}
+                  disabled={
+                    s.preview ||
+                    s.phase === "ending" ||
+                    (idle && (s.testingBean || (bean && !s.beanPaired)))
+                  }
                   onClick={() => {
                     fail("");
                     void cmd(
                       idle ? "start" : "stop",
-                      idle ? { recordOnly: true } : undefined,
+                      idle
+                        ? { recordOnly: true, ...(bean ? { bean: true } : {}) }
+                        : undefined,
                     );
                   }}
                 >
@@ -1003,6 +1159,7 @@ export function MobileApp() {
                       variant="output"
                       caption={output}
                     />
+                    {input}
                     <label className="optionRow">
                       <Icon name="audio" />
                       {l("保留本场录音", "Save this meeting’s audio")}
@@ -1136,13 +1293,18 @@ export function MobileApp() {
                   <button
                     type="button"
                     className={`stagePrimary ${s.phase === "active" ? "isStop" : ""}`}
-                    disabled={s.preview || s.phase === "ending"}
+                    disabled={
+                      s.preview ||
+                      s.phase === "ending" ||
+                      (idle && (s.testingBean || (bean && !s.beanPaired)))
+                    }
                     onClick={() =>
                       void cmd(
                         s.phase === "idle" ? "start" : "stop",
                         s.phase === "idle"
                           ? {
                               ...(s.personal ? personalOptions : {}),
+                              ...(bean ? { bean: true } : {}),
                               keepAudio,
                               denoise,
                               quoteTickets: selectedTickets.length
@@ -1475,6 +1637,7 @@ export function MobileApp() {
 
         {page === "settings" && (
           <MePage
+            beanFeedback={code?.startsWith("bean") ? message : ""}
             openStudySource={(quote) =>
               void open(quote.doc, 0, 0, false, {
                 link: { id: quote.doc, updated: quote.version },

@@ -195,6 +195,8 @@ open class TingCue : Application() {
     internal val eraseTickets by lazy { EraseTickets(library) }
     @Volatile internal var erasing = false
     internal val personal by lazy { PersonalStore(this, library) }
+    internal val beanMonitor = BeanMonitor()
+    val beanKey by lazy { Credentials(this, "bean") }
     val keys by lazy { Credentials(this) }
     val agent by lazy { Agent(keys) }
     val meeting by lazy { Meeting(this) }
@@ -301,6 +303,14 @@ open class TingCue : Application() {
                 "styleUnavailable",
                 "stale",
                 "invalid",
+                "beanPair",
+                "beanOff",
+                "beanScan",
+                "beanLost",
+                "beanMtu",
+                "beanMode",
+                "beanProtocol",
+                "beanPermission",
                 "micDenied",
                 "micStalled",
                 "voiceFailed",

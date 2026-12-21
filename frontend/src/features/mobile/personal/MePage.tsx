@@ -1,3 +1,4 @@
+import { BeanManager } from "../BeanManager";
 import { PersonalCheck } from "./PersonalCheck";
 import {
   lazy,
@@ -33,6 +34,7 @@ const LearningPanel = lazy(async () => ({
 }));
 
 type Props = {
+  beanFeedback: string;
   openStudySource: StudyLink;
   s: MobileState;
   l: (zh: string, en: string) => string;
@@ -44,6 +46,7 @@ type Props = {
 };
 
 export function MePage({
+  beanFeedback,
   openStudySource,
   s,
   l,
@@ -160,6 +163,7 @@ export function MePage({
   const idle = s.phase === "idle";
   const center = s.twinCenter && s.personal;
   const titles: Record<string, string> = {
+    bean: l("我的设备", "My devices"),
     settings: l("系统设置", "Settings"),
     memory: l("长期记忆", "Long-term memory"),
     history: l("学习记录", "Learning history"),
@@ -194,6 +198,21 @@ export function MePage({
       </button>
     );
   }
+  const devices = s.beanManager && (
+    <section className="mobileCard meGroup beanEntry">
+      {row(
+        "bean",
+        "audio",
+        s.testingBean
+          ? l("测试中", "Testing")
+          : s.usingBean
+            ? l("本场使用录音豆", "Bean selected")
+            : s.beanPaired
+              ? l("录音豆已配对", "Bean paired")
+              : l("添加录音豆", "Pair Bean"),
+      )}
+    </section>
+  );
   const intro = (
     <>
       {profile && !profile.welcomed && (
@@ -290,6 +309,7 @@ export function MePage({
           {...{ s, l, profile, identity, show, panel }}
           intro={
             <>
+              {devices}
               {intro}
               {(s.learningLab || s.learningStored) && (
                 <Suspense fallback={null}>
@@ -351,6 +371,7 @@ export function MePage({
       {problem && !panel && (
         <p role="alert">{errorText(new Error(problem), l)}</p>
       )}
+      {!center && devices}
       {!center && intro}
       {!center && (
         <section className="mobileCard meGroup meTwin">
@@ -467,6 +488,9 @@ export function MePage({
             close={() => show("")}
           >
             {problem && <p role="alert">{errorText(new Error(problem), l)}</p>}
+            {panel === "bean" && (
+              <BeanManager s={s} l={l} feedback={beanFeedback} />
+            )}
             {panel === "storage" && (
               <StoragePage l={l} idle={idle} done={() => show("")} />
             )}

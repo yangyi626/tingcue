@@ -46,12 +46,14 @@ class ListeningService : Service() {
             )
         val en = tc.settings.getString("ui", "zh") == "en"
         val local = intent?.getBooleanExtra("recordOnly", false) == true
+        val bean = intent?.getBooleanExtra("bean", false) == true
         val notification =
             Notification.Builder(this, "listening")
                 .setSmallIcon(io.tingcue.lite.R.drawable.mic)
                 .setContentTitle("TingCue Lite")
                 .setContentText(
-                    if (local) (if (en) "Recording on this device" else "正在本机录音")
+                    if (bean) (if (en) "Using TingCue Bean" else "正在使用录音豆收音")
+                    else if (local) (if (en) "Recording on this device" else "正在本机录音")
                     else if (en) "Listening to this meeting" else "正在聆听本场会话"
                 )
                 .setOngoing(true)
@@ -61,7 +63,20 @@ class ListeningService : Service() {
                     Notification.Action.Builder(null, if (en) "End" else "结束会话", end).build()
                 )
                 .build()
-        if (Build.VERSION.SDK_INT >= 30)
+        if (bean && Build.VERSION.SDK_INT >= 29) {
+            try {
+                startForeground(
+                    7,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
+                )
+            } catch (_: SecurityException) {
+                tc.startingMeeting = false
+                tc.message("beanPermission")
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+        } else if (Build.VERSION.SDK_INT >= 30)
             startForeground(7, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         else startForeground(7, notification)
         // Keep the reservation until Meeting has entered connecting.
@@ -73,6 +88,7 @@ class ListeningService : Service() {
                 temporaryRole = intent?.getStringExtra("role").orEmpty(),
                 denoise = intent?.getBooleanExtra("denoise", false) == true,
                 localOnly = local,
+                bean = bean,
                 onSaving = {
                     // Notification permission can be denied without affecting the local save.
                     runCatching {

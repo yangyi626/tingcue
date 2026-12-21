@@ -200,6 +200,9 @@ class Library(context: Context, name: String = "tingcue.db") {
                 "CREATE TABLE IF NOT EXISTS recordings(meeting TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,status TEXT NOT NULL)"
             )
             exec(
+                "CREATE TABLE IF NOT EXISTS recording_inputs(meeting TEXT PRIMARY KEY REFERENCES recordings(meeting) ON DELETE CASCADE, source TEXT NOT NULL)"
+            )
+            exec(
                 "CREATE TABLE IF NOT EXISTS recording_segments(meeting TEXT REFERENCES recordings(meeting) ON DELETE CASCADE,start INTEGER,count INTEGER,PRIMARY KEY(meeting,start))"
             )
             exec(
@@ -275,8 +278,10 @@ class Library(context: Context, name: String = "tingcue.db") {
     }
 
     @Synchronized
-    internal fun beginRecording(id: String) =
+    internal fun beginRecording(id: String, bean: Boolean = false) = transaction {
         exec("INSERT INTO recordings VALUES(?, 'writing')", id)
+        exec("INSERT INTO recording_inputs VALUES(?,?)", id, if (bean) "bean" else "phone")
+    }
 
     @Synchronized
     internal fun segment(id: String, part: AudioPart) =
@@ -395,6 +400,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             exec("DELETE FROM recording_segments WHERE meeting=?", id)
             exec("DELETE FROM recording_gaps WHERE meeting=?", id)
             exec("DELETE FROM recording_quiet WHERE meeting=?", id)
+            exec("DELETE FROM recording_inputs WHERE meeting=?", id)
             recordingStatus(id, "deleted")
         }
     }
@@ -719,6 +725,11 @@ class Library(context: Context, name: String = "tingcue.db") {
                 "recording",
                 obj(
                     "status" to record.first,
+                    "source" to
+                        readRows("SELECT source FROM recording_inputs WHERE meeting=?", id) {
+                                it.getText(0)
+                            }
+                            .firstOrNull(),
                     "samples" to parts(id).sumOf { it.count.toLong() },
                     "turns" to jsonList(turns),
                     "gaps" to
