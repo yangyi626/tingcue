@@ -25,7 +25,7 @@ internal data class OwnerPolicy(val other: Double = 0.30, val self: Double = 0.6
 
     fun classify(score: Double) =
         when {
-            !score.isFinite() -> Identity.UNKNOWN
+            score !in -1.0..1.0 -> Identity.UNKNOWN
             score >= self -> Identity.SELF
             score < other -> Identity.OTHER
             else -> Identity.UNKNOWN
@@ -37,13 +37,18 @@ internal data class OwnerPolicy(val other: Double = 0.30, val self: Double = 0.6
     }
 }
 
+// VoiceEncoder and the template store both supply unit vectors. A corrupt or
+// near-zero vector must not count as evidence for a different speaker.
+internal fun FloatArray.validVoice(): Boolean =
+    size in 1..4096 && sumOf { it.toDouble() * it } in 0.999..1.001
+
 internal fun cosine(a: FloatArray, b: FloatArray): Double {
-    if (a.size != b.size || a.isEmpty()) return Double.NaN
-    return a.indices.sumOf { a[it].toDouble() * b[it] }
+    if (a.size != b.size || !a.validVoice() || !b.validVoice()) return Double.NaN
+    return a.indices.sumOf { a[it].toDouble() * b[it] }.coerceIn(-1.0, 1.0)
 }
 
 internal fun averageVoice(parts: List<FloatArray>): FloatArray {
-    require(parts.isNotEmpty() && parts.all { it.size == parts[0].size })
+    require(parts.isNotEmpty() && parts.all { it.size == parts[0].size && it.validVoice() })
     val sum = FloatArray(parts[0].size) { i -> parts.sumOf { it[i].toDouble() }.toFloat() }
     val length = sqrt(sum.sumOf { it.toDouble() * it })
     require(length.isFinite() && length > 0)
@@ -65,6 +70,8 @@ internal class OwnerMatcher(private val policy: OwnerPolicy = OwnerPolicy()) {
     fun install(ticket: Long, vector: FloatArray) {
         if (ticket == epoch) {
             reference?.fill(0f)
+            reference = null
+            check(vector.validVoice()) { "MISMATCH" }
             reference = vector.copyOf()
         }
     }
@@ -131,11 +138,11 @@ internal class EnrollmentAudio(private val assets: AssetManager) {
         pcm.asShortBuffer().put(raw)
         val vectors = mutableListOf<FloatArray>()
         try {
-            val overlap = detector.inspect(pcm.array()) ?: error("UNSUPPORTED")
-            check(!overlap.detected) { "OVERLAP" }
             val first = speech.indexOfFirst { it }
             val last = speech.indexOfLast { it }
             check(first >= 0 && last - first + 1 >= 94) { "NO_SIGNAL" }
+            val overlap = detector.inspect(pcm.array()) ?: error("UNSUPPORTED")
+            check(overlap.canIdentify) { "OVERLAP" }
             val mid = (first + last + 1) / 2
             for (span in listOf(first until mid, mid..last)) {
                 check(span.count { speech[it] } >= 30) { "NO_SIGNAL" }

@@ -12,6 +12,7 @@ import kotlin.math.sqrt
 internal class SteadyBackground {
     private var level = 0.0
     private var slope = 0.0
+    private var learnedResidual = 0.0
     private var learned = 0
     private var matching = 0
     private var stale = 0
@@ -94,14 +95,19 @@ internal class SteadyBackground {
             previous = difference
         }
         val rate = sqrt(delta.toDouble() / (n - 2)) / power
+        var residual = 0.0
         var pure = false
         if (floor) {
             if (peak > 8 || rate !in 0.8..1.9) return reject()
         } else {
             if (rate !in 0.014..0.115 || peak / power !in 1.31..1.54) return reject()
-            val residual = residualPower(block, n, first, last)
+            residual = residualPower(block, n, first, last)
             val tolerance = maxOf(4.0, power * 0.025)
             if (residual > tolerance * tolerance) return reject()
+            // A weak extra voice can fit the absolute tolerance of a loud hum.
+            // Bound the change from the pre-speech fit too. The fit already
+            // excludes a localized click. Never adapt this baseline in a turn.
+            if (inTurn && residual > maxOf(4.0, learnedResidual * 4)) return reject()
             // Only a clean sinusoid within one PCM unit RMS counts during
             // VAD hangover. The ordinary tolerance can hide a very soft tail.
             pure = first < 0 && residual <= 1.0
@@ -115,6 +121,7 @@ internal class SteadyBackground {
                 slope = rate
                 learned = 0
             }
+            learnedResidual += (residual - learnedResidual) * n / (learned + n)
             learned = (learned + n).coerceAtMost(recordingRate)
             matching = 0
             return false

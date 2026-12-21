@@ -11,13 +11,56 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
+/** Accessed under the controller lock. The fourth sample is only a verification challenge. */
+internal class EnrollmentSamples {
+    private val parts = mutableListOf<FloatArray>()
+    val size
+        get() = parts.size
+
+    var verified = false
+        private set
+
+    fun accept(vector: FloatArray) {
+        check(!verified) { "STALE" }
+        check(vector.validVoice()) { "NO_SIGNAL" }
+        // An exact replay cannot stand in for a new recording.
+        check(parts.none { it.contentEquals(vector) }) { if (size == 3) "VERIFY" else "NO_SIGNAL" }
+        if (size < 3) {
+            if (parts.any { cosine(vector, it) !in 0.45..1.0 }) {
+                clear()
+                error("MISMATCH")
+            }
+            parts.add(vector.copyOf())
+            return
+        }
+        val candidate = averageVoice(parts)
+        try {
+            check(OwnerPolicy().classify(cosine(vector, candidate)) == Identity.SELF) { "VERIFY" }
+            verified = true
+        } finally {
+            candidate.fill(0f)
+        }
+    }
+
+    fun template(): FloatArray {
+        check(verified) { "STALE" }
+        return averageVoice(parts)
+    }
+
+    fun clear() {
+        parts.forEach { it.fill(0f) }
+        parts.clear()
+        verified = false
+    }
+}
+
 /** One owner and one capture worker per application. Discard all partial segments on exit. */
 internal class EnrollmentController(private val app: TingCue) {
     private val audio = EnrollmentAudio(app.assets)
     private val vault by lazy { OwnerVault(app.library) }
     private val worker = Executors.newSingleThreadExecutor()
     val matcher = OwnerMatcher()
-    private val segments = mutableListOf<FloatArray>()
+    private val segments = EnrollmentSamples()
     @Volatile private var op: String? = null
     @Volatile private var running = false
     private var state = "idle"
@@ -96,7 +139,7 @@ internal class EnrollmentController(private val app: TingCue) {
         check(app.meeting.phase == "idle" && !app.meeting.previewing) { "BUSY" }
         if (op == id && (running || segment < segments.size)) return
         check(!running && (op == null || op == id)) { "BUSY" }
-        check(segment == segments.size && segment in 0..3 && state != "ready") { "STALE" }
+        check(segment == segments.size && segment in 0..3 && !segments.verified) { "STALE" }
         op = id
         running = true
         state = "capturing"
@@ -114,22 +157,8 @@ internal class EnrollmentController(private val app: TingCue) {
                 try {
                     synchronized(this) {
                         if (op != id) return@execute
-                        if (segment < 3) {
-                            if (segments.any { cosine(vector, it) < 0.45 }) {
-                                clearSegments()
-                                error("MISMATCH")
-                            }
-                            segments.add(vector.copyOf())
-                            state = "next"
-                        } else {
-                            val template = averageVoice(segments)
-                            try {
-                                check(cosine(vector, template) >= OwnerPolicy().self) { "VERIFY" }
-                            } finally {
-                                template.fill(0f)
-                            }
-                            state = "ready"
-                        }
+                        segments.accept(vector)
+                        state = if (segments.verified) "ready" else "next"
                     }
                 } finally {
                     vector.fill(0f)
@@ -201,16 +230,10 @@ internal class EnrollmentController(private val app: TingCue) {
     }
 
     @Synchronized
-    private fun clearSegments() {
-        segments.forEach { it.fill(0f) }
-        segments.clear()
-    }
-
-    @Synchronized
     fun cancel(id: String? = null) {
         if (id != null && id != op) return
         op = null
-        clearSegments()
+        segments.clear()
         state = "idle"
         error = ""
     }
@@ -220,7 +243,7 @@ internal class EnrollmentController(private val app: TingCue) {
             synchronized(this) {
                 check(!running && op == id && state == "ready") { "STALE" }
                 state = "saving"
-                averageVoice(segments)
+                segments.template()
             }
         try {
             vault.write(audio.hash, template) { op == id }

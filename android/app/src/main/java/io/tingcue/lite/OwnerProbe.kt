@@ -62,7 +62,7 @@ internal class OwnerProbe(private val now: () -> Long = SystemClock::elapsedReal
                 job.isCancelled -> OwnerTiming.Outcome.CANCELLED
                 else -> {
                     val vector = runCatching { job.get(0, TimeUnit.MILLISECONDS) }.getOrNull()
-                    if (vector != null) return vector
+                    if (vector != null && vector.validVoice()) return vector
                     OwnerTiming.Outcome.UNAVAILABLE
                 }
             }
@@ -81,7 +81,7 @@ internal class OwnerProbe(private val now: () -> Long = SystemClock::elapsedReal
             when {
                 !eligible -> OwnerTiming.Outcome.SKIPPED
                 missing != null -> requireNotNull(missing)
-                vector == null -> OwnerTiming.Outcome.UNAVAILABLE
+                vector == null || !vector.validVoice() -> OwnerTiming.Outcome.UNAVAILABLE
                 else -> OwnerTiming.Outcome.READY
             }
         val start = now()

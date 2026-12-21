@@ -64,7 +64,8 @@ internal object TurnRouting {
     private const val assignment =
         """(?:(?:请|让|由)$participant[,，\s]*(?:来|先|再|您|你)?$takeFloor|(?:问题|一题|这题).{0,6}(?:交给|留给)$participant|""" +
             """(?:请|让|由)$speakerSlot(?:先|来)$takeFloor|""" +
-            """(?:^|[。？！!?；;])\s*(?:请|由)$bareName(?:回答|讲一下)(?=[。！!：:]|$)|""" +
+            """(?:^|[。？！!?；;])\s*(?:[这下]一?(?:个问题|题))?(?:请|由)$bareName(?:回答|讲一下)(?=[，,。！!：:]|$)|""" +
+            """(?:^|[。？！!?；;])\s*[这下]一?(?:个问题|题)(?:交给|留给)$bareName(?=[，,。！!：:]|$)|""" +
             """(?:^|[。？！!?；;])\s*$speakerSlot[，,]\s*[你您](?:先|来)(?:回答|发言|说说|讲讲|谈谈)|""" +
             """\b(?i:let|could|can|would) $englishGuest (?i:(?:please )?answer (?:this|the question|first)\b)|""" +
             """\b(?i:(?:this|next) question is (?:just )?for) $englishGuest|""" +
@@ -228,6 +229,11 @@ internal object TurnRouting {
             """^(?:我|(?:就)?让?[\p{IsHan}]{2,6})(?:负责|跟进|牵头|来处理)(?:吧|了)?[。！!.\s]*$|""" +
                 """^(?:已经交给[\p{IsHan}]{1,6}了|是?$participant)[。！!.\s]*$"""
         )
+    private val personalAnswer =
+        Regex(
+            """^(?:我(?:自己|负责)(主持|跟进|核实|验收|对接|处理|确认)|I can (?:handle|take|do|own) (?:it|this|that)(?: myself)?)[。！!.\s]*$""",
+            RegexOption.IGNORE_CASE,
+        )
     private val dateQuestion = Regex("""哪天|几号|周几|星期几|什么时候|何时""")
     private val dateAnswer =
         Regex(
@@ -247,6 +253,12 @@ internal object TurnRouting {
                 ownerAnswer.matches(rest.replaceFirst(verified, ""))
         )
             return true
+        val personal = personalAnswer.matchEntire(rest)
+        if (personal != null) {
+            val task = personal.groups[1]?.value
+            if (task != null && "谁" in question && task in question) return true
+            if (task == null && question.startsWith("who ", ignoreCase = true)) return true
+        }
         if (dateQuestion.containsMatchIn(question) && dateAnswer.matches(rest)) return true
         if (rest.startsWith("因为") && ("为什么" in question || "为何" in question)) return true
         if (question.contains("how ", ignoreCase = true) && durationAnswer.matches(rest)) {

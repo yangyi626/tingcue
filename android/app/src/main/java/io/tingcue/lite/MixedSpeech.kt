@@ -191,10 +191,17 @@ internal object MixedSpeech {
 // Only complete, high-confidence non-meeting acts are rejected locally. A topic word,
 // a new voice or the name of a product is never sufficient to establish the source.
 private object OutsideSpeech {
-    private val nod = Regex("""(?:嗯|哦|啊|唔|好的?|知道了|明白了|ok(?:ay)?|uhhuh|mhm|gotit)+""")
+    private val nod = Regex("""(?:嗯|哦|啊|唔|好的?|知道了|明白了?|ok(?:ay)?|uhhuh|mhm|gotit)+""")
     private val stage =
         Regex(
-            """(?:[\[【（(]\s*(?:背景音乐|音乐|噪声|杂音|掌声|笑声|静音|music|noise|applause|laughter|silence)\s*[\]】）)][\s。,，.!！]*)+""",
+            """(?:[\[【（(]\s*(?:背景音乐|音乐|噪声|杂音|掌声|笑声|静音|空调声|键盘声|风噪|电流声|(?:background )?(?:music|noise)|static|typing|applause|laughter|silence)\s*[\]】）)][\s。,，.!！]*)+""",
+            RegexOption.IGNORE_CASE,
+        )
+    // Require an explicit source tag. Merely discussing a TV commercial or hearing
+    // keyboard noise under a question says nothing about who has the floor.
+    private val sourceTag =
+        Regex(
+            """^\s*[\[【（(]\s*(?:电视(?:声|广告|播报)|旁聊|邻桌交谈|背景人声|tv (?:audio|ad|commercial)|side conversation|background speech)\s*[\]】）)]""",
             RegexOption.IGNORE_CASE,
         )
     private val gap =
@@ -232,7 +239,7 @@ private object OutsideSpeech {
         )
     private val aside =
         Regex(
-            """(?:隔壁桌|邻桌|另一桌)(?:的|在聊|在说|问|[，,])|(?:咱俩|跟你|我们俩).{0,5}私(?:下聊|聊)|旁边(?:那位|两位).{0,18}(?:游戏|吃饭|旅游|外卖)|""" +
+            """(?:隔壁桌|邻桌|另一桌)(?:的|在聊|在说|问|在(?:问|讨论|聊天)(?=[，,：: ])|[，,])|(?:咱俩|跟你|我们俩).{0,5}私(?:下聊|聊)|旁边(?:那位|两位).{0,18}(?:游戏|吃饭|旅游|外卖)|""" +
                 """\b(?:at the next table|just between us at this table)\b""",
             RegexOption.IGNORE_CASE,
         )
@@ -277,6 +284,8 @@ private object OutsideSpeech {
                 """本(?:节目由|期视频就到)|主播带你|欢迎(?:回到|来到)直播间|\b(?:this episode|our channel)\b""",
             RegexOption.IGNORE_CASE,
         )
+    private val broadcastAddress =
+        Regex("""^\s*(?:电视机前|屏幕前|直播间)的(?:各位)?(?:观众朋友|朋友|家人|宝宝)们?[，,：:！!]""")
     private val salesQuestion = Regex("""(?:还在为|想省|想抢|为.{1,12}发愁).{0,24}(?:吗|[?？])""")
     private val pitch =
         Regex(
@@ -300,6 +309,7 @@ private object OutsideSpeech {
 
     private fun outside(text: String, context: String): Boolean {
         if (discussion.containsMatchIn(text)) return false
+        if (sourceTag.containsMatchIn(text) || broadcastAddress.containsMatchIn(text)) return true
         if (phone.containsMatchIn(text) || delivery.containsMatchIn(text)) return true
         if (
             order.containsMatchIn(text) &&
