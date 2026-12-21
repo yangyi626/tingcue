@@ -160,7 +160,7 @@ internal class EarlyTranscript(
                 val pool = if (started == null) network as? ThreadPoolExecutor else null
                 if (pool != null && uploads != null) {
                     waiting = work
-                    work.queued(pool) { uploads.transfer(pool, work, this) }
+                    uploads.watchQueue(pool, work, this)
                 } else work.watch(TurnStage.ASR, token)
             }
             continuation = next
@@ -173,7 +173,9 @@ internal class EarlyTranscript(
             // amounts must still use the original PCM on the ASR pool.
             val ready =
                 try {
-                    !BudgetCheck.needsCheck(result().trim())
+                    // An ambiguous bare amount is redacted locally. Only a real
+                    // verification request needs another upload worker.
+                    !BudgetCheck.requiresSecondPass(result().trim())
                 } catch (_: Exception) {
                     false
                 }

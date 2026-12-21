@@ -16,6 +16,13 @@ import org.json.JSONObject
 /** Never keep a Call or Connection. All payloads, addresses and headers stay out of diagnostics. */
 internal class TransportTiming(private val now: () -> Long = { SystemClock.elapsedRealtime() }) :
     EventListener() {
+    // First instrumented call in this process, independent of socket reuse.
+    // A connection warm-up may already have run without this listener.
+    private companion object {
+        val firstCall = java.util.concurrent.atomic.AtomicBoolean(true)
+    }
+
+    private var firstInProcess = false
     private var started: Long? = null
     private var ended: Long? = null
     private var resolving: Long? = null
@@ -66,6 +73,7 @@ internal class TransportTiming(private val now: () -> Long = { SystemClock.elaps
             connectAttempts = 0
             failed = false
         }
+        firstInProcess = firstCall.getAndSet(false)
         started = now()
         ended = null
     }
@@ -178,6 +186,7 @@ internal class TransportTiming(private val now: () -> Long = { SystemClock.elaps
         fun duration(key: String, start: Long?, end: Long?) {
             if (start != null && end != null && end >= start) payload.put(key, end - start)
         }
+        if (started != null) payload.put("firstTrackedCall", firstInProcess)
         sentAudioMs?.let { payload.put("sentAudioMs", it) }
         reportedAudioMs?.let { payload.put("reportedAudioMs", it) }
         // No acquisition is unknown. An acquisition without connectStart is a pool

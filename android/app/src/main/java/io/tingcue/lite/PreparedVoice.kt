@@ -17,16 +17,33 @@ internal class PreparedVoice {
         val answer: String,
         val quote: String,
         val source: Source,
+        val language: String = "",
+        val scene: String = "",
     ) {
         // Each render owns fresh line instances. Withdrawal must reach a worker that
         // already got a Clip, without a lookup or holding the cache lock during I/O.
-        @Volatile
-        var withdrawn = false
-            private set
+        @Volatile private var revoked = false
+        private var render: Line? = null
+        private var turn: TurnMetrics? = null
+
+        val withdrawn: Boolean
+            get() = revoked || render?.revoked == true
 
         fun withdraw() {
-            withdrawn = true
+            revoked = true
         }
+
+        // Only the offer retains the turn. The shared render retains neither
+        // callers nor their metrics. Ordinary data-class copies carry no grant.
+        fun forTurn(metrics: TurnMetrics) =
+            copy().also {
+                it.render = this
+                it.turn = metrics
+            }
+
+        fun validFor(metrics: TurnMetrics?) = !withdrawn && (turn == null || turn === metrics)
+
+        fun uses(original: Line) = (render ?: this) === original
 
         fun quoted() = obj("question" to question, "answer" to answer, "quote" to quote)
     }
@@ -83,6 +100,8 @@ internal class PreparedVoice {
         draft: JSONObject,
         sources: List<Source>,
         personalized: Boolean = false,
+        language: String = "",
+        scene: String = "",
     ): JSONObject {
         check(epoch == ticket && draftId.isEmpty()) { "stale" }
         val questions = draft.getJSONArray("questions")
@@ -106,7 +125,7 @@ internal class PreparedVoice {
                 ) {
                     "provider"
                 }
-                Line(q, answer, quote, source)
+                Line(q, answer, quote, source, language, scene)
             }
         usedPreferences = personalized
         draftId = UUID.randomUUID().toString()
@@ -255,6 +274,7 @@ internal class PreparedVoice {
         input: JSONObject,
         refs: List<Source>,
         metrics: TurnMetrics? = null,
+        language: String = input.optString("lang"),
     ): List<Line> {
         val question = input.getString("question")
         val (available, inFlight) =
@@ -266,17 +286,27 @@ internal class PreparedVoice {
                         active.filterNot { it.finished }.map { it.line }
                 }
             }
-        val choices = offer(input, available)
+        val scene = input.optString("scene")
+        val choices =
+            offer(
+                input,
+                available.filter {
+                    (language.isEmpty() || it.language == language) &&
+                        (it.scene.isEmpty() || it.scene == scene)
+                },
+            )
         if (choices.isNotEmpty()) metrics?.mark(TurnStep.PREPARED_OFFER)
         if (inFlight.any { it in choices }) metrics?.mark(TurnStep.RENDERING_OFFER)
-        return choices
+        return if (metrics == null) choices else choices.map { it.forTurn(metrics) }
     }
 
     // The local clip is used only for the reviewed text and a still-live offer.
     // Do not strip negations, units or punctuation to increase the hit rate.
     @Synchronized
-    fun match(text: String, offered: List<Line>) =
-        clips.firstOrNull { clip -> clip.line.answer == text && offered.any { it === clip.line } }
+    fun match(text: String, offered: List<Line>): Clip? {
+        val line = offered.firstOrNull { it.answer == text && !it.withdrawn } ?: return null
+        return clips.firstOrNull { line.uses(it.line) }?.copy(line = line)
+    }
 
     // Playback worker only. Observe the exact offer again after the queue handoff.
     // Wait only if at least 100 ms of PCM has already arrived. Never publish a
@@ -291,18 +321,18 @@ internal class PreparedVoice {
         val line = offered.firstOrNull { it.answer == text } ?: return null
         val (job, version) =
             synchronized(this) {
-                if (line.withdrawn) {
+                if (!line.validFor(metrics)) {
                     request.cancel()
                     return null
                 }
                 clips
-                    .firstOrNull { it.line === line }
+                    .firstOrNull { line.uses(it.line) }
                     ?.let {
-                        return it
+                        return it.copy(line = line)
                     }
                 val active =
                     rendering.firstOrNull {
-                        it.line === line && it.started && !it.finished && it.token.receivingAudio
+                        line.uses(it.line) && it.started && !it.finished && it.token.receivingAudio
                     } ?: return null
                 active to epoch
             }
@@ -314,8 +344,10 @@ internal class PreparedVoice {
                 if (left <= 0 || job.done.await(minOf(left, 8L), TimeUnit.MILLISECONDS)) break
             }
             return synchronized(this) {
-                if (epoch != version || job.token.cancelled) request.cancel()
-                if (request.cancelled) null else clips.firstOrNull { it === job.clip }
+                if (epoch != version || job.token.cancelled || !line.validFor(metrics))
+                    request.cancel()
+                if (request.cancelled) null
+                else clips.firstOrNull { it === job.clip }?.copy(line = line)
             }
         } finally {
             metrics?.mark(TurnStep.QUOTE_RESUME)
@@ -431,7 +463,7 @@ internal class PreparedVoice {
                     java.security.MessageDigest.getInstance("SHA-256").digest(bytes),
                     android.util.Base64.NO_WRAP,
                 )
-            return Quote(ticket, Line("", first, first, source))
+            return Quote(ticket, Line("", first, first, source, lang))
         }
 
         private val vague =
