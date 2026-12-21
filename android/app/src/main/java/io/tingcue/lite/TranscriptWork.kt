@@ -203,7 +203,7 @@ internal class TranscriptQueue(
         if (stalledAt >= 0 && !pool.isShutdown && stalledAt == pool.completedTaskCount)
             return spare.execute(work, action)
         val entry = Entry(work, action)
-        if (!work.queued(pool) { transfer(pool, work, entry, action) }) return
+        if (!watchQueue(pool, work, entry, action)) return
         synchronized(waiting) {
             if (waiting.isEmpty() && submit(pool, entry)) return
             waiting.addLast(entry)
@@ -211,17 +211,59 @@ internal class TranscriptQueue(
         }
     }
 
-    fun transfer(
+    // A full set of slow ASR reads can outlast the entire reply window. Borrow
+    // the existing recovery worker for one unsent turn, without declaring the
+    // pool dead, moving work to a busy spare or shortening archive deadlines.
+    fun watchQueue(
         pool: ThreadPoolExecutor,
         work: TranscriptWork,
         task: Runnable,
         action: Runnable = task,
+    ): Boolean {
+        if (!work.queued(pool) { transfer(pool, work, task, action) }) return false
+        if (
+            backup ||
+                stage != TurnStage.ASR ||
+                pool.maximumPoolSize < 2 ||
+                pool.activeCount < pool.maximumPoolSize ||
+                route?.holding() == true
+        )
+            return true
+        val completed = pool.completedTaskCount
+        transcriptClock.schedule(
+            {
+                if (
+                    work.finished ||
+                        pool.isShutdown ||
+                        route?.holding() == true ||
+                        pool.completedTaskCount != completed ||
+                        pool.activeCount < pool.maximumPoolSize ||
+                        uploadWorker.activeCount != 0 ||
+                        uploadWorker.queue.isNotEmpty()
+                )
+                    return@schedule
+                // Both the short probe and the stall watchdog run on transcriptClock.
+                // Only successful removal transfers ownership, including early tickets.
+                transfer(pool, work, task, action, stalled = false)
+            },
+            240L,
+            TimeUnit.MILLISECONDS,
+        )
+        return true
+    }
+
+    private fun transfer(
+        pool: ThreadPoolExecutor,
+        work: TranscriptWork,
+        task: Runnable,
+        action: Runnable,
+        stalled: Boolean = true,
     ) {
         val removed =
             synchronized(waiting) { (task is Entry && waiting.remove(task)) || pool.remove(task) }
         if (!removed) return // The original worker won. Never race it with a second request.
         if (backup || pool.isShutdown) return work.fail(stage, SocketTimeoutException())
-        if (pool === executor) stalledAt = pool.completedTaskCount
+        if (stalled && pool === executor) stalledAt = pool.completedTaskCount
         spare.execute(work, action)
     }
 

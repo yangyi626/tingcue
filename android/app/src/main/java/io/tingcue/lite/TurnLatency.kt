@@ -28,6 +28,39 @@ internal object TurnLatency {
         val path = source(row)
         val result = obj("ttsPath" to path)
         val t = row.optJSONObject("timings") ?: return result
+        // Acquisition with no connect attempt suggests a pooled socket. A new
+        // connection alone does not establish that the app itself was cold.
+        val wire = row.optJSONObject("transport")
+        fun connection(stage: String) =
+            when (wire?.optJSONObject(stage)?.opt("connectAttempted")) {
+                true -> "connect"
+                false -> "pooled"
+                else -> "unknown"
+            }
+        val asrStage =
+            if (
+                t.ms("earlyAsrMs") != null &&
+                    t.ms("earlyAsrMs") == t.ms("asrStartMs") &&
+                    wire?.has("asr") != true
+            )
+                "earlyAsr"
+            else "asr"
+        result.put("asrConnection", connection(asrStage))
+        (wire?.optJSONObject(asrStage)?.opt("firstTrackedCall") as? Boolean)?.let {
+            result.put("asrWasFirstTrackedCall", it)
+        }
+        result.put("decisionConnection", connection("screen"))
+        result.put("cueConnection", connection("cue"))
+        result.put("ttsConnection", connection("tts"))
+        result.put(
+            "preparedLookup",
+            when {
+                path == "prepared" -> "hit"
+                t.ms("preparedOfferMs") == null -> "none"
+                path == "unknown" -> "unknown"
+                else -> "miss"
+            },
+        )
         fun interval(name: String, from: String, to: String) {
             val start = t.ms(from) ?: return
             val end = t.ms(to) ?: return
@@ -38,6 +71,14 @@ internal object TurnLatency {
         val confirm = t.ms("confirmedMs")?.takeIf { it >= 0 }
         val start = t.ms("asrStartMs")
         val done = t.ms("asrDoneMs")
+        if (confirm != null && done != null && (start == null || start <= done)) {
+            val input = maxOf(confirm, done)
+            result.put("inputReadyMs", input)
+            t.ms("decisionReadyMs")
+                ?.takeIf { it >= input }
+                ?.let { result.put("inputToDecisionMs", it - input) }
+        }
+        interval("sentenceToSubmitMs", "sentenceReadyMs", "ttsSubmitMs")
         if (confirm != null && start != null) {
             val queued = t.ms("asrQueuedMs")
             if (queued != null && queued <= start)

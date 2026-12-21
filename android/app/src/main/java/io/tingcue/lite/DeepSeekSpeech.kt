@@ -84,8 +84,9 @@ internal class DeepSeekSpeech(
 
     private var remoteToken: Generation? = null
     private var observer: ScheduledFuture<*>? = null
-    private var activeTurn: TurnMetrics? = null
-    private var activeText: String? = null
+    // One admission per turn, including after a replacement, stop or partial
+    // output. Weak keys retain neither past turns nor the spoken text.
+    private val admitted = java.util.WeakHashMap<TurnMetrics, Unit>()
     private var opening: CompletableFuture<AudioTrack?>? = null
 
     private fun discardOpening() {
@@ -93,16 +94,11 @@ internal class DeepSeekSpeech(
         opening = null
     }
 
-    private fun forgetOwner(delivered: Boolean = false) {
+    private fun forgetOwner() {
         discardOpening()
         observer?.cancel(false)
         observer = null
         remoteToken = null
-        // Keep just the last successful delivery until stop or a new turn.
-        if (!delivered || activeTurn == null) {
-            activeTurn = null
-            activeText = null
-        }
     }
 
     @Synchronized
@@ -166,27 +162,28 @@ internal class DeepSeekSpeech(
         replyAudio: ReplyAudio? = null,
         pickup: ((Generation, Long) -> PreparedVoice.Clip?)? = null,
         authorized: () -> Boolean = { true },
+        offer: PreparedVoice.Line? = prepared?.line,
         finished: (String?) -> Unit,
     ) {
         // A second delivery of this exact turn is not a new speaking opportunity.
         // A replay request on a later turn (or an explicit preview) still works.
-        if (metrics != null && metrics === activeTurn && activeText == text) return
+        if (metrics != null && admitted.containsKey(metrics)) return
         // An obsolete dispatch has no right to interrupt the current output.
         if (!authorized()) return
         if (
             SystemClock.elapsedRealtime() >= expiresAt ||
-                (prepared?.line?.answer == text && prepared.line.withdrawn)
+                (offer != null && (!offer.validFor(metrics) || offer.answer != text)) ||
+                (prepared != null && prepared.line !== offer)
         ) {
             finished("expired")
             return
         }
+        if (metrics != null) admitted[metrics] = Unit
         stop()
         val token = generation
         fun active() = token == generation && authorized()
         val request = Generation()
         remoteToken = request
-        activeTurn = metrics
-        activeText = text
         val submitted = SystemClock.elapsedRealtime()
         // Called with the output lock. Revoke ownership before notifying the caller.
         // A cancelled read may return much later and must not finish the turn twice.
@@ -196,28 +193,40 @@ internal class DeepSeekSpeech(
             stop()
             if (notify) finished("expired")
         }
-        if (expiresAt != Long.MAX_VALUE) {
-            observer =
-                deadlines.schedule(
-                    { synchronized(this) { if (playing == null) expire() } },
-                    (expiresAt - submitted).coerceAtLeast(0L),
-                    TimeUnit.MILLISECONDS,
-                )
-        }
+        // Cancellation must reach a blocked read even before the first packet.
+        observer =
+            deadlines.scheduleWithFixedDelay(
+                {
+                    synchronized(this) {
+                        if (
+                            remoteToken === request &&
+                                playing == null &&
+                                (!active() ||
+                                    offer?.withdrawn == true ||
+                                    SystemClock.elapsedRealtime() >= expiresAt)
+                        )
+                            expire()
+                    }
+                },
+                minOf(16L, (expiresAt - submitted).coerceAtLeast(0L)),
+                16L,
+                TimeUnit.MILLISECONDS,
+            )
         playback.execute {
             var track: AudioTrack? = null
             var response: okhttp3.Response? = null
             var ready = prepared?.takeIf { it.line.answer == text }
+            fun withdrawn() = offer?.withdrawn == true || ready?.line?.withdrawn == true
             fun checkPending() {
-                if (ready?.line?.withdrawn == true || SystemClock.elapsedRealtime() >= expiresAt)
-                    request.cancel()
+                if (withdrawn() || SystemClock.elapsedRealtime() >= expiresAt) request.cancel()
                 check(!request.cancelled) { "expired" }
             }
             fun complete(error: String?, copy: SessionVoice.Copy? = null) {
                 synchronized(this) {
                     if (!active() || remoteToken !== request) return
+                    if (withdrawn()) return expire()
                     if (copy != null) session?.played(text, copy)
-                    forgetOwner(delivered = error == null)
+                    forgetOwner()
                     finished(error)
                 }
             }
@@ -229,8 +238,13 @@ internal class DeepSeekSpeech(
                 val bundled = if (ready == null && prior == null) replyAudio?.audio(text) else null
                 if (ready == null && prior == null && bundled == null)
                     ready =
-                        pickup?.invoke(request, minOf(expiresAt, submitted + 100L))?.takeIf {
-                            it.line.answer == text
+                        pickup?.invoke(request, minOf(expiresAt, submitted + 100L))?.also {
+                            if (
+                                !it.line.validFor(metrics) ||
+                                    it.line.answer != text ||
+                                    (offer != null && it.line !== offer)
+                            )
+                                request.cancel()
                         }
                 if (!active()) return@execute
                 checkPending()
@@ -290,12 +304,12 @@ internal class DeepSeekSpeech(
                 fun observe() {
                     if (request.cancelled || playing !== sink) return
                     val expired = !announced && SystemClock.elapsedRealtime() >= expiresAt
-                    if (!active() || ready?.line?.withdrawn == true || expired) {
+                    if (!active() || withdrawn() || expired) {
                         if (expired) metrics?.mark(TurnStep.START_EXPIRED)
                         expire()
                     } else if (!announced && sink.playbackHeadPosition > onset - skip) {
+                        // Continue checking revocation while the next read is blocked.
                         announced = true
-                        observer?.cancel(false)
                         val route = runCatching { sink.routedDevice?.type }.getOrNull()
                         started(
                             when (route) {

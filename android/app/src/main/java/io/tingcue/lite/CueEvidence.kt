@@ -444,7 +444,9 @@ internal object CueEvidence {
             return if ("产品" in q || "功能" in q) "先保留用户完成任务必需的功能，其他功能暂缓。"
             else "先保留交付必需的环节，其他工作暂缓，再按风险排期。"
         }
-        return restoreExclusive(sentence, input) ?: facts.correction(sentence)
+        return restoreExclusive(sentence, input)
+            ?: facts.correction(sentence)
+            ?: facts.directAnswer(sentence)
     }
 
     // A REPLY verdict is still required by Meeting. This function can only

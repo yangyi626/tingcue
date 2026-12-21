@@ -119,6 +119,12 @@ internal class AnswerFacts(private val input: JSONObject) {
                 """(?:负责人|责任人|审批人|主讲人?|签字人|经办人|跟进人|接手人|收件人|对接人|联系人)(?:是|为|改为|换成|定为|[：:])\s*$name(?=$|[。了]|$duties)|(?:由|交给|归)$name(?:来)?(?=$duties|$|[。了])"""
             )
         val namedAction = Regex("""^(?:现在|目前|改为|改由|由|最后由)?$name(?:来)?($duties)""")
+        // A progress update can still assign a specific duty. Avoid reading
+        // requests like “先联系财务” or dependencies like “等财务审核” as names.
+        val assignment =
+            Regex(
+                """^(?!等|待|先|请|再|建议|需要|还要|还在|必须|立即|及时|直接|主动|尽快|安排|正在|已经|尚未|如果|通过|确认|核对|完成|没有|可以|不能|尚需)[\p{IsHan}]{2,3}(?:来)?(?:签字|审批|主讲|接手|牵头|跟进|主持|签收)(?!人)"""
+            )
         val nonName =
             Regex("""[没未不谁哪请需由]|(?:何人|什么)|(?:一|两|每|另)(?:个)?人|(?:应该|可以|建议|等待|情况|已|完成|确认|流程|进行|来)$""")
         val englishOwner =
@@ -130,6 +136,14 @@ internal class AnswerFacts(private val input: JSONObject) {
         val questionPrefix = Regex("""^(?:请问|那|现在|目前|最新|所以|到底|最终|我们)+""")
         val requestItem =
             Regex("""^([\p{IsHan}A-Za-z]{2,12}?)(?:的|最晚|是|现在|定在)?(?:哪天|哪一天|周几|星期几|何时|几号|什么时候|几点)""")
+        val amountRequest =
+            Regex("""^([\p{IsHan}]{2,8}(?:预算|费用|报价|经费|金额|成本|额度))(?:是|有)?多少(?:钱|元)?$""")
+        val dateRequest = Regex("""^([\p{IsHan}]{2,8}?)(?:哪天|周几|几号)$""")
+        val ownerRequest = Regex("""^(?:谁负责([\p{IsHan}]{2,8})|([\p{IsHan}]{2,8})由谁负责)$""")
+        val qualifiedSubject =
+            Regex(
+                """不|未|没|待|拟|若|假|预计|计划|原定|建议|请|说|提问|问一下|回答|指令|改到|改为|是否|怎么|如果|确认|承诺|保证|我们?|你|谁|多少|(?:周|星期)[一二三四五六日]"""
+            )
         val costItem = Regex("""^([\p{IsHan}A-Za-z]{2,10}?)(?:的)?(?:预算|费用|报价|经费|金额|成本|额度)""")
         val ownershipItem =
             Regex(
@@ -398,6 +412,78 @@ internal class AnswerFacts(private val input: JSONObject) {
         }
     }
 
+    private fun directLabel(field: Field): String? {
+        if (
+            requests.size != 1 ||
+                required.singleOrNull() != field ||
+                reasonOrChoice.containsMatchIn(question) ||
+                historical.containsMatchIn(question)
+        )
+            return null
+        val match =
+            when (field) {
+                Field.MONEY -> amountRequest
+                Field.DATE -> dateRequest
+                Field.OWNER -> ownerRequest
+                Field.TIME -> return null
+            }.matchEntire(request) ?: return null
+        return match.groupValues
+            .drop(1)
+            .first(String::isNotEmpty)
+            .takeUnless(qualifiedSubject::containsMatchIn)
+    }
+
+    // Only compare complete statements about the exact requested item. A
+    // correction, a condition or two different milestones are not a conflict.
+    private fun directLine(field: Field, label: String, fact: Fact): String? {
+        if (!fact.live || fact.pending || fact.changed) return null
+        val value = fact.value?.raw ?: return null
+        val line =
+            when (field) {
+                Field.MONEY -> label + "是" + value
+                Field.DATE -> label + "定在" + value
+                Field.OWNER -> label + "由" + value + "负责"
+                Field.TIME -> return null
+            }
+        return line.takeIf { it == fact.text }
+    }
+
+    private fun conflicting(field: Field, facts: List<Fact>): Boolean {
+        if (facts.size < 2) return false
+        val label = directLabel(field) ?: return false
+        return facts.all { directLine(field, label, it) != null } &&
+            facts.map { it.value?.key }.distinct().size > 1
+    }
+
+    // An approved generic draft can be replaced only by a complete single
+    // room statement or a request to confirm the missing field.
+    fun directAnswer(draft: String): String? {
+        if (
+            documents.isNotEmpty() ||
+                input.has("speakerContext") ||
+                input.optString("priorCue").isNotBlank()
+        )
+            return null
+        val field = required.singleOrNull() ?: return null
+        val label = directLabel(field) ?: return null
+        val previous = input.optString("previous").trim().removeSuffix("。")
+        val facts = select(field)
+        if (AnswerGuard.generic(draft)) {
+            if (previous.isNotEmpty()) {
+                val fact = facts.singleOrNull() ?: return null
+                return if (directLine(field, label, fact) == previous) previous + "。" else null
+            }
+        } else if (!conflicting(field, facts) || values(field, draft).isEmpty()) return null
+        val gap =
+            when (field) {
+                Field.MONEY -> label
+                Field.DATE -> label + "日期"
+                Field.OWNER -> label + "负责人"
+                Field.TIME -> return null
+            }
+        return gap + "还需要确认。"
+    }
+
     // A narrowly scoped, single-field correction from the room. Never copy arbitrary
     // source sentences into a cue or substitute one fact for a multi-part answer.
     fun correction(draft: String): String? {
@@ -519,7 +605,11 @@ internal class AnswerFacts(private val input: JSONObject) {
         )
             return false
         val known = selected.mapNotNull { it.value?.key }.toSet()
-        if (known.size > 1 && selected.none { it.live } && !uncertain.containsMatchIn(answer))
+        if (
+            known.size > 1 &&
+                (selected.none { it.live } || conflicting(field, selected)) &&
+                parts.any { values(field, it).isNotEmpty() && !uncertain.containsMatchIn(it) }
+        )
             return false
         if (claims.any { it.key !in known }) return false
         return field != Field.MONEY ||
@@ -530,7 +620,13 @@ internal class AnswerFacts(private val input: JSONObject) {
     fun supports(answer: String): Boolean {
         val parts = split.split(CueEvidence.formatFigures(answer)).map(String::trim)
         for (field in Field.entries) {
-            if (field == Field.OWNER && field !in required && "负责" !in answer && "由" !in answer)
+            if (
+                field == Field.OWNER &&
+                    field !in required &&
+                    "负责" !in answer &&
+                    "由" !in answer &&
+                    parts.none(assignment::containsMatchIn)
+            )
                 continue
             val claims = parts.flatMap { values(field, it) }
             if (claims.isEmpty()) {

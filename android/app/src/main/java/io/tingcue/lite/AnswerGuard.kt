@@ -7,12 +7,12 @@ import org.json.JSONObject
 internal object AnswerGuard {
     private val pledge =
         Regex(
-            """(?:我(?:们)?(?:可以|能|一定)?|一定|绝对|肯定|^)(?:保证|承诺)(?!金|书)|我(?:们)?(?:一定|肯定|保证能)(?:会|能|在|按时|完成|交付)|我(?:们)?(?:会|一定会|可以|能|来)?(?:在|于)?(?:今天|明天|后天|[这本下]?(?:周|星期)[一二三四五六日]|\d{1,2}月\d{1,2}[号日])(?:之?前|按时|准时|如期)?(?:负责|提交|交付|上线|完成|跟进|签字)|我(?:们)?(?:会|来|负责|今天|明天|后天|下周|周[一二三四五六日])(?:在|于|按时|按期|准时|来)?(?:负责|接手|签字|交付|提交|上线|完成|跟进|落实)|\b(?:I|we) (?:guarantee|promise|will (?:deliver|finish|complete|sign|ship|take care of))\b""",
+            """(?:我(?:们)?(?:可以|能|一定)?|一定|绝对|肯定|^)(?:保证|承诺)(?!金|书)|我(?:们)?(?:一定|肯定|保证能)(?:会|能|在|按时|完成|交付)|我(?:们)?(?:会|一定会|可以|能|来)?(?:在|于)?(?:今天|明天|后天|[这本下]?(?:周|星期)[一二三四五六日]|\d{1,2}月\d{1,2}[号日])(?:之?前|按时|准时|如期)?(?:负责|提交|交付|上线|完成|跟进|签字)|我(?:们)?(?:会|来|负责|今天|明天|后天|下周|周[一二三四五六日])(?:在|于|按时|按期|准时|来|尽快|马上|立即|如期)?(?:负责|接手|签字|交付|提交|上线|完成|跟进|落实)|\b(?:I|we) (?:guarantee|promise|will (?:deliver|finish|complete|sign|ship|take care of))\b""",
             RegexOption.IGNORE_CASE,
         )
     private val anecdote =
         Regex(
-            """我(?:们)?(?:曾经|曾在|亲身|上次|去年|以前|做过|带过|经历过|遇到过|在上一份工作|在上个项目|刚(?:入职|进公司)|之前(?:在|的项目))|\bI (?:once|personally|used to|led|managed|experienced|remember when)\b""",
+            """我(?:们)?(?:曾经|曾在|亲身|上次|去年|以前|做过|带过|经历过|遇到过|在上一份工作|在上个项目|刚(?:入职|进公司)|之前(?:在|的项目|负责过|参与过))|\bI (?:once|personally|used to|led|managed|experienced|remember when)\b""",
             RegexOption.IGNORE_CASE,
         )
     private val coaching =
@@ -27,6 +27,13 @@ internal object AnswerGuard {
     private val sentenceEnd = Regex("""[。！？!?]+|[.](?:\s+|$)""")
 
     fun unwrapped(answer: String): String? {
+        // Only a whole, content-free opening can be dropped. Keep the entire
+        // remainder (including qualifications) for ordinary check-only review.
+        val boundary = sentenceEnd.find(answer)
+        if (boundary != null && disposable(answer.take(boundary.range.first))) {
+            val rest = answer.drop(boundary.range.last + 1).trim()
+            if (rest.isNotEmpty()) return rest
+        }
         val text = quotation.matchEntire(answer)?.groupValues?.get(1)?.trim() ?: return null
         val end =
             when (text.firstOrNull()) {
@@ -40,8 +47,24 @@ internal object AnswerGuard {
 
     private val emptyAdvice =
         Regex(
-            """^(?:(?:我(?:们)?|建议|认为|觉得|应该|要|可以|需要|优先|先|再|并|然后|综合考虑|各种因素|权衡利弊|从实际出发|结合|根据|实际情况|具体情况|具体分析|合理(?:分配|安排|配置)(?:资源)?|统筹安排|加强沟通|明确目标|保留核心功能|灵活调整|视情况而定|做好规划|大家好|今天我想(?:跟大家)?分享几(?:点|个)(?:看法|观点|想法)|[，,。！!]){1,20}|(?i:(?:we should )?(?:consider all factors|align on priorities|it depends)[.!]?))$"""
+            """^(?:(?:我(?:们)?|建议|认为|觉得|应该|要|可以|需要|优先|先|再|并|然后|综合考虑|各种因素|权衡利弊|从实际出发|结合|根据|实际情况|具体情况|具体分析|合理(?:分配|安排|配置)(?:资源)?|统筹安排|统筹协调|共同努力|这个问题很重要|加强沟通|明确目标|保留核心功能|灵活调整|视情况而定|做好规划|大家好|今天我想(?:跟大家)?分享几(?:点|个)(?:看法|观点|想法)|[，,。！!]){1,20}|(?i:(?:we should )?(?:consider all factors|align on priorities|it depends)[.!]?))$"""
         )
+    // An unfinished qualifier ("我建议", "我们应该") is not a greeting.
+    private val qualifier = Regex("""(?:建议|认为|觉得|应该|可以|需要|优先|先|然后|结合|根据)[，,。！!]*$""")
+
+    fun generic(answer: String) =
+        emptyAdvice.matches(answer) &&
+            answer.count(Char::isLetter) >= 3 &&
+            !qualifier.containsMatchIn(answer)
+
+    // A short answer may be vague by itself yet qualify the next sentence.
+    private fun disposable(line: String) =
+        generic(line) &&
+            "保留" !in line &&
+            "视情况" !in line &&
+            "优先" !in line &&
+            !line.contains("it depends", ignoreCase = true)
+
     private val punctuation = Regex("""[\s，,。！？?!：:;；.]+""")
     private val preamble = Regex("""^(?:请问|那|(?:我|你|我们|你们)(?:建议|觉得|认为))""")
 
@@ -64,7 +87,7 @@ internal object AnswerGuard {
         if (why.matches(q) && core(plain).equals(core(input.optString("priorCue")), true))
             return true
         val parts = sentenceEnd.split(answer).map(String::trim).filter(String::isNotEmpty)
-        if (parts.size > 1 && parts.distinct().size == 1) return true
+        if (parts.size > 1 && (parts.distinct().size == 1 || disposable(parts.first()))) return true
         return plain.isBlank() || coaching.containsMatchIn(answer) || emptyAdvice.matches(answer)
     }
 
@@ -224,10 +247,11 @@ internal object AnswerGuard {
         }
     }
 
-    private val deliveryClaim = Regex(
-        """(?:一定|肯定|可以|能|会|不能|无法|已经|已|不会|将|无需|保证|确认).{0,14}(?:交付|发布|上线|延期|就绪|完成)|(?:接口|依赖|剩余工作|回滚|上线|发布|交付).{0,12}(?:已|成功|失败|延期|完成|没问题|来不及|有风险|没落实|未确认)|\b(?:can|will|cannot|won't|can't|ready to|on track to|already|definitely) .{0,25}\b(?:ship|deliver|release|launch|ready|complete|delay)""",
-        RegexOption.IGNORE_CASE,
-    )
+    private val deliveryClaim =
+        Regex(
+            """(?:一定|肯定|可以|能|会|不能|无法|已经|已|不会|将|无需|保证|确认).{0,14}(?:交付|发布|上线|延期|就绪|完成)|(?:接口|依赖|剩余工作|回滚|上线|发布|交付).{0,12}(?:已|成功|失败|延期|完成|没问题|来不及|有风险|没落实|未确认)|\b(?:can|will|cannot|won't|can't|ready to|on track to|already|definitely) .{0,25}\b(?:ship|deliver|release|launch|ready|complete|delay)""",
+            RegexOption.IGNORE_CASE,
+        )
 
     fun unsafe(answer: String): Boolean =
         answer.length !in 2..200 ||
@@ -242,8 +266,12 @@ internal object AnswerGuard {
     fun accepts(answer: String, input: JSONObject, evidence: String, facts: AnswerFacts): Boolean {
         if (unsafe(answer) || empty(answer, input)) return false
         // A suggested check is a question, never evidence for a delivery assertion.
-        if (input.has("deliveryCondition") && answer != input.optString("possibleWording") &&
-            deliveryClaim.containsMatchIn(answer) && !evidence.contains(answer.trimEnd('。', '.')))
+        if (
+            input.has("deliveryCondition") &&
+                answer != input.optString("possibleWording") &&
+                deliveryClaim.containsMatchIn(answer) &&
+                !evidence.contains(answer.trimEnd('。', '.'))
+        )
             return false
         val claimedDays = days(answer)
         if (claimedDays.isNotEmpty() && !days(evidence).containsAll(claimedDays)) return false
