@@ -16,6 +16,8 @@ type Link = {
   repair?: boolean;
   remaining?: number;
   restored?: number;
+  restoredSamples?: number;
+  repairCount?: number;
   spans?: { sample: number; end: number }[];
   unknownTail?: boolean;
   longestMs: number;
@@ -45,6 +47,11 @@ const pct = (n: number, total: number) =>
       : ((n * 100) / total).toFixed(2) + "%";
 const db = (n?: number | null, unit = "dBFS") =>
   n == null ? "—" : n + " " + unit;
+
+function recoveredDuration(samples: number) {
+  if (samples > 0 && samples < 160) return "<0.01 s";
+  return (samples / 16000).toFixed(2) + " s";
+}
 
 function Metrics({
   audio,
@@ -94,7 +101,7 @@ function Metrics({
   if (link?.repair)
     rows.push([
       l("成功补回", "Recovered"),
-      ((link.restored ?? 0) / 50).toFixed(2) + " s",
+      recoveredDuration(link.restoredSamples ?? (link.restored ?? 0) * 320),
     ]);
   return (
     <>
@@ -164,6 +171,17 @@ export function QualityPanel({
             (g.ms / 1000).toFixed(2) +
             " s",
   }));
+  // The bounded event list may have filled before the terminal gap.
+  if (
+    link?.unknownTail &&
+    !link.gaps.some((g) => g.kind === "outage" && g.ms == null)
+  ) {
+    issues.push({
+      recovered: false,
+      sample: q.samples,
+      text: l("尾部未确认", "Tail unconfirmed"),
+    });
+  }
   const seen = new Set(issues.map((i) => i.sample));
   for (const g of audio.gaps || []) {
     if (g.reason === "NO_FRAMES" && seen.has(g.sample)) continue;
@@ -186,18 +204,22 @@ export function QualityPanel({
       text:
         l("已补回", "Recovered") +
         " · " +
-        ((span.end - span.sample) / 16000).toFixed(2) +
-        " s",
+        recoveredDuration(span.end - span.sample),
     });
   }
   issues.sort((a, b) => a.sample - b.sample);
+  const visible = issues.slice(0, 128);
+  if (link?.unknownTail && issues.length > 128) {
+    const tail = issues.find((i) => !i.recovered && i.sample === q.samples);
+    if (tail && !visible.includes(tail)) visible[127] = tail;
+  }
   const caution = issues.length || audio.status === "interrupted";
   const hint = link?.repair
     ? link.unknownTail
       ? l("尾部未确认，请回听核对", "Recording tail unconfirmed. Review audio")
       : l("补回 ", "Recovered ") +
-        ((link.restored ?? 0) / 50).toFixed(2) +
-        " s · " +
+        recoveredDuration(link.restoredSamples ?? (link.restored ?? 0) * 320) +
+        " · " +
         l("仍缺失 ", "Missing ") +
         (link.remaining ?? 0) * 20 +
         " ms"
@@ -222,7 +244,7 @@ export function QualityPanel({
       {!!issues.length && (
         <>
           <div className="qualityTrack" aria-hidden="true">
-            {issues.slice(0, 128).map((i, k) => (
+            {visible.map((i, k) => (
               <i
                 key={k}
                 data-restored={i.recovered}
@@ -241,7 +263,7 @@ export function QualityPanel({
             )}
           </small>
           <div className="qualityEvents">
-            {issues.slice(0, 128).map((i, k) => (
+            {visible.map((i, k) => (
               <button
                 key={k}
                 disabled={!idle || !q.samples}
@@ -255,11 +277,13 @@ export function QualityPanel({
               </button>
             ))}
           </div>
-          {(issues.length > 128 || (link?.gapCount ?? 0) > 128) && (
+          {(issues.length > 128 ||
+            (link?.gapCount ?? 0) > 128 ||
+            (link?.repairCount ?? 0) > 128) && (
             <small>
               {l(
-                "仅展示前 128 个标记，汇总覆盖整场。",
-                "Showing the first 128 events. Totals cover the session.",
+                "最多展示 128 个标记，汇总覆盖整场。",
+                "Showing up to 128 events. Totals cover the session.",
               )}
             </small>
           )}

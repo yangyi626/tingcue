@@ -4,7 +4,7 @@ import struct
 import sys
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from verify import Board, KEY
+from verify import Board, KEY, RAM, verify_stream
 
 
 class RepairBoard(Board):
@@ -12,8 +12,8 @@ class RepairBoard(Board):
         super().__init__(path, bytes(14))
         self.connect()
 
-    def connect(self):
-        self.hello = bytes(1) + os.urandom(11) + b"\x02\x01"
+    def connect(self, capability=3):
+        self.hello = bytes(1) + os.urandom(11) + bytes([2, capability])
         self.cpu.mem_write(self.buf + 16, self.hello)
         assert self.call("repair_open", self.buf, self.buf + 16)
 
@@ -22,8 +22,8 @@ class RepairBoard(Board):
         self.cpu.mem_write(self.buf + 64, data)
         return self.call("repair_command", self.buf + 64, now)
 
-    def sample(self):
-        self.call("repair_sample", self.buf + 256)
+    def sample(self, count=320, now=0):
+        self.call("repair_sample", self.buf + 256, count, now)
 
     def packet(self):
         if self.call("repair_output", self.buf + 1024):
@@ -48,6 +48,8 @@ def verify(path):
             assert raw[8] == 1
         return raw[5:]
 
+    board.sample()
+    assert board.packet() is None
     first = command(1, 0, 0)
     assert board.command(first, 0) == 1
     assert board.command(first, 1) == 0
@@ -82,15 +84,113 @@ def verify(path):
     read(3,292)
     assert board.packet() is None
     assert board.command(command(3,6,292),6500) == 0
-    assert board.command(command(5,6,292),6510) == 5
+    # A retry uses a fresh transport counter and must not extend the drain deadline.
+    assert board.command(command(4,6,292),6510) == 4
+    read(3,292)
+    assert board.call("repair_expired", 9400)
+    assert board.command(command(5,7,292),6520) == 5
+    assert not board.call("repair_active")
     board.call("repair_clear")
     assert not board.call("repair_active")
     board.connect()
     assert board.command(command(2,0,0),7000) == 0
     assert board.command(command(1,0,0),7000) == 1
     assert not board.command(command(3,1,0),10900)
+    board.sample(now=10900)
+    assert board.packet() is None
     print("PASS ARM: lease, stream isolation, resume, priority, wrap, stop, purge")
+
+    def start():
+        board.call("repair_clear")
+        board.connect()
+        assert board.command(command(1, 0, 0), 0) == 1
+
+    board.call("repair_clear")
+    board.connect(capability=1)
+    assert board.command(command(1, 0, 0), 0) == 1
+    board.sample(now=20)
+    read(1, 0)
+    assert board.command(command(4, 1, 0), 30) == 4
+    read(2, 0)
+    read(3, 1)
+    print("PASS ARM: legacy V2 control and original full-frame layout")
+
+    for valid in (1, 159, 160, 319):
+        start()
+        board.sample(valid, 10)
+        prefix = read(4, valid << 21)
+        assert board.packet() is None
+        assert board.command(command(4, 1, 0), 15) == 4
+        board.sample(now=16)
+        assert read(2, valid << 21) == prefix
+        assert struct.unpack_from("<I", read(3, 1))[0] == valid
+        assert not board.packet()
+    start()
+    board.sample(160, 10)
+    prefix = read(4, 160 << 21)
+    board.sample(160, 20)
+    assert read(1, 0)[:83] == prefix[:83]
+    board.sample(now=40)
+    read(1, 1)
+    assert not board.command(command(3, 1, (4 << 21) | 2), 50)
+    assert board.command(command(3, 1, (1 << 21) | 1), 60) == 3
+    read(2, 1)
+    # An older range request cannot roll a durable ACK back.
+    assert board.command(command(3, 2, 0), 70) == 3
+    read(2, 1)
+    assert not board.packet()
+    # Power loss starts with fresh RAM. RESUME never acts as START.
+    board = RepairBoard(path)
+    assert not board.command(command(2, 0, 0), 100)
+    board.sample(now=120)
+    assert not board.packet()
+    print("PASS ARM: 4 partial tails, full replacement, durable ACK, power cycle")
+
+    for gap in (0, 1, 50, 100, 199, 200, 201, 750):
+        start()
+        for i in range(gap + 1):
+            if i and i % 25 == 0:
+                assert board.command(command(3, i // 25, 0), i * 20) == 3
+            board.cpu.mem_write(board.buf + 256, struct.pack("<h", i))
+            board.sample(now=i * 20)
+        assert struct.unpack_from("<h", read(1, gap))[0] == gap
+        assert board.command(command(4, gap // 25 + 1, 0), gap * 20 + 5) == 4
+        for i in range(max(0, gap - 199), gap + 1):
+            assert struct.unpack_from("<h", read(2, i))[0] == i
+        assert struct.unpack_from("<I", read(3, gap + 1))[0] == 320
+        assert not board.packet()
+        start()
+        board.call("repair_detach")
+        for i in range(gap):
+            board.sample(now=(i + 1) * 20)
+        board.connect()
+        result = board.command(command(2, 0, 0), gap * 20)
+        if gap >= 195:
+            assert result == 0 and board.call("repair_expired", gap * 20)
+            assert board.packet() is None
+        else:
+            assert result == 2
+            for i in range(gap):
+                read(2, i)
+            assert not board.packet()
+    print("PASS ARM: 8 notification loss + 8 disconnect windows (3900 ms cutoff)")
+
+    for frames in (1495, 1500, 1505):
+        start()
+        for i in range(frames):
+            if i and i % 25 == 0:
+                assert board.command(command(3, i // 25, i), i * 20) == 3
+            board.sample(160, i * 20 + 10)
+            board.sample(160, i * 20 + 20)
+            read(1, i)
+        assert board.command(command(4, (frames - 1) // 25 + 1, frames), frames * 20) == 4
+        assert struct.unpack_from("<I", read(3, frames))[0] == 320
+        assert not board.packet()
+    used = board.symbols["bss_end"] - RAM
+    print("PASS ARM: 29.9/30.0/30.1 s; static", used, "remaining incl stack", 65536 - used)
 
 
 if __name__ == "__main__":
+    verify_stream(sys.argv[1], False)
+    verify_stream(sys.argv[1], True)
     verify(sys.argv[1])

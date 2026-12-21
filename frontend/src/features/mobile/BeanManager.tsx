@@ -13,6 +13,8 @@ type Status = {
   levels: number[];
   repair?: boolean;
   restored?: number;
+  restoredSamples?: number;
+  pending?: number;
   received: number;
   lost: number;
   rssi: number | null;
@@ -86,6 +88,8 @@ function status(l: Localize, st?: Status) {
   if (st?.state !== "streaming") return l("已配对 · 待机", "Paired · Idle");
   if (st.mode === "tone") return l("正在自检", "Testing link");
   if (st.mode === "mic") return l("麦克风测试中", "Testing mic");
+  if (st.repair && st.pending)
+    return l("正在收音并补回缺帧", "Recording and recovering gaps");
   return l("正在收音", "Recording");
 }
 export function BeanLive({
@@ -130,7 +134,9 @@ export function BeanLive({
               {signal(st)} · {l("丢包", "Loss")} {loss(st)}
               {st.repair &&
                 l(" · 已补回 ", " · Recovered ") +
-                  ((st.restored ?? 0) / 50).toFixed(2) +
+                  (
+                    (st.restoredSamples ?? (st.restored ?? 0) * 320) / 16000
+                  ).toFixed(2) +
                   " s"}
               {st.retries > 0 && l(" · 已重连", " · Reconnected")}
             </small>

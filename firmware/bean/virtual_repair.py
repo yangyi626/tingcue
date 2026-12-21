@@ -56,7 +56,7 @@ async def main():
                 raise RuntimeError("lease expired")
             if not i % 2 and not stopped:
                 board.cpu.mem_write(board.buf + 256, struct.pack("<h", seq))
-                board.sample()
+                board.sample(now=now())
                 seq += 1
             if seq == 104 and connection:
                 await connection.disconnect()

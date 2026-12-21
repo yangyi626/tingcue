@@ -398,11 +398,21 @@ class Capture(
         r?.release()
     }
 
-    fun run(recordOnly: Boolean = false, bean: Boolean = false, repair: Boolean = false) {
-        check(!repair || (recordOnly && bean)) { "beanMode" }
+    fun run(recordOnly: Boolean = false, bean: Boolean = false, repair: Boolean = false) =
+        runInput(recordOnly, bean, repair, null)
+
+    // Integration only. The caller owns this recording's writer and a single-use consent.
+    // Public run() cannot opt a live meeting into repair.
+    internal fun runRetainedBean(recordOnly: Boolean, consent: Boolean, index: BeanIndex) {
+        check(consent && retain != null && !index.revoked) { "beanMode" }
+        runInput(recordOnly, true, true, index)
+    }
+
+    private fun runInput(recordOnly: Boolean, bean: Boolean, repair: Boolean, index: BeanIndex?) {
+        check(!repair || (bean && retain != null && (recordOnly || index != null))) { "beanMode" }
         // Keep reading and archiving while the decoder flushes a turn or loads its VAD.
         // Stamp at capture time so decoder backlog is included in reported latency.
-        val frames = if (recordOnly) null else InputFrames(retain)
+        val frames = if (recordOnly) null else InputFrames(if (repair) null else retain)
         val watchdog = InputWatchdog()
         val signal = ReopenSignal(events::signalAfterReopen)
         val reader = FutureTask {
@@ -441,12 +451,29 @@ class Capture(
                     }
                     val reconnect = app.settings.getBoolean("beanReconnect", true)
                     check(!repair || reconnect) { "beanMode" }
-                    val archive = if (repair) BeanRepair(app.beanMonitor, gap, consume) else null
+                    val archive =
+                        when {
+                            !repair -> null
+                            frames == null -> BeanRepair(app.beanMonitor, gap, index, write = consume)
+                            else -> {
+                                val live =
+                                    BeanLive(
+                                        frames::cut,
+                                        { stopped || index?.revoked == true },
+                                        consume,
+                                    )
+                                // Only live originals enter InputFrames. The archive has its own
+                                // clock, gaps and retention callback, including after local stop.
+                                BeanRepair(app.beanMonitor, {}, index, live) { pcm, _ ->
+                                    checkNotNull(retain)(pcm, pcm.size)
+                                }
+                            }
+                        }
                     try {
                         runBeanSession(
                             app.beanMonitor,
                             reconnect,
-                            { stopped },
+                            { stopped || archive?.revoked == true },
                             if (archive == null) gap else ({}),
                         ) { cancel, verified ->
                             BeanInput(context, cancel)
@@ -460,7 +487,11 @@ class Capture(
                                 )
                         }
                     } finally {
-                        archive?.finish()
+                        try {
+                            archive?.finish()
+                        } finally {
+                            if (archive != null) app.beanMonitor.finish()
+                        }
                     }
                     return@FutureTask
                 }

@@ -68,24 +68,28 @@ class Board:
         return bytes(self.cpu.mem_read(self.buf + 1024, 184))
 
 
+def verify_stream(path, live):
+    hello = bytes(range(12)) + bytes([1, int(live)])
+    b = Board(path, hello)
+    nonce = bytes([128]) + bytes(11)
+    aes = AESGCM(KEY)
+    proof = nonce + aes.encrypt(nonce, b"", hello) + hello[-1:]
+    assert not b.auth(proof[:14] + bytes([proof[14] ^ 1]) + proof[15:])
+    b.call("forget")
+    assert not b.auth(proof[:-1] + bytes([proof[-1] ^ 1]))
+    b.call("forget")
+    assert b.auth(proof)
+    for i in range(301):
+        packet = b.packet(i)
+        assert packet[:4] == struct.pack("<I", i)
+        iv = hello[:8] + struct.pack(
+            "<I", i ^ int.from_bytes(hello[8:12], "little")
+        )
+        raw = aes.decrypt(iv, packet[4:], hello)
+        assert len(raw) == 164 and raw[3] == 1 and raw[2] <= 88
+    print("PASS ARM challenge, rejection and 301 authenticated frames")
+
+
 if __name__ == "__main__":
     for path in sys.argv[1:]:
-        hello = bytes(range(12)) + bytes([1, int(path.endswith("1"))])
-        b = Board(path, hello)
-        nonce = bytes([128]) + bytes(11)
-        aes = AESGCM(KEY)
-        proof = nonce + aes.encrypt(nonce, b"", hello) + hello[-1:]
-        assert not b.auth(proof[:14] + bytes([proof[14] ^ 1]) + proof[15:])
-        b.call("forget")
-        assert not b.auth(proof[:-1] + bytes([proof[-1] ^ 1]))
-        b.call("forget")
-        assert b.auth(proof)
-        for i in range(301):
-            packet = b.packet(i)
-            assert packet[:4] == struct.pack("<I", i)
-            iv = hello[:8] + struct.pack(
-                "<I", i ^ int.from_bytes(hello[8:12], "little")
-            )
-            raw = aes.decrypt(iv, packet[4:], hello)
-            assert len(raw) == 164 and raw[3] == 1 and raw[2] <= 88
-        print("PASS ARM challenge, rejection and 301 authenticated frames")
+        verify_stream(path, path.endswith("1"))

@@ -33,6 +33,8 @@ internal class BeanMonitor {
     private var repair = false
     private var repairs = JSONArray()
     private var restored = 0
+    private var restoredSamples = 0
+    private var repairCount = 0
     private var remaining = 0
     private var unknownTail = false
 
@@ -45,16 +47,19 @@ internal class BeanMonitor {
     }
 
     @Synchronized
-    fun repaired(sample: Long, frame: Int) {
+    fun repaired(sample: Long, frame: Int, valid: Int = 320) {
+        restoredSamples += valid
         restored++
         val last = repairs.optJSONObject(repairs.length() - 1)
         if (last != null && last.getLong("end") == sample && last.getInt("next") == frame) {
-            last.put("end", sample + 320).put("next", frame + 1)
-        } else if (repairs.length() < 128) {
+            last.put("end", sample + valid).put("next", frame + 1)
+        } else {
+            repairCount++
+            if (repairs.length() >= 128) return
             repairs.put(
                 obj(
                     "sample" to sample,
-                    "end" to sample + 320,
+                    "end" to sample + valid,
                     "first" to frame,
                     "next" to frame + 1,
                 )
@@ -102,6 +107,9 @@ internal class BeanMonitor {
             "gapCount" to gapCount,
             "repair" to repair,
             "restored" to restored,
+            "restoredSamples" to restoredSamples,
+            "repairCount" to repairCount,
+            "pending" to (lost - restored - remaining).coerceAtLeast(0),
             "spans" to JSONArray(repairs.toString()),
             "remaining" to remaining,
             "unknownTail" to unknownTail,
@@ -127,6 +135,8 @@ internal class BeanMonitor {
         gapCount = 0
         repair = false
         restored = 0
+        restoredSamples = 0
+        repairCount = 0
         repairs = JSONArray()
         remaining = 0
         unknownTail = false
@@ -208,6 +218,9 @@ internal class BeanMonitor {
             "state" to state,
             "repair" to repair,
             "restored" to restored,
+            "restoredSamples" to restoredSamples,
+            "repairCount" to repairCount,
+            "pending" to (lost - restored - remaining).coerceAtLeast(0),
             "mode" to mode,
             "result" to result,
             "received" to received,
