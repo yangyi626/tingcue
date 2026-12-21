@@ -24,29 +24,41 @@ internal object MediaTranscript {
     ): String {
         val output = StringBuilder()
         decode(fd, start, length, progress::checkActive) { input ->
-            val duration = input.getLong(MediaFormat.KEY_DURATION)
-            require(duration in 1..maxSeconds * 1000000L) { "mediaDuration" }
-            val secs = ((duration + 999999) / 1000000).toInt()
-            val parts = (secs + seconds - 1) / seconds
-            progress.authorizeMedia(secs, parts)
-            var part = 0
-            SpeechChunks(seconds, parts) { pcm ->
-                val time = part * seconds
-                val text =
-                    try {
-                        progress.segment(++part) { token -> transcribe(pcm, token).trim() }
-                    } finally {
-                        pcm.fill(0)
-                    }
-                if (text.isNotBlank()) {
-                    output
-                        .append(String.format(Locale.ROOT, "[%02d:%02d] ", time / 60, time % 60))
-                        .appendLine(text)
-                }
-            }
+            segments(input.getLong(MediaFormat.KEY_DURATION), progress, output, transcribe)
         }
         require(output.isNotBlank()) { "noSpeech" }
         return output.toString().trim()
+    }
+
+    internal fun audioTrack(count: Int, mime: (Int) -> String?): Int =
+        (0 until count).firstOrNull { mime(it)?.startsWith("audio/") == true } ?: error("noAudio")
+
+    internal fun segments(
+        duration: Long,
+        progress: FileImport,
+        output: StringBuilder,
+        transcribe: (ByteArray, Generation) -> String,
+    ): SpeechChunks {
+        require(duration in 1..maxSeconds * 1000000L) { "mediaDuration" }
+        val secs = ((duration + 999999) / 1000000).toInt()
+        val parts = (secs + seconds - 1) / seconds
+        progress.authorizeMedia(secs, parts)
+        var part = 0
+        return SpeechChunks(seconds, parts) { pcm ->
+            val time = part * seconds
+            val text =
+                try {
+                    progress.segment(++part) { token -> transcribe(pcm, token).trim() }
+                } finally {
+                    pcm.fill(0)
+                }
+            require('\u0000' !in text && text.length <= 25000) { "mediaFailed" }
+            if (text.isNotBlank()) {
+                output
+                    .append(String.format(Locale.ROOT, "[%02d:%02d] ", time / 60, time % 60))
+                    .appendLine(text.replace(Regex("""[\r\n]+"""), " "))
+            }
+        }
     }
 
     // A saved segment is already bounded by the local recorder. Never read a caller-supplied path.
@@ -80,12 +92,9 @@ internal object MediaTranscript {
             if (length < 0) extractor.setDataSource(fd)
             else extractor.setDataSource(fd, start, length)
             val index =
-                (0 until extractor.trackCount).firstOrNull {
-                    extractor
-                        .getTrackFormat(it)
-                        .getString(MediaFormat.KEY_MIME)
-                        ?.startsWith("audio/") == true
-                } ?: error("noAudio")
+                audioTrack(extractor.trackCount) {
+                    extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)
+                }
             extractor.selectTrack(index)
             val input = extractor.getTrackFormat(index)
             val audio = prepare(input)
@@ -162,6 +171,7 @@ internal class SpeechChunks(
     private val size = seconds * 32000
     // AAC may include a short padded tail. Keep it in the last authorized request.
     private val bytes = ByteBuffer.allocate(size + 32000).order(ByteOrder.LITTLE_ENDIAN)
+    private var sampleRate = 0
     private var weight = 0
     private var sum = 0L
 
@@ -171,6 +181,9 @@ internal class SpeechChunks(
         ) {
             "mediaFailed"
         }
+        // A fractional sample cannot be carried over to a different time base.
+        require(sampleRate == 0 || rate == sampleRate) { "mediaFailed" }
+        sampleRate = rate
         input.order(ByteOrder.LITTLE_ENDIAN)
         while (input.hasRemaining()) {
             var value = 0

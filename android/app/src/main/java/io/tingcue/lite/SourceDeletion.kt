@@ -67,6 +67,13 @@ internal class SourceDeletion(
                 .put("pinned", id == pinned)
                 .put("diagnostics", count("SELECT count(*) FROM diagnostic_report WHERE meeting=?"))
                 .put("turns", count("SELECT count(*) FROM turns WHERE meeting=? AND role='room'"))
+                .put(
+                    "insights",
+                    count(
+                        """SELECT count(*) FROM file_insights i
+                    WHERE i.doc=?1 OR i.doc IN (SELECT doc FROM recording_notes WHERE meeting=?1)"""
+                    ),
+                )
                 .put("versions", count("SELECT count(*) FROM doc_history WHERE doc=?"))
                 .put(
                     "drafts",
@@ -79,7 +86,9 @@ internal class SourceDeletion(
                 .put(
                     "pending",
                     count("SELECT count(*) FROM style_candidates WHERE doc=?") +
-                        count("SELECT count(*) FROM skill_proof p JOIN learning_job j ON p.job=j.id WHERE j.doc=?") +
+                        count(
+                            "SELECT count(*) FROM skill_proof p JOIN learning_job j ON p.job=j.id WHERE j.doc=?"
+                        ) +
                         count(
                             "SELECT count(*) FROM memory_source s JOIN personal_memory m ON s.item=m.id WHERE s.doc=? AND m.status='pending' AND $losesSupport"
                         ),

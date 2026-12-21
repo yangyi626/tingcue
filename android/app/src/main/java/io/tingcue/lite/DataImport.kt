@@ -25,7 +25,8 @@ internal fun dataFormat(name: String, type: String?) =
 // Validate without converting large integers to doubles or reserializing the evidence.
 internal fun validateData(text: String, format: String) {
     if (format != "json") {
-        require(text.contains(if (format == "tsv") '\t' else ',')) { "dataInvalid" }
+        require(format == "csv" || format == "tsv") { "dataInvalid" }
+        validateTable(text, if (format == "tsv") '\t' else ',')
         return
     }
     try {
@@ -62,4 +63,50 @@ internal fun validateData(text: String, format: String) {
     } catch (_: Exception) {
         error("dataInvalid")
     }
+}
+
+// Validate records in place so quoted newlines, escaped quotes, precision and offsets survive.
+private fun validateTable(text: String, separator: Char) {
+    var width = 0
+    var columns = 1
+    var quoted = false
+    var closed = false
+    var fieldStart = true
+    var hasData = false
+    var i = 0
+    while (i <= text.length) {
+        val c = text.getOrNull(i++) ?: '\n'
+        if (quoted) {
+            if (!c.isWhitespace() && c != '"') hasData = true
+            if (c == '"') {
+                if (text.getOrNull(i) == '"') i++
+                else {
+                    quoted = false
+                    closed = true
+                }
+            }
+            continue
+        }
+        when (c) {
+            separator -> columns++
+            '\r',
+            '\n' -> {
+                if (columns > 1 || !fieldStart) {
+                    if (width == 0) width = columns
+                    require(width > 1 && columns == width) { "dataInvalid" }
+                }
+                columns = 1
+            }
+            else -> {
+                require(!closed && (c != '"' || fieldStart)) { "dataInvalid" }
+                quoted = c == '"'
+                fieldStart = false
+                if (!c.isWhitespace() && !quoted) hasData = true
+                continue
+            }
+        }
+        fieldStart = true
+        closed = false
+    }
+    require(!quoted && width > 1 && hasData) { "dataInvalid" }
 }

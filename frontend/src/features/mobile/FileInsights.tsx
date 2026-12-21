@@ -14,6 +14,7 @@ import "./file-insights.css";
 export type Insight = Logic & {
   statement: string;
   quote: string;
+  stamp?: string;
   offset: number;
   page: number;
   chunk: number;
@@ -60,11 +61,12 @@ export function FileInsights({
     ? l("重新提炼", "Extract again")
     : l("提炼知识", "Extract insights");
   const origin = (item: Insight) =>
-    recordingStamp
+    item.stamp ??
+    (recordingStamp
       ? (recordingStamp(item.offset) ?? l("原文", "Source"))
       : pdf || item.page > 1
         ? l("第 " + item.page + " 页", "Page " + item.page)
-        : l("原文", "Source");
+        : l("原文", "Source"));
   function cancel() {
     const ticket = pending.current;
     pending.current = "";
@@ -258,7 +260,7 @@ export function FileInsights({
                   <span className="insightCopy" id={"insight-" + i}>
                     {item.statement}
                     <LogicDetails item={item} l={l} />
-                    {(recordingStamp || pdf || item.page > 1) && (
+                    {(item.stamp || recordingStamp || pdf || item.page > 1) && (
                       <small>{origin(item)}</small>
                     )}
                   </span>

@@ -259,3 +259,42 @@
 .mobileApp .modeSwitch + .mobileCue .readyIntro {
   padding-block: 0;
 }
+
+.mobileApp .km input[type="search"] {
+  min-width: 0;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #cfdbef;
+  background: #fff;
+  border-radius: 14px;
+  color: var(--ink);
+  font-size: 16px;
+}
+.kmStatus {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 6px;
+  color: #576780;
+}
+.kmStatus[data-state="correction"] {
+  color: #007165;
+}
+.kmStatus[data-state="conflict"] {
+  color: #9a4700;
+}
+.kmFact .kmLink span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+.kmFact .kmLink small {
+  display: block;
+  color: #526788;
+  font-size: 12px;
+  margin-top: 3px;
+}
+.kmCanvas,
+.kmCaption,
+.sourceHistory article {
+  overflow-wrap: anywhere;
+}

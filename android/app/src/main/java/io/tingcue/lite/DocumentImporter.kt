@@ -32,6 +32,7 @@ internal fun Library.importDocument(
     val pages =
         when {
             pdf -> readPdf(bytes, progress)
+            name.endsWith(".pdf", true) || type == "application/pdf" -> error("fileType")
             format != null || markdown || name.endsWith(".txt", true) || type == "text/plain" -> {
                 val text =
                     try {
@@ -89,16 +90,23 @@ private fun Library.readPdf(bytes: ByteArray, progress: FileImport): List<String
         for (index in scans) {
             val embedded = pages[index]
             val found = progress.recognize(index + 1) { reader.page(index) }
-            val text =
-                when {
-                    found.isBlank() || embedded.contains(found) -> embedded
-                    embedded.isBlank() || found.contains(embedded.trim()) -> found
-                    else -> embedded.trim() + "\n" + found
-                }
+            val text = mergeScanPage(embedded, found)
             chars += text.length - embedded.length
             require(chars <= 2_000_000) { "fileLarge" }
             pages[index] = text
         }
     }
     return pages
+}
+
+// A selectable page number "2" is not already represented by "2026" in OCR text.
+internal fun mergeScanPage(embedded: String, found: String): String {
+    require('\u0000' !in found && '\u0000' !in embedded) { "fileType" }
+    fun containsBlock(body: String, part: String) =
+        ("\n" + body.trim() + "\n").contains("\n" + part.trim() + "\n")
+    return when {
+        found.isBlank() || containsBlock(embedded, found) -> embedded
+        embedded.isBlank() || containsBlock(found, embedded) -> found
+        else -> embedded.trim() + "\n" + found
+    }
 }
