@@ -310,6 +310,7 @@ open class TingCue : Application() {
                 "beanMtu",
                 "beanMode",
                 "beanProtocol",
+                "beanFirmware",
                 "beanPermission",
                 "micDenied",
                 "micStalled",

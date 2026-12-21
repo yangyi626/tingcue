@@ -19,6 +19,8 @@ import java.util.concurrent.TimeUnit
 internal class BeanInput(private val context: Context, private val stopped: () -> Boolean) {
     private val service = UUID.fromString("c3400001-d137-45af-98d7-54fa16d21a65")
     private val control = UUID.fromString("c3400002-d137-45af-98d7-54fa16d21a65")
+    private val recovery = UUID.fromString("c3400004-d137-45af-98d7-54fa16d21a65")
+    private var effectiveMtu = 0
     private val audio = UUID.fromString("c3400003-d137-45af-98d7-54fa16d21a65")
     private val cccd = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
@@ -92,6 +94,7 @@ internal class BeanInput(private val context: Context, private val stopped: () -
                 send(Stage.DISCOVER, status)
 
             override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                effectiveMtu = mtu
                 if (mtu < 187 || status != 0) problem = "beanMtu" else send(Stage.MTU, 0)
             }
 
@@ -108,7 +111,7 @@ internal class BeanInput(private val context: Context, private val stopped: () -
                 c: BluetoothGattCharacteristic,
                 status: Int,
             ) {
-                if (c.uuid == control) send(Stage.START, status)
+                if (c.uuid == control || c.uuid == recovery) send(Stage.START, status)
             }
 
             override fun onCharacteristicRead(
@@ -117,7 +120,7 @@ internal class BeanInput(private val context: Context, private val stopped: () -
                 value: ByteArray,
                 status: Int,
             ) {
-                if (c.uuid == control) send(Stage.READ, status, value)
+                if (c.uuid == control || c.uuid == recovery) send(Stage.READ, status, value)
             }
 
             @Deprecated("Pre-33")
@@ -126,7 +129,8 @@ internal class BeanInput(private val context: Context, private val stopped: () -
                 c: BluetoothGattCharacteristic,
                 status: Int,
             ) {
-                if (c.uuid == control) send(Stage.READ, status, c.value ?: byteArrayOf())
+                if (c.uuid == control || c.uuid == recovery)
+                    send(Stage.READ, status, c.value ?: byteArrayOf())
             }
 
             override fun onCharacteristicChanged(
@@ -178,12 +182,109 @@ internal class BeanInput(private val context: Context, private val stopped: () -
         }
     }
 
+    private fun subscribe(
+        gatt: BluetoothGatt,
+        ch: BluetoothGattCharacteristic,
+        desc: BluetoothGattDescriptor,
+    ) {
+        check(gatt.setCharacteristicNotification(ch, true)) { "beanProtocol" }
+        val enable = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        check(
+            if (Build.VERSION.SDK_INT >= 33) gatt.writeDescriptor(desc, enable) == 0
+            else desc.setValue(enable) && gatt.writeDescriptor(desc)
+        ) {
+            "beanProtocol"
+        }
+        await(Stage.SUBSCRIBE)
+        gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+    }
+
+    // Control writes and audio notifications can arrive in either order.
+    private fun runRepair(
+        gatt: BluetoothGatt,
+        cmd: BluetoothGattCharacteristic,
+        session: BeanRepair,
+        channel: BeanRepairChannel,
+        authenticated: () -> Unit,
+    ) {
+        var writing = false
+        var sentAt = 0L
+        var approved = false
+        var closing = false
+        var stopSent = false
+        var deadline = SystemClock.elapsedRealtime() + 2500
+        var refresh = 0L
+        fun sendCommand(op: Int) {
+            val bytes = channel.command(op)
+            val type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            cmd.writeType = type
+            check(
+                if (Build.VERSION.SDK_INT >= 33) gatt.writeCharacteristic(cmd, bytes, type) == 0
+                else cmd.setValue(bytes) && gatt.writeCharacteristic(cmd)
+            ) {
+                "beanLost"
+            }
+            writing = true
+            sentAt = SystemClock.elapsedRealtime()
+        }
+        if (stopped()) return
+        sendCommand(if (session.started) 2 else 1)
+        while (!session.ended) {
+            val now = SystemClock.elapsedRealtime()
+            if (!closing && stopped()) {
+                closing = true
+                session.freeze()
+                deadline = now + 3000
+            }
+            if (now >= deadline || writing && now - sentAt > 1200) error("beanLost")
+            if (!writing && closing && !stopSent) {
+                sendCommand(4)
+                stopSent = true
+            } else if (!writing && !closing && approved && now - sentAt >= 500) {
+                sendCommand(3)
+            }
+            val event = queue.poll(15, TimeUnit.MILLISECONDS)
+            if (!closing && stopped()) {
+                // A stop can arrive during the poll. Do not extend the accepted timeline.
+                closing = true
+                session.freeze()
+                deadline = SystemClock.elapsedRealtime() + 3000
+            }
+            if (event == null) {
+                problem?.let { error(it) }
+                continue
+            }
+            when (event.type) {
+                Stage.START -> writing = false
+                Stage.MTU -> Unit
+                Stage.AUDIO ->
+                    if (channel.receive(event.data, event.at, rssi, rssiAt)) {
+                        if (!approved && !closing) {
+                            approved = true
+                            authenticated()
+                        }
+                        if (!closing) {
+                            deadline = event.at + 1500
+                            if (!writing && event.at >= refresh && now - sentAt < 300) {
+                                refresh = event.at + 2000
+                                runCatching { gatt.readRemoteRssi() }
+                            }
+                        }
+                    }
+                else -> error("beanProtocol")
+            }
+        }
+        // STOP turned off the mic. Disconnect also purges a sealed ring.
+        if (!writing) runCatching { sendCommand(5) }
+    }
+
     fun run(
         code: String,
         test: Boolean = false,
         gap: () -> Unit,
         monitor: BeanMonitor? = null,
         authenticated: () -> Unit = {},
+        repair: BeanRepair? = null,
         emit: (ShortArray, Long) -> Unit,
     ) {
         try {
@@ -196,13 +297,22 @@ internal class BeanInput(private val context: Context, private val stopped: () -
                 check(gatt.discoverServices()) { "beanProtocol" }
                 await(Stage.DISCOVER)
                 val s = gatt.getService(service) ?: error("beanProtocol")
-                val cmd = s.getCharacteristic(control) ?: error("beanProtocol")
+                val cmd =
+                    if (repair == null) s.getCharacteristic(control) ?: error("beanProtocol")
+                    else s.getCharacteristic(recovery) ?: error("beanFirmware")
                 val ch = s.getCharacteristic(audio) ?: error("beanProtocol")
                 val desc = ch.getDescriptor(cccd) ?: error("beanProtocol")
                 check(gatt.requestMtu(247)) { "beanMtu" }
                 await(Stage.MTU)
                 check(gatt.readCharacteristic(cmd)) { "beanProtocol" }
                 val hello = await(Stage.READ).data
+                if (repair != null) {
+                    check(!test && effectiveMtu >= 192) { "beanMtu" }
+                    val channel = BeanRepairChannel(code, hello, repair)
+                    subscribe(gatt, ch, desc)
+                    runRepair(gatt, cmd, repair, channel, authenticated)
+                    return
+                }
                 val stream = BeanStream(code, hello, test)
                 var first = true
                 var refresh = 0L
@@ -219,16 +329,7 @@ internal class BeanInput(private val context: Context, private val stopped: () -
                     monitor?.frame(stream.missing, rssi, rssiAt, hello[13].toInt(), event.at)
                     return true
                 }
-                check(gatt.setCharacteristicNotification(ch, true)) { "beanProtocol" }
-                val enable = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                check(
-                    if (Build.VERSION.SDK_INT >= 33) gatt.writeDescriptor(desc, enable) == 0
-                    else desc.setValue(enable) && gatt.writeDescriptor(desc)
-                ) {
-                    "beanProtocol"
-                }
-                await(Stage.SUBSCRIBE)
-                gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                subscribe(gatt, ch, desc)
                 if (stopped()) return
                 val proof = stream.start()
                 val type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT

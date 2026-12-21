@@ -398,7 +398,8 @@ class Capture(
         r?.release()
     }
 
-    fun run(recordOnly: Boolean = false, bean: Boolean = false) {
+    fun run(recordOnly: Boolean = false, bean: Boolean = false, repair: Boolean = false) {
+        check(!repair || (recordOnly && bean)) { "beanMode" }
         // Keep reading and archiving while the decoder flushes a turn or loads its VAD.
         // Stamp at capture time so decoder backlog is included in reported latency.
         val frames = if (recordOnly) null else InputFrames(retain)
@@ -420,35 +421,46 @@ class Capture(
                         frames?.cut()
                         events.inputReopened(InputRecovery.NO_FRAMES, watchdog.total)
                     }
-                    runBeanSession(
-                        app.beanMonitor,
-                        app.settings.getBoolean("beanReconnect", true),
-                        { stopped },
-                        gap,
-                    ) { cancel, verified ->
-                        BeanInput(context, cancel).run(
-                            code,
-                            gap = gap,
-                            monitor = app.beanMonitor,
-                            authenticated = verified,
-                        ) { data, at ->
-                            val n = data.size
-                            // Use the same level statistics without any local recorder recovery.
-                            watchdog.shouldRestart(data, n, at) { true }
-                            health.read(
-                                watchdog.total,
-                                watchdog.silentSamples,
-                                at,
-                                watchdog.nearSilent,
-                                watchdog.overloaded,
-                            )
-                            if (watchdog.total == n.toLong() && !stopped) events.ready()
-                            if (watchdog.checkpointDue(n)) events.checkpoint(watchdog.total)
-                            if (frames == null) {
-                                checkNotNull(retain)(data, n)
-                                health.frame(watchdog.total, n, false)
-                            } else frames.push(data, n, at)
+                    val consume: (ShortArray, Long) -> Unit = { data, at ->
+                        val n = data.size
+                        // Use the same level statistics without any local recorder recovery.
+                        watchdog.shouldRestart(data, n, at) { true }
+                        health.read(
+                            watchdog.total,
+                            watchdog.silentSamples,
+                            at,
+                            watchdog.nearSilent,
+                            watchdog.overloaded,
+                        )
+                        if (watchdog.total == n.toLong() && !stopped) events.ready()
+                        if (watchdog.checkpointDue(n)) events.checkpoint(watchdog.total)
+                        if (frames == null) {
+                            checkNotNull(retain)(data, n)
+                            health.frame(watchdog.total, n, false)
+                        } else frames.push(data, n, at)
+                    }
+                    val reconnect = app.settings.getBoolean("beanReconnect", true)
+                    check(!repair || reconnect) { "beanMode" }
+                    val archive = if (repair) BeanRepair(app.beanMonitor, gap, consume) else null
+                    try {
+                        runBeanSession(
+                            app.beanMonitor,
+                            reconnect,
+                            { stopped },
+                            if (archive == null) gap else ({}),
+                        ) { cancel, verified ->
+                            BeanInput(context, cancel)
+                                .run(
+                                    code,
+                                    gap = gap,
+                                    monitor = app.beanMonitor,
+                                    authenticated = verified,
+                                    repair = archive,
+                                    emit = consume,
+                                )
                         }
+                    } finally {
+                        archive?.finish()
                     }
                     return@FutureTask
                 }

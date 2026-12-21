@@ -45,7 +45,8 @@ class Board:
             s["data_begin"],
             bytes(u.mem_read(s["data_rom"], s["data_end"] - s["data_begin"])),
         )
-        self.buf = RAM + 32768
+        self.buf = max(RAM + 32768, (s["bss_end"] + 15) & ~15)
+        assert self.buf + 2048 <= RAM + 65536 - 8192
         u.mem_write(self.buf, KEY + hello)
         u.mem_write(self.buf + 256, struct.pack("<320h", *SIGNAL))
 

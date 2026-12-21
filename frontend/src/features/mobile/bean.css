@@ -188,3 +188,28 @@
   margin: 2px 0 8px;
   color: #54709b;
 }
+.mobileApp .repairOptIn {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #f2f6ff;
+  color: #4d6186;
+  padding: 12px 14px;
+  border-radius: 15px;
+  margin: 10px 0;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.mobileApp .repairOptIn input {
+  margin: 2px 0 0;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  accent-color: #3057ec;
+}
+.repairOptIn strong {
+  display: block;
+  font-size: 14px;
+  color: #19346a;
+}

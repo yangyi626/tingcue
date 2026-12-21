@@ -13,6 +13,11 @@ type Link = {
   weakest: number | null;
   retries: number;
   outages: number;
+  repair?: boolean;
+  remaining?: number;
+  restored?: number;
+  spans?: { sample: number; end: number }[];
+  unknownTail?: boolean;
   longestMs: number;
   gapCount: number;
   gaps: { sample: number; kind: "loss" | "outage"; ms: number | null }[];
@@ -63,19 +68,34 @@ function Metrics({
       [l("平均信号", "Avg. signal"), db(link.rssi, "dBm")],
       [l("最弱信号", "Weakest"), db(link.weakest, "dBm")],
       [l("收到帧数", "Frames"), link.received],
-      [l("丢包率", "Packet loss"), pct(link.lost, link.received + link.lost)],
+      [
+        link.repair
+          ? l("补传前缺帧率", "Initial loss")
+          : l("丢包率", "Packet loss"),
+        pct(link.lost, link.received + link.lost),
+      ],
     );
     if (audio?.link)
       rows.push(
         [l("断线次数", "Disconnects"), link.outages],
         [l("重连尝试", "Retry attempts"), link.retries],
-        [l("已知丢帧时长", "Known packet gaps"), link.lost * 20 + " ms"],
+        [
+          link.repair
+            ? l("仍缺失", "Unrecovered")
+            : l("已知丢帧时长", "Known packet gaps"),
+          (link.repair ? (link.remaining ?? 0) : link.lost) * 20 + " ms",
+        ],
         [
           l("最长恢复间隔", "Longest recovery"),
           link.longestMs ? (link.longestMs / 1000).toFixed(2) + " s" : "—",
         ],
       );
   }
+  if (link?.repair)
+    rows.push([
+      l("成功补回", "Recovered"),
+      ((link.restored ?? 0) / 50).toFixed(2) + " s",
+    ]);
   return (
     <>
       <dl>
@@ -94,13 +114,22 @@ function Metrics({
           )}
         </small>
       )}
-      {link && (
+      {link?.repair ? (
         <small>
           {l(
-            "丢包率只统计帧序号缺口，不含断线时间。",
-            "Loss counts sequence gaps only, excluding time offline.",
+            "补传前缺帧率含断线期间检测到的缺帧，未确认的尾部不计入时长。",
+            "Initial loss includes known gaps during disconnects. Unconfirmed tails have no estimated length.",
           )}
         </small>
+      ) : (
+        link && (
+          <small>
+            {l(
+              "丢包率只统计帧序号缺口，不含断线时间。",
+              "Loss counts sequence gaps only, excluding time offline.",
+            )}
+          </small>
+        )
       )}
     </>
   );
@@ -121,12 +150,15 @@ export function QualityPanel({
   if (!q || q.samples !== audio.samples) return null;
   const link = q.link;
   const issues = (link?.gaps || []).map((g) => ({
+    recovered: false,
     sample: g.sample,
     text:
       g.kind === "loss"
         ? l("丢帧", "Lost frames") + " · " + g.ms + " ms"
         : g.ms == null
-          ? l("断线后未恢复", "Link not restored")
+          ? link?.unknownTail
+            ? l("尾部未确认", "Tail unconfirmed")
+            : l("断线后未恢复", "Link not restored")
           : l("断线，收帧间隔", "Link interrupted, frame interval") +
             " " +
             (g.ms / 1000).toFixed(2) +
@@ -142,24 +174,45 @@ export function QualityPanel({
           ? l("静音", "Silence")
           : l("收音中断", "Input interrupted");
     issues.push({
+      recovered: false,
       sample: g.sample,
       text: caption + (g.end ? " · " + clockTime((g.end - g.sample) / 16) : ""),
     });
   }
+  for (const span of link?.spans ?? []) {
+    issues.push({
+      recovered: true,
+      sample: span.sample,
+      text:
+        l("已补回", "Recovered") +
+        " · " +
+        ((span.end - span.sample) / 16000).toFixed(2) +
+        " s",
+    });
+  }
   issues.sort((a, b) => a.sample - b.sample);
   const caution = issues.length || audio.status === "interrupted";
-  const hint = caution
-    ? link?.outages || link?.lost
-      ? l(
-          `断线 ${link.outages} 次 · 丢帧 ${link.lost} 个 · 点开回听`,
-          `${link.outages} disconnects · ${link.lost} lost frames · Review`,
-        )
-      : l("有中断或低音量，请回听核对", "Review gaps or quiet passages")
-    : q.clipped > q.samples * 0.001
-      ? l("可能失真，请稍远离声源", "Possible clipping. Move the mic away")
-      : q.quiet > q.samples * 0.8
-        ? l("声音偏轻，请靠近声源", "Low level. Move the mic closer")
-        : l("查看音量与收音统计", "View capture statistics");
+  const hint = link?.repair
+    ? link.unknownTail
+      ? l("尾部未确认，请回听核对", "Recording tail unconfirmed. Review audio")
+      : l("补回 ", "Recovered ") +
+        ((link.restored ?? 0) / 50).toFixed(2) +
+        " s · " +
+        l("仍缺失 ", "Missing ") +
+        (link.remaining ?? 0) * 20 +
+        " ms"
+    : caution
+      ? link?.outages || link?.lost
+        ? l(
+            `断线 ${link.outages} 次 · 丢帧 ${link.lost} 个 · 点开回听`,
+            `${link.outages} disconnects · ${link.lost} lost frames · Review`,
+          )
+        : l("有中断或低音量，请回听核对", "Review gaps or quiet passages")
+      : q.clipped > q.samples * 0.001
+        ? l("可能失真，请稍远离声源", "Possible clipping. Move the mic away")
+        : q.quiet > q.samples * 0.8
+          ? l("声音偏轻，请靠近声源", "Low level. Move the mic closer")
+          : l("查看音量与收音统计", "View capture statistics");
   return (
     <details className="qualityBox">
       <summary>
@@ -172,6 +225,7 @@ export function QualityPanel({
             {issues.slice(0, 128).map((i, k) => (
               <i
                 key={k}
+                data-restored={i.recovered}
                 style={{
                   left:
                     Math.min(99.5, (i.sample * 100) / Math.max(1, q.samples)) +
@@ -204,7 +258,7 @@ export function QualityPanel({
           {(issues.length > 128 || (link?.gapCount ?? 0) > 128) && (
             <small>
               {l(
-                "仅展示前 128 处异常，汇总覆盖整场。",
+                "仅展示前 128 个标记，汇总覆盖整场。",
                 "Showing the first 128 events. Totals cover the session.",
               )}
             </small>

@@ -14,6 +14,7 @@ internal class BeanStream(code: String, challenge: ByteArray, test: Boolean = fa
     private val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     var missing = 0L
         private set
+
     private var expected = 0L
     private var pending: ShortArray? = null
     private var lastAt = 0L
@@ -81,29 +82,29 @@ internal class BeanStream(code: String, challenge: ByteArray, test: Boolean = fa
         emit(last, lastAt)
     }
 
-    private fun decode(p: ByteArray): ShortArray {
-        var sample = (p[1].toInt() shl 8) or (p[0].toInt() and 255)
-        var index = p[2].toInt()
-        check(p[3].toInt() == 1 && index in steps.indices) { "beanProtocol" }
-        val raw = ShortArray(320)
-        raw[0] = sample.toShort()
-        for (i in 0 until 319) {
-            val code = (p[4 + i / 2].toInt() shr (4 * (i % 2))) and 15
-            val step = steps[index]
-            var delta = step shr 3
-            if (code and 4 != 0) delta += step
-            if (code and 2 != 0) delta += step shr 1
-            if (code and 1 != 0) delta += step shr 2
-            sample = (sample + if (code and 8 == 0) delta else -delta).coerceIn(-32768, 32767)
-            raw[i + 1] = sample.toShort()
-            index = (index + changes[code and 7]).coerceIn(0, 88)
+    internal companion object {
+        fun decode(p: ByteArray): ShortArray {
+            var sample = (p[1].toInt() shl 8) or (p[0].toInt() and 255)
+            var index = p[2].toInt()
+            check(p[3].toInt() == 1 && index in steps.indices) { "beanProtocol" }
+            val raw = ShortArray(320)
+            raw[0] = sample.toShort()
+            for (i in 0 until 319) {
+                val code = (p[4 + i / 2].toInt() shr (4 * (i % 2))) and 15
+                val step = steps[index]
+                var delta = step shr 3
+                if (code and 4 != 0) delta += step
+                if (code and 2 != 0) delta += step shr 1
+                if (code and 1 != 0) delta += step shr 2
+                sample = (sample + if (code and 8 == 0) delta else -delta).coerceIn(-32768, 32767)
+                raw[i + 1] = sample.toShort()
+                index = (index + changes[code and 7]).coerceIn(0, 88)
+            }
+            return raw
         }
-        return raw
-    }
 
-    private companion object {
-        val changes = intArrayOf(-1, -1, -1, -1, 2, 4, 6, 8)
-        val steps =
+        private val changes = intArrayOf(-1, -1, -1, -1, 2, 4, 6, 8)
+        private val steps =
             intArrayOf(
                 7,
                 8,

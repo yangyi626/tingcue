@@ -233,6 +233,10 @@ const errors: Record<string, [string, string]> = {
     "当前蓝牙连接无法传输所需长度的音频包。",
     "This BLE connection cannot carry the required audio packet size.",
   ],
+  beanFirmware: [
+    "这枚录音豆不支持断线补传。请关闭本次补传后再开始录音。",
+    "This Bean does not support recovery. Turn it off to record with the current firmware.",
+  ],
   beanProtocol: [
     "录音豆协议不兼容，请检查固件版本。",
     "Incompatible Bean protocol. Check the firmware.",
@@ -394,6 +398,10 @@ export function MobileApp() {
   const [denoise, setDenoise] = useState(true);
   const [bean, setBean] = useState(false);
   const [localMode, setLocalMode] = useState(false);
+  const [repair, allowRepair] = useState(false);
+  useEffect(() => {
+    allowRepair(false);
+  }, [bean, localMode, page, s?.beanPaired, s?.beanReconnect, s?.phase]);
   const [keepAudio, keep] = useState(true);
   const [personalOptions, configure] = useState({
     skipPersonal: false,
@@ -975,6 +983,28 @@ export function MobileApp() {
                         : l("正在启动", "Starting")}
                 </h1>
                 <output>{clockTime(idle ? 0 : s.recordingSamples / 16)}</output>
+                {idle && bean && s.beanPaired && s.beanReconnect && (
+                  <label className="repairOptIn">
+                    <input
+                      type="checkbox"
+                      checked={repair}
+                      disabled={s.testingBean}
+                      onChange={(e) => allowRepair(e.target.checked)}
+                    />
+                    <span>
+                      <strong>
+                        {l(
+                          "本次允许断线补传（实验）",
+                          "Recover brief gaps this time (beta)",
+                        )}
+                      </strong>
+                      {l(
+                        "需新版固件。断线后录音豆可能继续收音最多 4 秒，离线时点结束也无法立即关麦。",
+                        "Requires recovery firmware. If disconnected, the mic may remain on for up to 4 seconds, even if you tap Stop.",
+                      )}
+                    </span>
+                  </label>
+                )}
                 <p>
                   {s.organizer?.auto
                     ? l(
@@ -1007,10 +1037,17 @@ export function MobileApp() {
                   }
                   onClick={() => {
                     fail("");
+                    allowRepair(false);
                     void cmd(
                       idle ? "start" : "stop",
                       idle
-                        ? { recordOnly: true, ...(bean ? { bean: true } : {}) }
+                        ? {
+                            recordOnly: true,
+                            ...(bean ? { bean: true } : {}),
+                            ...(bean && repair && s.beanReconnect
+                              ? { repair: true }
+                              : {}),
+                          }
                         : undefined,
                     );
                   }}

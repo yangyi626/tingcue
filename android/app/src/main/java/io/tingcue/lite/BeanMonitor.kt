@@ -30,6 +30,51 @@ internal class BeanMonitor {
     private var longest = 0L
     private var gaps = JSONArray()
     private var gapCount = 0
+    private var repair = false
+    private var repairs = JSONArray()
+    private var restored = 0
+    private var remaining = 0
+    private var unknownTail = false
+
+    @Synchronized
+    fun repairFrame(missing: Int, replay: Boolean, rssi: Int?, signalAt: Long, at: Long) {
+        repair = true
+        frame(0, rssi, signalAt, 1, at)
+        if (replay) received--
+        lost += missing
+    }
+
+    @Synchronized
+    fun repaired(sample: Long, frame: Int) {
+        restored++
+        val last = repairs.optJSONObject(repairs.length() - 1)
+        if (last != null && last.getLong("end") == sample && last.getInt("next") == frame) {
+            last.put("end", sample + 320).put("next", frame + 1)
+        } else if (repairs.length() < 128) {
+            repairs.put(
+                obj(
+                    "sample" to sample,
+                    "end" to sample + 320,
+                    "first" to frame,
+                    "next" to frame + 1,
+                )
+            )
+        }
+    }
+
+    @Synchronized
+    fun unrecovered(sample: Long, count: Int?) {
+        if (count == null) unknownTail = true else remaining += count
+        gapCount++
+        if (gaps.length() < 128)
+            gaps.put(
+                obj(
+                    "sample" to sample,
+                    "kind" to if (count == null) "outage" else "loss",
+                    "ms" to count?.times(20),
+                )
+            )
+    }
 
     @Synchronized
     fun disconnected() {
@@ -55,6 +100,11 @@ internal class BeanMonitor {
             "outages" to outages,
             "longestMs" to longest,
             "gapCount" to gapCount,
+            "repair" to repair,
+            "restored" to restored,
+            "spans" to JSONArray(repairs.toString()),
+            "remaining" to remaining,
+            "unknownTail" to unknownTail,
             "gaps" to JSONArray(gaps.toString()),
             "rssi" to
                 if (signalCount > 0) (signalSum.toDouble() / signalCount).roundToInt() else null,
@@ -75,6 +125,11 @@ internal class BeanMonitor {
         offline = false
         longest = 0L
         gapCount = 0
+        repair = false
+        restored = 0
+        repairs = JSONArray()
+        remaining = 0
+        unknownTail = false
         gaps = JSONArray()
         mode = kind
         state = "connecting"
@@ -106,7 +161,7 @@ internal class BeanMonitor {
     fun frame(missing: Long, rssi: Int?, at: Long, source: Int, audioAt: Long = at) {
         if (offline) {
             val elapsed = (audioAt - lastAudioAt).coerceAtLeast(0L)
-            mark("outage", elapsed)
+            if (!repair) mark("outage", elapsed)
             longest = maxOf(longest, elapsed)
             offline = false
         }
@@ -140,7 +195,7 @@ internal class BeanMonitor {
     @Synchronized
     fun finish(code: String = "") {
         if (offline) {
-            mark("outage", null)
+            if (!repair) mark("outage", null)
             offline = false
         }
         result = code
@@ -151,6 +206,8 @@ internal class BeanMonitor {
     fun snapshot(now: Long = SystemClock.elapsedRealtime()) =
         obj(
             "state" to state,
+            "repair" to repair,
+            "restored" to restored,
             "mode" to mode,
             "result" to result,
             "received" to received,

@@ -7,6 +7,14 @@
 #include <string.h>
 #include "stream.h"
 #include "pairing.h"
+#if REPAIR
+#include "repair.h"
+static ble_gatts_char_handles_t recovery;
+static uint8_t challenge[HELLO], recovery_packet[REPAIR_PACKET];
+static uint8_t adv_handle = BLE_GAP_ADV_SET_HANDLE_NOT_SET;
+static bool capable, joined, waiting;
+static uint32_t send_at, connect_until;
+#endif
 #define BLUE (1u << 6)
 #define GREEN (1u << 30)
 #define POWER (1u << 10)
@@ -48,6 +56,9 @@ static void off(void) {
 }
 __attribute__((noreturn)) static void fail(void) {
     off();
+#if REPAIR
+    repair_clear();
+#endif
     NVIC_SystemReset();
 }
 static void fault(uint32_t id, uint32_t pc, uint32_t info) { fail(); }
@@ -127,6 +138,13 @@ static void add(uint16_t service, ble_uuid_t uuid, bool notify, ble_gatts_char_h
                              .max_len = notify ? PACKET : START,
                              .init_len = notify ? 0 : HELLO,
                              .p_value = notify ? NULL : hello};
+#if REPAIR
+    if (notify) attr.max_len = REPAIR_PACKET;
+    if (out == &recovery) {
+        attr.max_len = REPAIR_CMD;
+        attr.p_value = challenge;
+    }
+#endif
     require(sd_ble_gatts_characteristic_add(service, &properties, &attr, out));
 }
 static void advertise(void) {
@@ -153,6 +171,10 @@ static void advertise(void) {
     add(service, uuid, false, &control);
     uuid.uuid = 3;
     add(service, uuid, true, &audio);
+#if REPAIR
+    uuid.uuid = 4;
+    add(service, uuid, false, &recovery);
+#endif
     ble_gap_conn_params_t cp = {
         .min_conn_interval = 12, .max_conn_interval = 24, .conn_sup_timeout = 200};
     require(sd_ble_gap_ppcp_set(&cp));
@@ -161,6 +183,9 @@ static void advertise(void) {
     ble_gap_adv_data_t data = {.adv_data = {.p_data = adv, .len = sizeof adv}};
     uint8_t handle = BLE_GAP_ADV_SET_HANDLE_NOT_SET;
     require(sd_ble_gap_adv_set_configure(&handle, &data, &params));
+#if REPAIR
+    adv_handle = handle;
+#endif
     require(sd_ble_gap_adv_start(handle, 1));
     NRF_P0->OUTCLR = BLUE;
     // Only the one-shot bench image returns to DFU on idle.
@@ -254,6 +279,26 @@ static int16_t *read_frame(void) {
     return read_tone();
 }
 static void write_request(const ble_gatts_evt_write_t *w) {
+#if REPAIR
+    if (w->handle == recovery.value_handle) {
+        if (!capable || !subscribed || w->offset || w->len != REPAIR_CMD ||
+            (streaming && !repair_active())) fail();
+        unsigned op = repair_command(w->data, ms);
+        if (!op || op == PURGE) fail();
+        if (op == START_NEW) {
+            begin_mic();
+            streaming = true;
+        }
+        if (op == STOP) off();
+        else {
+            NRF_P0->OUTSET = BLUE;
+            NRF_P0->OUTCLR = GREEN;
+        }
+        joined = true;
+        return;
+    }
+    if (repair_active() && w->handle == control.value_handle) fail();
+#endif
     if (w->handle == audio.cccd_handle) {
         subscribed = w->len == 2 && w->data[0] == 1 && w->data[1] == 0;
         if (!subscribed && streaming)
@@ -295,12 +340,33 @@ static void events(void) {
             link = e->evt.gap_evt.conn_handle;
             // Live advertising can outlast a 32-bit millisecond counter.
             // All subsequent timeouts belong to this one connection.
+#if REPAIR
+            if (!repair_active()) ms = 0;
+            connect_until = ms + 15000;
+            require(sd_rand_application_vector_get(challenge, 12));
+            challenge[0] &= 127;
+            challenge[12] = 2;
+            challenge[13] = 1;
+            ble_gatts_value_t value = {.len=HELLO, .p_value=challenge};
+            require(sd_ble_gatts_value_set(link, recovery.value_handle, &value));
+            if (!repair_open(secret, challenge)) fail();
+#else
             ms = 0;
+#endif
             require(sd_ble_gatts_sys_attr_set(link, NULL, 0, 0));
             sd_ble_gap_data_length_update(link, NULL, NULL);
             deadline = ms + 15000;
             break;
         case BLE_GAP_EVT_DISCONNECTED:
+#if REPAIR
+            if (repair_active() && streaming && !repair_expired(ms)) {
+                repair_detach();
+                link = BLE_CONN_HANDLE_INVALID;
+                joined = waiting = blocked = subscribed = capable = large = false;
+                require(sd_ble_gap_adv_start(adv_handle, 1));
+                break;
+            }
+#endif
         case BLE_GATTS_EVT_TIMEOUT:
             off();
             if (LIVE) {
@@ -322,6 +388,9 @@ static void events(void) {
             require(sd_ble_gatts_sys_attr_set(link, NULL, 0, 0));
             break;
         case BLE_GATTS_EVT_EXCHANGE_MTU_REQUEST:
+#if REPAIR
+            capable = e->evt.gatts_evt.params.exchange_mtu_request.client_rx_mtu >= REPAIR_PACKET + 3;
+#endif
             large = e->evt.gatts_evt.params.exchange_mtu_request.client_rx_mtu >= PACKET + 3;
             // Some centrals offer less than 184 bytes per notification. Only
             // the bench receiver supports 96 + 88 byte split tone frames.
@@ -349,6 +418,10 @@ static bool notify_bytes(uint8_t *data, uint16_t size) {
         blocked = true;
         return false;
     }
+#if REPAIR
+    if (repair_active() && (rc == NRF_ERROR_INVALID_STATE || rc == BLE_ERROR_INVALID_CONN_HANDLE))
+        return false;
+#endif
     if (rc != NRF_SUCCESS || n != size)
         loader();
     return true;
@@ -386,7 +459,33 @@ void reset(void) {
     advertise();
     while (1) {
         time_update();
+#if REPAIR
+        if (repair_expired(ms)) fail();
+#endif
         events();
+#if REPAIR
+        if (repair_active()) {
+            if (repair_expired(ms) || (!joined && link != BLE_CONN_HANDLE_INVALID && ms >= connect_until))
+                fail();
+            if (streaming) {
+                int16_t *data = read_mic();
+                if (data) repair_sample(data);
+                if (!joined) {
+                    if ((ms / 160) & 1) NRF_P0->OUTSET = GREEN;
+                    else NRF_P0->OUTCLR = GREEN;
+                }
+            }
+            if (joined && !blocked && ms >= send_at) {
+                if (!waiting) waiting = repair_output(recovery_packet);
+                if (waiting && notify_bytes(recovery_packet, REPAIR_PACKET)) {
+                    waiting = false;
+                    send_at = ms + 8;
+                }
+            }
+            sleep_tick();
+            continue;
+        }
+#endif
         if ((!LIVE || link != BLE_CONN_HANDLE_INVALID) && ms >= deadline) {
             if (LIVE && !streaming)
                 fail(); // stale connection: restart advertising with a new challenge

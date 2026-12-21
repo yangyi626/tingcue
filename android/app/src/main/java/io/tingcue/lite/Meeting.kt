@@ -539,7 +539,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         private set
 
     // Local recording never constructs a transcript, reads a profile, or schedules an agent job.
-    private fun startLocal(onSaving: () -> Unit, onClosed: () -> Unit) {
+    private fun startLocal(repair: Boolean, onSaving: () -> Unit, onClosed: () -> Unit) {
         if (app.owner.busy) {
             app.message("busy")
             onClosed()
@@ -619,7 +619,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             try {
                 app.library.startSession(title, language, session, "", "recording", null)
                 writer = openRecording(session, worker)
-                worker.run(recordOnly = true, bean = usingBean)
+                worker.run(recordOnly = true, bean = usingBean, repair = repair)
             } catch (e: Throwable) {
                 issue = if (e is SecurityException) "micDenied" else app.errorCode(e)
             } finally {
@@ -662,12 +662,13 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         temporaryRole: String = "",
         localOnly: Boolean = false,
         bean: Boolean = false,
+        repair: Boolean = false,
         onSaving: () -> Unit = {},
         onClosed: () -> Unit,
     ) {
         if (phase != "idle") return
         usingBean = bean
-        if (localOnly) return startLocal(onSaving, onClosed)
+        if (localOnly) return startLocal(repair, onSaving, onClosed)
         if (!app.keys.configured()) {
             app.message("noKey")
             onClosed()

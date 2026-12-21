@@ -19,7 +19,7 @@ static const int steps[] = {
     3660,  4026,  4428,  4871,  5358,  5894,  6484,  7132,  7845,  8630,  9493, 10442, 11487,
     12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
 static int limit(int x, int low, int high) { return x < low ? low : x > high ? high : x; }
-static void compress(const int16_t *s, uint8_t *dst) {
+void compress_frame(const int16_t *s, uint8_t *dst) {
     int p = s[0], idx = index_hint;
     dst[0] = p;
     dst[1] = (uint16_t)p >> 8;
@@ -72,7 +72,7 @@ bool encode(const int16_t *samples, uint32_t sequence, uint8_t out[PACKET]) {
         out[i] = sequence >> (8 * i);
         iv[8 + i] ^= out[i];
     }
-    compress(samples, plain);
+    compress_frame(samples, plain);
     int error = mbedtls_gcm_crypt_and_tag(&cipher, MBEDTLS_GCM_ENCRYPT, sizeof plain, iv, 12, base,
                                           HELLO, plain, out + 4, 16, out + 168);
     mbedtls_platform_zeroize(plain, sizeof plain);

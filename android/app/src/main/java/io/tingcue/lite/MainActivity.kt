@@ -204,6 +204,7 @@ class MainActivity : Activity() {
     }
 
     private var beanNext = false
+    private var repairNext = false
     private var awaitingInputPermission = false
 
     private fun inputPermissions(): List<String> =
@@ -889,6 +890,8 @@ class MainActivity : Activity() {
                                     }
                                 else emptyArray()
                             localOnly = args.optBoolean("recordOnly", false)
+                            repairNext = args.optBoolean("repair", false)
+                            check(!repairNext || (beanNext && localOnly && tc.settings.getBoolean("beanReconnect", true))) { "beanMode" }
                             if (!localOnly && !tc.keys.configured()) error("noKey")
                             val perms = inputPermissions().toMutableList()
                             if (perms.isNotEmpty()) {
@@ -1588,6 +1591,7 @@ class MainActivity : Activity() {
                         .putExtra("skipPersonal", skipPersonal)
                         .putExtra("role", role)
                         .putExtra("bean", beanNext)
+                        .putExtra("repair", repairNext)
                         .putExtra("denoise", denoiseNext)
                         .putExtra("recordOnly", localOnly)
                         .putExtra("keepAudio", keepNextAudio)

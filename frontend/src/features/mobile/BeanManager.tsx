@@ -11,6 +11,8 @@ type Status = {
   mode: "capture" | "mic" | "tone" | "";
   result: string;
   levels: number[];
+  repair?: boolean;
+  restored?: number;
   received: number;
   lost: number;
   rssi: number | null;
@@ -110,10 +112,15 @@ export function BeanLive({
       </div>
       {retry ? (
         <small>
-          {l(
-            "收音已暂停，断线期间的声音无法补回。",
-            "Audio is paused. Sound during the gap is lost.",
-          )}
+          {st?.repair
+            ? l(
+                "正在重连。录音豆可能继续收音最多 4 秒，超出缓存的声音无法补回。",
+                "Reconnecting. The mic may stay on for up to 4 seconds. Older audio may be lost.",
+              )
+            : l(
+                "收音已暂停，断线期间的声音无法补回。",
+                "Audio is paused. Sound during the gap is lost.",
+              )}
         </small>
       ) : (
         st?.state === "streaming" && (
@@ -121,6 +128,10 @@ export function BeanLive({
             <Meter info={st} />
             <small>
               {signal(st)} · {l("丢包", "Loss")} {loss(st)}
+              {st.repair &&
+                l(" · 已补回 ", " · Recovered ") +
+                  ((st.restored ?? 0) / 50).toFixed(2) +
+                  " s"}
               {st.retries > 0 && l(" · 已重连", " · Reconnected")}
             </small>
           </>
@@ -239,10 +250,15 @@ export function BeanManager({
         <>
           {reconnect ? (
             <p role="status">
-              {l(
-                "正在尝试恢复连接。断线期间的声音无法补回。",
-                "Trying to restore the link. Audio during the gap is lost.",
-              )}
+              {stats?.repair
+                ? l(
+                    "正在重连，断线后最多继续收音 4 秒。",
+                    "Reconnecting. The mic may stay on for up to 4 seconds.",
+                  )
+                : l(
+                    "正在尝试恢复连接。断线期间的声音无法补回。",
+                    "Trying to restore the link. Audio during the gap is lost.",
+                  )}
             </p>
           ) : (
             !!stats?.retries && (

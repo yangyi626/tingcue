@@ -7,12 +7,16 @@ tools=${XIAO_TOOLS:-"$HOME/.cache/tingcue-xiao"}
 sd="$tools/ble-tools"
 mb="$sd/mbedtls-mbedtls-3.6.5"
 nrfx="$tools/modules/hal/nordic/nrfx"
+repair=0
+extra=
 case "${1:-tone}" in
     tone) live=0 ;;
     live) live=1 ;;
+    repair) live=1; repair=1; extra=repair.c ;;
     *) exit 2 ;;
 esac
 out="$sd/build-$live"
+if [ "$repair" = 1 ]; then out="$sd/build-repair"; fi
 mkdir -p "$out"
 python3 - "$sd" "$out" <<'PY'
 import pathlib,sys,secrets
@@ -26,11 +30,11 @@ PY
 set --
 for src in "$mb/library/aes.c" "$mb/library/gcm.c" "$mb/library/block_cipher.c" \
     "$mb/library/constant_time.c" "$mb/library/platform_util.c" \
-    ../mic-check/runtime.c stream.c board.c; do
+    ../mic-check/runtime.c stream.c $extra board.c; do
     obj="$out/${src##*/}.o"
     clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Oz \
         -ffunction-sections -fdata-sections -ffreestanding -fno-builtin -fstack-usage \
-        -DNRF52840_XXAA -DLIVE="$live" -DMBEDTLS_CONFIG_FILE='"config.h"' \
+        -DNRF52840_XXAA -DLIVE="$live" -DREPAIR="$repair" -DMBEDTLS_CONFIG_FILE='"config.h"' \
         -I. -Ifreestanding -I"$out" -I../mic-check/freestanding -I"$mb/include" -I"$sd" -I"$sd/nrf52" \
         -I"$nrfx/mdk" -I"$tools/modules/hal/cmsis/CMSIS/Core/Include" -c "$src" -o "$obj"
     set -- "$@" "$obj"

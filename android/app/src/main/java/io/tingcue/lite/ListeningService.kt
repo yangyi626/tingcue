@@ -89,6 +89,7 @@ class ListeningService : Service() {
                 denoise = intent?.getBooleanExtra("denoise", false) == true,
                 localOnly = local,
                 bean = bean,
+                repair = local && bean && intent?.getBooleanExtra("repair", false) == true,
                 onSaving = {
                     // Notification permission can be denied without affecting the local save.
                     runCatching {

@@ -114,3 +114,7 @@
   font-size: 13px;
   min-height: 44px;
 }
+
+.qualityTrack i[data-restored="true"] {
+  background: #087f64;
+}

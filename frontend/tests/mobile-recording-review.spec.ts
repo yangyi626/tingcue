@@ -85,6 +85,19 @@ async function setup(page: Page) {
         turns: [],
       },
     };
+    if (location.search.includes("recovered")) {
+      old.recording.gaps = [];
+      Object.assign(link, {
+        repair: true,
+        restored: 112,
+        spans: [{ sample: 160000, end: 195840 }],
+        remaining: 0,
+        unknownTail: false,
+        lost: 112,
+        received: 2138,
+        gaps: [],
+      });
+    }
     const quote = "下周一核对预算";
     const memo = {
       id: "rec-old",
@@ -411,4 +424,47 @@ test("check history is local, requires confirmation to clear", async ({
   await click("清空测试记录");
   await click("确认清空");
   await expect(report).toHaveCount(0);
+});
+
+test("offline mic permission is explicit and limited to one local Bean session", async ({
+  page,
+}) => {
+  const click = await setup(page);
+  await click("收音设备");
+  await page.getByRole("radio", { name: "蓝牙录音豆" }).click();
+  await click("输入录音豆配对码");
+  const optIn = page.getByRole("checkbox", { name: /本次允许断线补传/ });
+  await expect(optIn).toHaveCount(0);
+  await click("纯录音");
+  await expect(optIn).not.toBeChecked();
+  await optIn.check();
+  await click("开始录音");
+  expect((await calls(page)).at(-1)).toEqual({
+    method: "start",
+    args: { recordOnly: true, bean: true, repair: true },
+  });
+  await click("结束录音");
+  await expect(optIn).not.toBeChecked();
+});
+
+test("repaired link gaps are not counted again as missing audio", async ({
+  page,
+}, testInfo) => {
+  const click = await setup(page);
+  await page.goto("/?recovered");
+  await click("知识库");
+  await click("录音详情");
+  const report = page.locator(".qualityBox");
+  await expect(report.getByText("补回 2.24 s · 仍缺失 0 ms")).toBeVisible();
+  await report.locator("summary").click();
+  await expect(report.getByText("成功补回")).toBeVisible();
+  await expect(report.getByText("补传前缺帧率", { exact: true })).toBeVisible();
+  await expect(
+    report.getByRole("button", { name: /已补回 · 2.24 s/ }),
+  ).toBeVisible();
+  if (process.env.QA42)
+    await page.screenshot({
+      path: process.env.QA42 + "/" + testInfo.project.name + "-report.png",
+      animations: "disabled",
+    });
 });
