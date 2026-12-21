@@ -14,6 +14,12 @@ from verify import Board
 
 
 async def main():
+    # Long runs use the same fault pattern and wall clock as the 6 s smoke test.
+    seconds = 60 if "--minute" in sys.argv else 6
+    if "--seconds" in sys.argv:
+        seconds = int(sys.argv[sys.argv.index("--seconds") + 1])
+    if not 6 <= seconds <= 28800:
+        raise ValueError("expected 6 to 28800 seconds")
     async with await open_transport("android-netsim") as transport:
         device = Device.with_hci(
             "TingCue",
@@ -55,7 +61,7 @@ async def main():
         connection = await asyncio.wait_for(start, 120)
         await asyncio.sleep(0.2)
         t = time.monotonic()
-        slots = 3002 if "--minute" in sys.argv else 302
+        slots = seconds * 50 + 2
         for i in range(slots):
             if connection.handle not in device.connections:
                 return

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useState, useRef } from "react";
 import { native, type MobileState } from "./bridge";
+import { CheckHistory, type CheckReport } from "./QualityPanel";
 import { Icon } from "./SoundArt";
 import "./bean.css";
 
@@ -15,8 +16,9 @@ type Status = {
   rssi: number | null;
   retries: number;
   capability: number;
+  history?: CheckReport[];
 };
-function useBean(active: boolean, paired = true) {
+function useBean(active: boolean, paired = true, revision = 0) {
   const [info, set] = useState<Status>();
   useEffect(() => {
     let live = true;
@@ -35,7 +37,7 @@ function useBean(active: boolean, paired = true) {
       live = false;
       window.clearTimeout(timer);
     };
-  }, [active, paired]);
+  }, [active, paired, revision]);
   return info;
 }
 function Meter({ info }: { info?: Status }) {
@@ -138,7 +140,8 @@ export function BeanManager({
   feedback: string;
 }) {
   const busy = !!s.testingBean;
-  const info = useBean(busy || !!s.usingBean, !!s.beanPaired);
+  const [revision, refresh] = useState(0);
+  const info = useBean(busy || !!s.usingBean, !!s.beanPaired, revision);
   const locked = s.phase !== "idle" || busy;
   const [error, setError] = useState(false);
   const [pending, setPending] = useState(false);
@@ -278,22 +281,33 @@ export function BeanManager({
             {busy
               ? s.testingMic
                 ? l(
-                    "绿灯亮后请说话。只测音量，不保存、不上传。",
-                    "Speak after the green light. Levels only, no saving or upload.",
+                    "绿灯亮后请说话。只保留本机统计，不保存或上传音频。",
+                    "Speak after the green light. Local stats only. No audio saved or uploaded.",
                   )
                 : l(
                     "正在传输测试音，麦克风保持关闭。",
                     "Sending a test tone with the mic off.",
                   )
               : l(
-                  "自检只传测试音。麦克风测试会收音约 6 秒，仅在本机显示音量，不保存、不上传。",
-                  "Link test uses a tone. Mic test measures about six seconds of audio locally without saving or uploading.",
+                  "自检只传测试音。麦克风测试会收音约 6 秒，仅保留最近 10 次测试统计，不保存或上传音频。",
+                  "Link test uses a tone. Mic test measures about six seconds of audio locally. Only the last 10 test summaries are kept. No audio saved or uploaded.",
                 )}
           </p>
           {!busy && feedback && (
             <div className="beanFeedback" role="status">
               {feedback}
             </div>
+          )}
+          {!!stats?.history?.length && !active && (
+            <CheckHistory
+              items={stats.history}
+              l={l}
+              locked={locked || pending}
+              clear={async () => {
+                await send("bean.clearHistory");
+                refresh((n) => n + 1);
+              }}
+            />
           )}
           <div className="beanSettings">
             <button

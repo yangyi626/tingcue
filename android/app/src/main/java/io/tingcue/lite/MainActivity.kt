@@ -193,7 +193,10 @@ class MainActivity : Activity() {
             tc.main.post {
                 testingBean = false
                 if (cancelBeanTest || tc.erasing) tc.beanMonitor.clear()
-                else tc.beanMonitor.finish(result)
+                else {
+                    tc.beanMonitor.finish(result)
+                    BeanHistory(tc.settings).save(tc.beanMonitor, result)
+                }
                 if (!isDestroyed && !cancelBeanTest && !tc.erasing) tc.message(result)
                 else tc.update()
             }
@@ -746,7 +749,16 @@ class MainActivity : Activity() {
                             reply(id, state())
                             tc.update()
                         }
-                        "bean.status" -> reply(id, tc.beanMonitor.snapshot())
+                        "bean.status" -> reply(id, tc.beanMonitor.snapshot().also {
+                            if (it.optString("state") == "idle" && tc.beanKey.configured())
+                                it.put("history", BeanHistory(tc.settings).read())
+                        })
+                        "bean.clearHistory" -> {
+                            check(tc.meeting.phase == "idle" && !testingBean && !tc.startingMeeting) { "BUSY" }
+                            BeanHistory(tc.settings).clear()
+                            tc.beanMonitor.clear()
+                            reply(id)
+                        }
                         "bean.reconnect" -> {
                             check(
                                 tc.meeting.phase == "idle" &&
@@ -812,6 +824,7 @@ class MainActivity : Activity() {
                                 if (!tc.erasing && tc.meeting.phase == "idle") {
                                     runCatching {
                                             tc.beanKey.save(value)
+                                            BeanHistory(tc.settings).clear()
                                             tc.beanMonitor.clear()
                                         }
                                         .onFailure { tc.message("beanPair") }

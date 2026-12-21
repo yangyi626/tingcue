@@ -1,0 +1,116 @@
+.mobileApp .qualityBox {
+  border: 1px solid #dbe5fa;
+  border-radius: 16px;
+  margin: 8px 0;
+  color: #162f53;
+  background: #f6f9ff;
+  padding: 0 14px;
+  font-size: 14px;
+  min-width: 0;
+  line-height: 1.5;
+}
+.mobileApp .qualityBox summary {
+  position: relative;
+  padding: 12px 24px 12px 0;
+  display: grid;
+  gap: 2px;
+  cursor: pointer;
+  list-style: none;
+}
+.qualityBox summary::-webkit-details-marker {
+  display: none;
+}
+.qualityBox summary::after {
+  content: "";
+  position: absolute;
+  top: 42%;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border: solid #385ba3;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.qualityBox[open] summary::after {
+  transform: rotate(225deg);
+}
+.qualityBox[open] {
+  padding-bottom: 12px;
+}
+.qualityBox summary span,
+.qualityBox small,
+.qualityBox dt {
+  font-size: 12px;
+  color: #526785;
+}
+.qualityBox small {
+  display: block;
+  margin-bottom: 6px;
+}
+.qualityBox dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px;
+  margin: 6px 0 10px;
+  border-radius: 12px;
+  background: white;
+}
+.qualityBox dd {
+  margin: 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.qualityTrack {
+  height: 7px;
+  margin: 4px 3px 12px;
+  background: #ccdcff;
+  position: relative;
+  border-radius: 6px;
+}
+.qualityTrack i {
+  position: absolute;
+  top: -3px;
+  width: 3px;
+  height: 13px;
+  border-radius: 3px;
+  background: #bf620b;
+}
+.qualityEvents {
+  max-height: 150px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.mobileApp .qualityBox .qualityEvents button {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid #dde6f8;
+  min-height: 44px;
+  padding: 6px 4px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 550;
+  color: #2453d3;
+  border-radius: 0;
+}
+.qualityEvents span {
+  flex: 1;
+  color: #314463;
+  font-weight: 400;
+}
+.mobileApp .qualityBox .qualityEvents button[aria-pressed="true"] {
+  background: #e3ecff;
+  border-radius: 8px;
+}
+.mobileApp .qualityBox .qualityClear {
+  padding: 6px 0;
+  background: transparent;
+  color: #ac3245;
+  font-size: 13px;
+  min-height: 44px;
+}

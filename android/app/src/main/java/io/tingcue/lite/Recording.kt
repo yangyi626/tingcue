@@ -20,6 +20,7 @@ internal class RecordingWriter(
     private val directory: File,
     private val seal: (AudioPart) -> Unit,
     private val status: (String, Long) -> Unit,
+    private val quality: RecordingQuality? = null,
 ) {
     // One producer fills 30 s segments. Encoding/DB latency must never block a mic read.
     // Three waiting segments cap the backlog at 90 s (2.88 MB of mono PCM).
@@ -111,6 +112,7 @@ internal class RecordingWriter(
             published += length
             unindexed.addLast(part)
             index()
+            quality?.add(segment, length)
             RecordingWaveform.save(part, segment)
         }
         try {

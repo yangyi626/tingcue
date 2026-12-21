@@ -4,6 +4,7 @@ package io.tingcue.lite
 import android.content.Context
 import android.os.SystemClock
 import kotlin.math.log10
+import kotlin.math.roundToInt
 import org.json.JSONArray
 
 /** Volatile session statistics. Never retain addresses, codes or microphone samples. */
@@ -19,9 +20,62 @@ internal class BeanMonitor {
     private var result = ""
     private var capability = -1
     private val levels = ArrayDeque<Int>()
+    private var meter = RecordingQuality()
+    private var signalSum = 0L
+    private var signalCount = 0
+    private var weakest: Int? = null
+    private var outages = 0
+    private var lastAudioAt = -1L
+    private var offline = false
+    private var longest = 0L
+    private var gaps = JSONArray()
+    private var gapCount = 0
+
+    @Synchronized
+    fun disconnected() {
+        if (!offline && received > 0) {
+            offline = true
+            outages++
+        }
+    }
+
+    // Positions are on the saved (gapless) PCM timeline, not wall time.
+    private fun mark(kind: String, ms: Long?) {
+        gapCount++
+        if (gaps.length() < 128)
+            gaps.put(obj("sample" to received * 320, "kind" to kind, "ms" to ms))
+    }
+
+    @Synchronized
+    fun report() =
+        obj(
+            "received" to received,
+            "lost" to lost,
+            "retries" to retries,
+            "outages" to outages,
+            "longestMs" to longest,
+            "gapCount" to gapCount,
+            "gaps" to JSONArray(gaps.toString()),
+            "rssi" to
+                if (signalCount > 0) (signalSum.toDouble() / signalCount).roundToInt() else null,
+            "weakest" to weakest,
+        )
+
+    @Synchronized fun micReport() = meter.report()
 
     @Synchronized
     fun begin(kind: String) {
+        meter = RecordingQuality()
+        signalSum = 0L
+        signalCount = 0
+        signalAt = -1L
+        weakest = null
+        outages = 0
+        lastAudioAt = -1L
+        offline = false
+        longest = 0L
+        gapCount = 0
+        gaps = JSONArray()
         mode = kind
         state = "connecting"
         signal = null
@@ -49,17 +103,31 @@ internal class BeanMonitor {
     }
 
     @Synchronized
-    fun frame(missing: Long, rssi: Int?, at: Long, source: Int) {
+    fun frame(missing: Long, rssi: Int?, at: Long, source: Int, audioAt: Long = at) {
+        if (offline) {
+            val elapsed = (audioAt - lastAudioAt).coerceAtLeast(0L)
+            mark("outage", elapsed)
+            longest = maxOf(longest, elapsed)
+            offline = false
+        }
+        if (missing > 0) mark("loss", missing * 20L)
+        if (rssi != null && at != signalAt && audioAt - at in 0L..6500L) {
+            signalSum += rssi
+            signalCount++
+            weakest = minOf(weakest ?: rssi, rssi)
+        }
+        lastAudioAt = audioAt
         state = "streaming"
         capability = source
         received++
         lost += missing
         signal = rssi
-        signalAt = at
+        if (rssi != null && audioAt - at in 0L..6500L) signalAt = at
     }
 
     @Synchronized
     fun level(samples: ShortArray) {
+        if (mode == "mic") meter.add(samples)
         var sum = 0L
         for (sample in samples) sum += sample.toLong() * sample
         val db = 10 * log10(sum.coerceAtLeast(1).toDouble() / samples.size / 1073741824.0)
@@ -71,6 +139,10 @@ internal class BeanMonitor {
 
     @Synchronized
     fun finish(code: String = "") {
+        if (offline) {
+            mark("outage", null)
+            offline = false
+        }
         result = code
         state = "idle"
     }
@@ -119,6 +191,7 @@ internal fun runBeanSession(
                 error("beanLost")
             } catch (e: IllegalStateException) {
                 if (stopped() && e.message in listOf("beanLost", "beanScan")) return
+                if (verified && !stopped()) monitor.disconnected()
                 if (!verified || !reconnect || e.message !in listOf("beanLost", "beanScan")) throw e
                 if (deadline == Long.MAX_VALUE)
                     deadline = minOf(now() + 15000, start + 8 * 3600000L)

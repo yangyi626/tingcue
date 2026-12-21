@@ -1,5 +1,6 @@
 export { clockTime } from "./RecordingWave";
 import { RecordingWave, clockTime } from "./RecordingWave";
+import { QualityPanel, type Quality } from "./QualityPanel";
 import { Icon } from "./SoundArt";
 import { ConfirmAction } from "./Sheet";
 import { useEffect, useState, useImperativeHandle, type Ref } from "react";
@@ -9,6 +10,7 @@ export interface RecordingInfo {
   source?: "bean" | "phone" | null;
   status: string;
   samples: number;
+  quality?: Quality | null;
   gaps?: { sample: number; end?: number; reason: string }[];
   turns: { n: number; text: string; start: number; end: number }[];
 }
@@ -127,43 +129,44 @@ export function RecordingPanel({
               {clockTime(duration)}
             </p>
           )}
-          {audio.gaps?.map((gap) => (
-            <p key={gap.sample + "-" + gap.reason}>
-              {clockTime(gap.sample / 16)}
-              {gap.end != null && gap.end > gap.sample
-                ? "–" + clockTime(gap.end / 16)
-                : ""}{" "}
-              ·{" "}
-              {gap.reason === "NO_FRAMES"
-                ? en
-                  ? "The microphone disconnected. Part of the recording may be missing."
-                  : "麦克风中断，这段录音可能不完整。"
-                : gap.reason === "FAINT"
+          {audio.quality?.samples !== audio.samples &&
+            audio.gaps?.map((gap) => (
+              <p key={gap.sample + "-" + gap.reason}>
+                {clockTime(gap.sample / 16)}
+                {gap.end != null && gap.end > gap.sample
+                  ? "–" + clockTime(gap.end / 16)
+                  : ""}{" "}
+                ·{" "}
+                {gap.reason === "NO_FRAMES"
                   ? en
-                    ? "Very low input. Check nearby audio."
-                    : "录音接近静音，请核对附近声音。"
-                  : gap.reason === "DIGITAL_SILENCE"
+                    ? "The microphone disconnected. Part of the recording may be missing."
+                    : "麦克风中断，这段录音可能不完整。"
+                  : gap.reason === "FAINT"
                     ? en
-                      ? "This part is silent. Play it back to check."
-                      : "这段录音没有声音，请回听核对。"
-                    : en
-                      ? "Microphone restarted. Check audio here."
-                      : "麦克风曾重启，请核对此处录音。"}
-              {duration > 0 && (
-                <button
-                  type="button"
-                  disabled={!idle}
-                  onClick={() =>
-                    void start(
-                      Math.max(0, Math.min(gap.sample / 16, duration) - 3000),
-                    )
-                  }
-                >
-                  {en ? "Replay" : "回听附近"}
-                </button>
-              )}
-            </p>
-          ))}
+                      ? "Very low input. Check nearby audio."
+                      : "录音接近静音，请核对附近声音。"
+                    : gap.reason === "DIGITAL_SILENCE"
+                      ? en
+                        ? "This part is silent. Play it back to check."
+                        : "这段录音没有声音，请回听核对。"
+                      : en
+                        ? "Microphone restarted. Check audio here."
+                        : "麦克风曾重启，请核对此处录音。"}
+                {duration > 0 && (
+                  <button
+                    type="button"
+                    disabled={!idle}
+                    onClick={() =>
+                      void start(
+                        Math.max(0, Math.min(gap.sample / 16, duration) - 3000),
+                      )
+                    }
+                  >
+                    {en ? "Replay" : "回听附近"}
+                  </button>
+                )}
+              </p>
+            ))}
           {duration > 0 && (
             <div className="recordControls">
               <button
@@ -192,6 +195,12 @@ export function RecordingPanel({
               />
             </div>
           )}
+          <QualityPanel
+            audio={audio}
+            l={l}
+            idle={idle}
+            play={(ms) => void start(ms)}
+          />
           <ConfirmAction
             className="removeAudio"
             l={l}

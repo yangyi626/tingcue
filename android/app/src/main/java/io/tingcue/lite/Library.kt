@@ -211,6 +211,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             exec(
                 "CREATE TABLE IF NOT EXISTS recording_quiet(meeting TEXT REFERENCES recordings(meeting) ON DELETE CASCADE, sample INTEGER, stop INTEGER, kind TEXT, PRIMARY KEY(meeting,sample))"
             )
+            exec("CREATE TABLE IF NOT EXISTS recording_quality(meeting TEXT PRIMARY KEY REFERENCES recordings(meeting) ON DELETE CASCADE, report TEXT NOT NULL)")
             if ("project" !in rows("PRAGMA table_info(meetings)") { it.getText(1) })
                 exec("ALTER TABLE meetings ADD COLUMN project TEXT NOT NULL DEFAULT ''")
             exec("CREATE INDEX IF NOT EXISTS meeting_turns ON turns(meeting,role,n)")
@@ -297,7 +298,8 @@ class Library(context: Context, name: String = "tingcue.db") {
         exec("UPDATE recordings SET status=? WHERE meeting=?", status, id)
 
     @Synchronized
-    internal fun finishRecording(id: String, status: String, quiet: List<QuietSpan>) = transaction {
+    internal fun finishRecording(id: String, status: String, quiet: List<QuietSpan>, quality: JSONObject? = null) = transaction {
+        if (quality != null) exec("INSERT OR REPLACE INTO recording_quality VALUES(?,?)", id, quality.toString())
         for (span in quiet) exec(
             "INSERT OR REPLACE INTO recording_quiet VALUES(?,?,?,?)",
             id,
@@ -401,6 +403,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             exec("DELETE FROM recording_gaps WHERE meeting=?", id)
             exec("DELETE FROM recording_quiet WHERE meeting=?", id)
             exec("DELETE FROM recording_inputs WHERE meeting=?", id)
+            exec("DELETE FROM recording_quality WHERE meeting=?", id)
             recordingStatus(id, "deleted")
         }
     }
@@ -731,6 +734,9 @@ class Library(context: Context, name: String = "tingcue.db") {
                             }
                             .firstOrNull(),
                     "samples" to parts(id).sumOf { it.count.toLong() },
+                    "quality" to readRows("SELECT report FROM recording_quality WHERE meeting=?", id) {
+                        runCatching { JSONObject(it.getText(0)) }.getOrNull()
+                    }.firstOrNull(),
                     "turns" to jsonList(turns),
                     "gaps" to
                         jsonList(

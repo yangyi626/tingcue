@@ -98,12 +98,16 @@ class BeanStreamTest {
         )
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val minute = InstrumentationRegistry.getArguments().getString("beanMinute") == "1"
-        val expectedFrames = if (minute) 3001 else 301
+        val seconds = InstrumentationRegistry.getArguments().getString("beanSeconds")?.toInt()
+            ?: if (minute) 60 else 6
+        require(seconds in 6..28800)
+        val expectedFrames = seconds * 50 + 1
         val app = ctx.applicationContext as TingCue
         assumeTrue(!app.beanKey.configured())
         val dir = File(ctx.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
         val parts = mutableListOf<AudioPart>()
-        val writer = RecordingWriter(dir, { parts.add(it) }, { _, _ -> })
+        val quality = RecordingQuality()
+        val writer = RecordingWriter(dir, { parts.add(it) }, { _, _ -> }, quality)
         var samples = 0
         var gaps = 0
         var peaks = 0
@@ -168,6 +172,16 @@ class BeanStreamTest {
             assertEquals(info, samples.toLong(), received)
             assertEquals(info, expectedFrames * 320, samples)
             assertEquals(info, 1, gaps)
+            assertEquals(samples, quality.report().getInt("samples"))
+            val report = app.beanMonitor.report()
+            assertEquals(expectedFrames, report.getInt("received"))
+            assertEquals(1, report.getInt("lost"))
+            assertEquals(1, report.getInt("outages"))
+            val events = report.getJSONArray("gaps")
+            assertEquals(2, events.length())
+            assertEquals(101 * 320, events.getJSONObject(0).getInt("sample"))
+            assertEquals(20, events.getJSONObject(0).getInt("ms"))
+            assertTrue(events.getJSONObject(1).isNull("ms"))
             assertTrue(info, peaks > samples / 3 && abs(last - first - expectedFrames * 20L) < 1500L)
             assertEquals(samples, parts.sumOf { it.count })
             val voiced = parts.sumOf { AudioContinuityTest().decodedVoicedMs(it.file) }

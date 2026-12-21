@@ -216,7 +216,7 @@ internal class BeanInput(private val context: Context, private val stopped: () -
                         first = false
                         if (!stopped()) authenticated()
                     }
-                    monitor?.frame(stream.missing, rssi, rssiAt, hello[13].toInt())
+                    monitor?.frame(stream.missing, rssi, rssiAt, hello[13].toInt(), event.at)
                     return true
                 }
                 check(gatt.setCharacteristicNotification(ch, true)) { "beanProtocol" }

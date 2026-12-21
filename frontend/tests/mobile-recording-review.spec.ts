@@ -36,6 +36,37 @@ async function setup(page: Page) {
       cue: "",
       organizer,
     };
+    const link = {
+      rssi: -58,
+      weakest: -76,
+      lost: 3,
+      received: 2250,
+      outages: 1,
+      retries: 2,
+      longestMs: 1520,
+      gapCount: 2,
+      gaps: [
+        { sample: 160000, kind: "loss", ms: 60 },
+        { sample: 480000, kind: "outage", ms: 1520 },
+      ],
+    };
+    const quality = {
+      samples: 720000,
+      rms: -23,
+      floor: -62,
+      quiet: 72000,
+      clipped: 0,
+      link,
+    };
+    let history = [
+      {
+        time: 1700000000000,
+        mode: "mic",
+        result: "ok",
+        link,
+        audio: { ...quality, link: undefined },
+      },
+    ];
     const old = {
       id: "old",
       kind: "recording",
@@ -47,6 +78,8 @@ async function setup(page: Page) {
       updated: Date.now(),
       recording: {
         source: "bean",
+        quality,
+        gaps: [{ sample: 160000, reason: "NO_FRAMES" }],
         samples: 720000,
         status: "ready",
         turns: [],
@@ -88,6 +121,7 @@ async function setup(page: Page) {
           (method.startsWith("review.") && method !== "review.list")
         )
           calls.push({ method, args });
+        if (method === "bean.clearHistory") history = [];
         if (method === "bean.status")
           value = {
             state: state.testingMic || state.usingBean ? "streaming" : "idle",
@@ -95,6 +129,7 @@ async function setup(page: Page) {
             levels: Array.from({ length: 48 }, (_, i) =>
               Math.round(40 + 22 * Math.sin(i / 3) + 17 * Math.cos(i * 3)),
             ),
+            history,
             received: 499,
             lost: 1,
             retries: 0,
@@ -327,4 +362,53 @@ test("Bean management separates pairing, test, local mic level and reconnect pre
   await click("返回");
   await expect(page.getByText("录音豆已配对")).toBeVisible();
   expect(await calls(page)).toEqual([{ method: "beanKey", args: {} }]);
+});
+
+test("quality separates BLE loss and interruptions, with saved-time replay", async ({
+  page,
+}, testInfo) => {
+  const click = await setup(page);
+  await click("知识库");
+  await click("录音详情");
+  const report = page.locator(".qualityBox");
+  await report.locator("summary").click();
+  await expect(report.getByText("-62 dBFS")).toBeVisible();
+  await expect(report.getByText("10.00%")).toBeVisible();
+  await expect(report.getByText("0.13%")).toBeVisible();
+  await expect(report.getByText("1.52 s", { exact: true })).toBeVisible();
+  await expect(report.getByRole("button")).toHaveCount(2);
+  await expect(report.getByText("丢帧 · 60 ms")).toBeVisible();
+  expect(
+    await report.evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+  ).toBeTruthy();
+  if (process.env.QA41)
+    await page.screenshot({
+      animations: "disabled",
+      path: process.env.QA41 + "/" + testInfo.project.name + "-quality.png",
+    });
+  await report.getByRole("button", { name: /断线，收帧间隔 1.52 s/ }).click();
+  expect(await calls(page)).toEqual([
+    { method: "playRecording", args: { id: "old", ms: 27000 } },
+  ]);
+});
+
+test("check history is local, requires confirmation to clear", async ({
+  page,
+}, testInfo) => {
+  const click = await setup(page);
+  await click("我的");
+  await page.getByRole("button", { name: /我的设备/ }).click();
+  await click("输入录音豆配对码");
+  const report = page.locator(".qualityBox");
+  await report.locator("summary").click();
+  await expect(report.getByText("-76 dBm")).toBeVisible();
+  await report.scrollIntoViewIfNeeded();
+  if (process.env.QA41)
+    await page.screenshot({
+      animations: "disabled",
+      path: process.env.QA41 + "/" + testInfo.project.name + "-history.png",
+    });
+  await click("清空测试记录");
+  await click("确认清空");
+  await expect(report).toHaveCount(0);
 });

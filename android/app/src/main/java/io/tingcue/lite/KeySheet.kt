@@ -112,7 +112,7 @@ internal fun Activity.showKeySheet(
             else text("配置 DeepSeek 密钥", "DeepSeek API key")
         detail.text =
             if (bean) {
-                if (confirm) text("已保存的录音不受影响。", "Saved recordings will stay on this phone.")
+                if (confirm) text("该设备的测试记录将被清空，已保存的录音不受影响。", "Test history will be cleared. Saved recordings will stay on this phone.")
                 else
                     text(
                         "输入烧录时生成的配对码。配对码加密保存在本机，开始会话时才连接。",

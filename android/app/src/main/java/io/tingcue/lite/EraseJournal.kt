@@ -90,6 +90,7 @@ internal fun TingCue.finishErase() {
             EraseJournal.Step.CREDENTIALS -> {
                 keys.erase()
                 beanKey.erase()
+                BeanHistory(settings).clear()
                 beanMonitor.clear()
             }
             EraseJournal.Step.APP_DATA ->

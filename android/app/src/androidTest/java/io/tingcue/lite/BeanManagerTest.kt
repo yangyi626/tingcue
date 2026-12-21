@@ -164,6 +164,10 @@ internal class BeanManagerTest : DeliveryFixture() {
         }
         val stats = monitor.snapshot()
         assertEquals(2, gaps)
+        val link = monitor.report()
+        assertEquals(1, link.getInt("outages"))
+        assertTrue(link.getLong("longestMs") > 0)
+        assertEquals(2, link.getInt("gapCount"))
         assertEquals(1, stats.getInt("lost"))
         assertTrue(stats.getInt("retries") in 1..3)
         assertEquals(samples, stats.getInt("received") * 320)

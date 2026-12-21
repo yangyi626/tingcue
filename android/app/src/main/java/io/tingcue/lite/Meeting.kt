@@ -500,14 +500,21 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     }
 
     private fun openRecording(session: String, worker: Capture): RecordingWriter {
-        app.library.beginRecording(session, usingBean)
+        val bean = usingBean
+        val quality = RecordingQuality()
+        app.library.beginRecording(session, bean)
         return RecordingWriter(
             app.library.audioDir(session),
             { part -> app.library.segment(session, part) },
             { status, saved ->
                 val stored =
                     try {
-                        app.library.finishRecording(session, status, worker.health.bookmarks(saved))
+                        val report = runCatching {
+                            quality.report().also {
+                                if (bean) it.put("link", app.beanMonitor.report())
+                            }.takeIf { it.getLong("samples") == saved }
+                        }.getOrNull()
+                        app.library.finishRecording(session, status, worker.health.bookmarks(saved), report)
                         status
                     } catch (_: Exception) {
                         "interrupted"
@@ -521,6 +528,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                     }
                 }
             },
+            quality,
         )
     }
 
