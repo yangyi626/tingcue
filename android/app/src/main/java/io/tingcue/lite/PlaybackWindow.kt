@@ -68,8 +68,7 @@ internal class PlaybackWindow {
             val prefix = ref.startsWith(words)
             if (!prefix && !ref.endsWith(words)) return false
             val omitted = if (prefix) ref.drop(words.length) else ref.dropLast(words.length)
-            if (changesMeaning.containsMatchIn(omitted)) return false
-            if (words.count(::han) < 6 && words.count { it == ' ' } < 2) return false
+            if (!safeFragment(words, omitted)) return false
             for (pause in boundary.findAll(phrase)) {
                 val clause =
                     if (prefix) phrase.take(pause.range.first)
@@ -83,6 +82,10 @@ internal class PlaybackWindow {
                 (han(words.last()) || omitted.startsWith(' '))
         }
 
+        private fun safeFragment(words: String, omitted: String) =
+            (words.count(::han) >= 6 || words.count { it == ' ' } >= 2) &&
+                !changesMeaning.containsMatchIn(omitted)
+
         private fun enough(words: String) = words.length >= 6 || words.count(::han) >= 4
 
         fun isEcho(candidate: String, playback: String): Boolean {
@@ -93,20 +96,37 @@ internal class PlaybackWindow {
                 ('\n' in playback && words == key(playback))
         }
 
+        // A VAD split may leave one *punctuated* edge clause next to a question.
+        // Unlike a standalone echo, a cut must never rely on prefix coverage alone.
+        private fun clauseKeys(playback: String): Set<String> = buildSet {
+            for (line in playback.lineSequence()) {
+                for (pause in boundary.findAll(line).take(24)) {
+                    val head = key(line.take(pause.range.first))
+                    val tail = key(line.drop(pause.range.last + 1))
+                    if (head.isEmpty() || tail.isEmpty()) continue
+                    if (safeFragment(head, tail)) add(head)
+                    if (safeFragment(tail, head)) add(tail)
+                }
+            }
+        }
+
         // A complete cue can share one ASR result with a real question. Only remove
         // whole known phrases at an edge. Never cut on a keyword, a changed number
         // or a negative lead-in such as “不对，…”. Return one literal substring.
         fun roomText(candidate: String, playback: String): String? {
             if (playback.isBlank() || candidate.length > 1200) return candidate
             if (isEcho(candidate, playback)) return ""
-            val refs = playback.lineSequence().map(::key).filter(::enough).toSet()
-            if (refs.isEmpty()) return candidate
+            val complete = playback.lineSequence().map(::key).filter(::enough).toSet()
+            if (complete.isEmpty()) return candidate
+            val refs = complete + clauseKeys(playback)
             var room = candidate
             repeat(3) {
                 val cut =
-                    boundary.findAll(room).take(24).firstOrNull { pause ->
+                    boundary.findAll(room).take(24).lastOrNull { pause ->
                         val head = room.take(pause.range.first).trim().replaceFirst(filler, "")
-                        key(head) in refs
+                        val words = key(head)
+                        // A comma may introduce an alternative to the first clause.
+                        words in complete || (pause.value[0] !in "，," && words in refs)
                     }
                 if (cut != null) room = room.drop(cut.range.last + 1).trim()
                 else {

@@ -123,7 +123,7 @@ internal fun Library.roomLine(
                 "INSERT INTO turn_attribution VALUES(?,?,?,1,?)",
                 row.toString(),
                 if (clear) identity.name else "UNKNOWN",
-                if (identity == Identity.UNKNOWN) "unassigned" else "matcher",
+                if (!clear || identity == Identity.UNKNOWN) "unassigned" else "matcher",
                 if (clear) "clear" else "uncertain",
             )
             row
