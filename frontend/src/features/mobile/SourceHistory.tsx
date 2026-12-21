@@ -124,8 +124,8 @@ export function SourceHistory({
           </label>
           <small>
             {l(
-              "更正保留历史版本和原始转写。停用的资料仍可浏览。",
-              "Corrections preserve prior versions and original transcripts. Disabled items remain readable.",
+              "更正保留历史版本和原始转写。停用后仍可浏览，知识图谱和会中提示将不再引用。",
+              "Corrections preserve prior versions and original transcripts. Disabled items stay readable and leave the map and live cues.",
             )}
           </small>
           <button
@@ -146,8 +146,11 @@ export function SourceHistory({
           {source.versions.map((v) => (
             <article key={v.updated}>
               <small>
-                {new Date(v.updated).toLocaleString()} ·{" "}
+                {new Date(v.updated).toLocaleString(l("zh-CN", "en-US"))} ·{" "}
                 {l("仅供查阅", "Reference only")}
+                {v.project && " · " + v.project}
+                {v.enabled === false &&
+                  l(" · 当时已停用", " · Disabled at the time")}
               </small>
               <p>{v.excerpt}</p>
             </article>

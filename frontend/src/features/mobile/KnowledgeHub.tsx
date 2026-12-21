@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { native, type Doc } from "./bridge";
 import { Icon } from "./SoundArt";
 import { Sheet, Picker } from "./Sheet";
+import { groupsFor, timeline, type Fact } from "./KnowledgeTimeline";
+import type { PassageLink } from "./TipSources";
 import "./knowledge-hub.css";
 
 type L = (zh: string, en: string) => string;
@@ -148,51 +150,6 @@ export function ImportLink({
   );
 }
 
-type Fact = Logic & {
-  id: string;
-  updated: number;
-  statement: string;
-  offset: number;
-  length: number;
-};
-type Group = {
-  key: string;
-  name: string;
-  type: string;
-  files: Map<string, Doc>;
-  facts: Fact[];
-};
-function groupsFor(docs: Doc[], facts: Fact[], l: L) {
-  const current = new Map(
-    docs
-      .filter((d) => d.enabled !== false && d.kind !== "recording")
-      .map((d) => [d.id, d]),
-  );
-  const map = new Map<string, Group>();
-  function add(type: string, name: string, doc: Doc, fact?: Fact) {
-    const key = type + "-" + name.trim().toLowerCase();
-    let group = map.get(key);
-    if (!group) {
-      group = { key, name, type, files: new Map(), facts: [] };
-      map.set(key, group);
-    }
-    group.files.set(doc.id, doc);
-    if (fact) group.facts.push(fact);
-  }
-  for (const row of facts) {
-    const d = current.get(row.id);
-    if (!d || row.updated !== d.updated) continue;
-    if (row.concept) add(l("概念", "Concept"), row.concept, d, row);
-    else if (!d.project) add(l("资料", "File"), d.title, d, row);
-    if (d.project) add(l("项目", "Project"), d.project, d, row);
-  }
-  for (const d of current.values())
-    if (d.project) add(l("项目", "Project"), d.project, d);
-  return [...map.values()].sort(
-    (a, b) => b.files.size - a.files.size || b.facts.length - a.facts.length,
-  );
-}
-
 export function KnowledgeMap({
   docs,
   l,
@@ -201,11 +158,19 @@ export function KnowledgeMap({
 }: {
   docs: Doc[];
   l: L;
-  open: (id: string, offset?: number, length?: number) => void;
+  open: (
+    id: string,
+    offset?: number,
+    length?: number,
+    autoPlay?: boolean,
+    target?: { link: PassageLink },
+  ) => void;
   add: () => void;
 }) {
   const [facts, set] = useState<Fact[]>(),
     [failed, fail] = useState(false);
+  const [request, retry] = useState(0);
+  const [query, search] = useState("");
   const [key, choose] = useState(""),
     [focus, select] = useState(""),
     [page, flip] = useState(0);
@@ -224,17 +189,33 @@ export function KnowledgeMap({
     return () => {
       active = false;
     };
-  }, [docs]);
+  }, [docs, request]);
+  const groups = useMemo(
+    () => groupsFor(docs, facts ?? [], l),
+    [docs, facts, l],
+  );
+  const group = groups.find((g) => g.key === key) ?? groups[0];
+  const entries = useMemo(() => (group ? timeline(group) : []), [group]);
   if (failed || !facts)
     return (
       <p role="status">
         {failed
           ? l("图谱暂时无法加载", "Map unavailable")
           : l("正在整理关联…", "Loading…")}
+        {failed && (
+          <button
+            className="kmLink"
+            onClick={() => {
+              set(undefined);
+              fail(false);
+              retry(request + 1);
+            }}
+          >
+            {l("重试", "Retry")}
+          </button>
+        )}
       </p>
     );
-  const groups = groupsFor(docs, facts, l);
-  const group = groups.find((g) => g.key === key) ?? groups[0];
   if (!group)
     return (
       <section className="mapEmpty">
@@ -251,13 +232,54 @@ export function KnowledgeMap({
         </button>
       </section>
     );
-  const files = [...group.files.values()];
+  const needle = query.trim().toLowerCase();
+  const matches = entries
+    .map((entry) => ({
+      ...entry,
+      sources: entry.sources.filter(
+        (r) =>
+          !needle ||
+          [
+            r.statement,
+            r.concept,
+            r.scope,
+            r.basis,
+            r.method,
+            r.quote,
+            r.stamp,
+            group.files.get(r.id)?.title,
+          ].some((s) => s?.toLowerCase().includes(needle)),
+      ),
+    }))
+    .filter((entry) => entry.sources.length);
+  const hits = new Set(
+    matches.flatMap((entry) => entry.sources.map((r) => r.id)),
+  );
+  const files = [...group.files.values()].filter(
+    (d) => !needle || hits.has(d.id),
+  );
   const index = page * 3 < files.length ? page : 0;
   const visible = files.slice(index * 3, index * 3 + 3);
   const selected = visible.find((d) => d.id === focus);
-  const rows = group.facts.filter((r) => !selected || selected.id === r.id);
+  const rows = selected
+    ? matches
+        .map((entry) => ({
+          ...entry,
+          sources: entry.sources.filter((r) => selected.id === r.id),
+        }))
+        .filter((entry) => entry.sources.length)
+    : matches;
+  function visit(row: Fact) {
+    const citation = row.quote
+      ? { offset: row.offset, length: row.length, passage: row.quote }
+      : undefined;
+    open(row.id, row.offset, row.length, false, {
+      link: { id: row.id, updated: row.updated, citation },
+    });
+  }
   const switchTo = (value: string) => {
     choose(value);
+    search("");
     select("");
     flip(0);
   };
@@ -274,63 +296,83 @@ export function KnowledgeMap({
         value={group.key}
         onChange={switchTo}
       />
-      <div className="kmCanvas">
-        <button className="kmRoot" onClick={() => select("")}>
-          <small>{group.type}</small>
-          <strong>{group.name}</strong>
-        </button>
-        <svg viewBox="0 0 300 46" preserveAspectRatio="none" aria-hidden="true">
-          {visible.map((file, i) => {
-            const x = ((i + 0.5) * 300) / visible.length;
-            return (
-              <path
-                key={file.id}
-                d={"M150 0 C150 26 " + x + " 14 " + x + " 46"}
-                stroke={file.id === selected?.id ? "#275bfb" : "#96b3eb"}
-                fill="none"
-                strokeWidth="1.7"
-              />
-            );
-          })}
-        </svg>
-        <div className="kmLeaves">
-          {visible.map((d) => (
-            <button
-              key={d.id}
-              aria-pressed={selected?.id === d.id}
-              onClick={() => select(d.id === selected?.id ? "" : d.id)}
-            >
-              <Icon
-                name={
-                  d.id.startsWith("media-")
-                    ? "audio"
-                    : d.id.startsWith("web-")
-                      ? "globe"
-                      : "doc"
-                }
-                size={17}
-              />
-              <span>{d.title}</span>
-            </button>
-          ))}
-        </div>
-        {files.length > 3 && (
-          <div className="kmPages">
-            {[index - 1, index + 1].map((n, i) => (
+      <input
+        type="search"
+        aria-label={l("查找关联要点", "Find related insights")}
+        placeholder={l(
+          "在本组查找日期、观点或来源",
+          "Find a date, insight or source",
+        )}
+        value={query}
+        onChange={(e) => {
+          search(e.target.value);
+          select("");
+          flip(0);
+        }}
+      />
+      {!!files.length && (
+        <div className="kmCanvas">
+          <button className="kmRoot" onClick={() => select("")}>
+            <small>{group.type}</small>
+            <strong>{group.name}</strong>
+          </button>
+          <svg
+            viewBox="0 0 300 46"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            {visible.map((file, i) => {
+              const x = ((i + 0.5) * 300) / visible.length;
+              return (
+                <path
+                  key={file.id}
+                  d={"M150 0 C150 26 " + x + " 14 " + x + " 46"}
+                  stroke={file.id === selected?.id ? "#275bfb" : "#96b3eb"}
+                  fill="none"
+                  strokeWidth="1.7"
+                />
+              );
+            })}
+          </svg>
+          <div className="kmLeaves">
+            {visible.map((d) => (
               <button
-                key={i}
-                disabled={n < 0 || n * 3 >= files.length}
-                onClick={() => {
-                  select("");
-                  flip(n);
-                }}
+                key={d.id}
+                aria-pressed={selected?.id === d.id}
+                onClick={() => select(d.id === selected?.id ? "" : d.id)}
               >
-                {i ? l("下一组", "Next") : l("上一组", "Previous")}
+                <Icon
+                  name={
+                    d.id.startsWith("media-")
+                      ? "audio"
+                      : d.id.startsWith("web-")
+                        ? "globe"
+                        : "doc"
+                  }
+                  size={17}
+                />
+                <span>{d.title}</span>
               </button>
             ))}
           </div>
-        )}
-      </div>
+          {files.length > 3 && (
+            <div className="kmPages">
+              {[index - 1, index + 1].map((n, i) => (
+                <button
+                  key={i}
+                  disabled={n < 0 || n * 3 >= files.length}
+                  onClick={() => {
+                    select("");
+                    flip(n);
+                  }}
+                >
+                  {i ? l("下一组", "Next") : l("上一组", "Previous")}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <div className="kmCaption">
         <strong>
           {selected?.title ??
@@ -339,12 +381,22 @@ export function KnowledgeMap({
         <span>{l(rows.length + " 条要点", rows.length + " insights")}</span>
       </div>
       {selected && (
-        <button className="kmLink" onClick={() => open(selected.id)}>
+        <button
+          className="kmLink"
+          onClick={() =>
+            open(selected.id, 0, 0, false, {
+              link: { id: selected.id, updated: selected.updated },
+            })
+          }
+        >
           {l("打开资料", "Open source")}
           <Icon name="right" size={16} />
         </button>
       )}
-      {!rows.length && (
+      {!rows.length && needle && (
+        <p role="status">{l("没有匹配的要点", "No matching insights")}</p>
+      )}
+      {!rows.length && !needle && (
         <p>
           {l(
             "点选资料可打开原文。确认保存的要点会在这里显示。",
@@ -352,23 +404,65 @@ export function KnowledgeMap({
           )}
         </p>
       )}
-      {rows.map((row, i) => (
-        <article className="kmFact" key={i}>
+      {rows.map(({ fact: row, status, sources }) => (
+        <article
+          className="kmFact"
+          key={JSON.stringify([row.id, row.offset, row.statement])}
+        >
+          {status && (
+            <strong className="kmStatus" data-state={status}>
+              {status === "correction"
+                ? l("最新更正", "Latest correction")
+                : status === "earlier"
+                  ? l("早期记录", "Earlier record")
+                  : l("冲突待核对", "Check conflict")}
+            </strong>
+          )}
           <h3>{row.statement}</h3>
           <LogicDetails item={row} l={l} />
-          <button
-            className="kmLink"
-            onClick={() => open(row.id, row.offset, row.length)}
-          >
-            <Icon name="doc" size={16} />
-            <span>{group.files.get(row.id)?.title}</span>
-            <Icon name="right" size={16} />
-          </button>
+          {sources.map((source) => {
+            const doc = group.files.get(source.id)!;
+            const where =
+              source.stamp ||
+              (source.page && (source.page > 1 || /\.pdf$/i.test(doc.title))
+                ? l("第 " + source.page + " 页", "Page " + source.page)
+                : l("字符 ", "Character ") + (source.offset + 1));
+            return (
+              <button
+                className="kmLink"
+                key={JSON.stringify([source.id, source.offset])}
+                onClick={() => visit(source)}
+              >
+                <Icon name="doc" size={16} />
+                <span>
+                  {doc.title}
+                  <small>
+                    {source.excerpt
+                      ? l("原文摘录", "Excerpt")
+                      : l("已审核", "Reviewed")}{" "}
+                    · {where} ·{" "}
+                    {new Date(
+                      doc.started || source.created || source.updated,
+                    ).toLocaleDateString(l("zh-CN", "en-US"))}
+                  </small>
+                </span>
+                <Icon name="right" size={16} />
+              </button>
+            );
+          })}
         </article>
       ))}
+      {facts.some((f) => f.excerpt) && (
+        <small>
+          {l(
+            "摘录取自最近 200 份项目笔记，每份最多查找前 12,000 个字符中的 12 条。请对照原文核实更正。",
+            "Excerpts cover up to 12 matches in the first 12,000 characters of each of the latest 200 project notes. Verify changes against the source.",
+          )}
+        </small>
+      )}
       {facts.length === 1000 && (
         <small>
-          {l("仅展示最近 1000 条要点。", "Showing the latest 1,000 insights.")}
+          {l("仅展示最近 1000 条记录。", "Showing the latest 1,000 entries.")}
         </small>
       )}
     </section>

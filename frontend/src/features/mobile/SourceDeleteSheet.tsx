@@ -13,6 +13,7 @@ interface Impact {
   audio: string;
   turns: number;
   versions: number;
+  insights?: number;
   drafts: number;
   diagnostics?: number;
   retained: number;
@@ -83,6 +84,7 @@ export function SourceDeleteSheet({
   const lines = impact
     ? ([
         [l("转写原句", "Transcript entries"), impact.turns],
+        [l("已保存的知识要点", "Saved insights"), impact.insights],
         [l("历史版本", "Previous versions"), impact.versions],
         [l("录音整理草稿", "Recording drafts"), impact.reviewDraft],
         [l("录音整理笔记", "Recording notes"), impact.reviewDoc],
@@ -134,7 +136,9 @@ export function SourceDeleteSheet({
         </p>
       ) : impact ? (
         <>
-          <strong>{impact.title || item.title}</strong>
+          <strong style={{ overflowWrap: "anywhere" }}>
+            {impact.title || item.title}
+          </strong>
           {lines.some(([, value]) => !!value) && (
             <dl>
               {lines.map(([label, value]) =>

@@ -11,6 +11,7 @@ internal object ImageDistillation {
         Return only JSON {"title":"","insight":"","points":[],"evidence":[]}. All array items are strings.
         title: name the specific subject or decision in a few words. No "chat record", "screenshot", or "summary of".
         insight: lead with one concrete standalone takeaway someone could use to answer a question. Preserve scope, uncertainty, disagreements and negation. Don't assume a speaker is the user or turn opinions into facts.
+        Prefer decision → observed evidence → applicable condition or exception → repeatable action. For corrections keep the discarded value distinct from the new one. Never fill in unclear digits or turn a proposed date into a commitment.
         points: 0-4 concise non-redundant statements explaining the reason, condition, method or example actually supported. Connect scattered remarks. Include concrete names of techniques. No generic advice or invented explanations. Never repeat the insight.
         For chats, remove interface chrome, device time, battery, connectivity, avatars, usernames, speaker positions, greetings, emojis and reactions. Do not narrate who sent what. Keep business times, owners and deadlines only if meaningful. No descriptions of the layout or visible objects unless essential to the subject.
         For tables, schedules and charts preserve each relevant row's labels, values, dates and units in points (up to 60 rows). Never trade away exact figures for brevity. Ignore illegible cells and flag uncertainty. For documents and photos keep only specific useful information supported by the source.
@@ -32,6 +33,14 @@ internal object ImageDistillation {
             RegexOption.IGNORE_CASE,
         )
 
+    private val chrome =
+        Regex(
+            """(?i)(?:\d{1,2}:\d{2}\s*(?:(?:[45]G|LTE|Wi-?Fi)\s*)?(?:\d{1,3}%)?|已读|未读|对方撤回了一条消息|你撤回了一条消息|read|delivered|typing[. …]*|(?:battery|电量)\s*[:：]?\s*\d{1,3}%)"""
+        )
+
+    private fun noise(text: String) =
+        chrome.matches(text) || text.codePoints().noneMatch { Character.isLetterOrDigit(it) }
+
     // Conservative overlap check for long prose. Exempt numbers, dates, status changes
     // and table rows. Never rewrite a user edit.
     private val significant =
@@ -40,6 +49,13 @@ internal object ImageDistillation {
         )
 
     private fun repeated(point: String, insight: String): Boolean {
+        if (insight == point) return true
+        // A substring can invert polarity ("not approved" contains "approved").
+        if (
+            Regex("""(?i)不|没|未|否|无|禁止|取消|改为|除非|\b(?:no|not|never|except|unless|without)\b""")
+                .containsMatchIn("$insight $point")
+        )
+            return false
         if (insight.contains(point)) return true
         if (insight.length < 64 || point.length !in 18..insight.length || '|' in point) return false
         if (point.any { it.isDigit() } || point.any { it in "￥$¥%→" }) return false
@@ -66,16 +82,20 @@ internal object ImageDistillation {
         val title = clean(fields.opt("title"), 180)
         val insight = clean(fields.opt("insight"), 500)
         check(insight.isNotBlank()) { "noText" }
+        check(!noise(insight)) { "imageNoise" }
         val points =
             strings("points", 60, 600)
                 .map { it.removePrefix("• ").removePrefix("- ").trim() }
-                .filter { it.isNotBlank() && !repeated(it, insight) }
+                .filter { !noise(it) && !repeated(it, insight) }
                 .distinct()
         val text =
             if (points.isEmpty()) insight
             else insight + "\n\n" + points.joinToString("\n") { "• $it" }
         check(title.isNotBlank() && text.length <= 25000) { "imageIncomplete" }
-        check((listOf(title, insight) + points).none { narration.containsMatchIn(it) }) {
+        check(
+            !noise(title) &&
+                (listOf(title, insight) + points).none { narration.containsMatchIn(it) }
+        ) {
             "imageNoise"
         }
         return obj(

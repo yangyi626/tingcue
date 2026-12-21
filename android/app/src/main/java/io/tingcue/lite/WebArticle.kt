@@ -56,6 +56,11 @@ internal object WebArticle {
             .callTimeout(12, TimeUnit.SECONDS)
             .build()
 
+    private val privateParameter =
+        Regex(
+            """(?i)(?:access_token|refresh_token|token|api[_-]?key|password|passwd|signature|sig|x-amz-signature|x-goog-signature|authorization|sessionid)"""
+        )
+
     fun validate(input: String): HttpUrl {
         val url = input.trim().toHttpUrlOrNull() ?: error("linkInvalid")
         val host = url.host.trimEnd('.')
@@ -64,6 +69,7 @@ internal object WebArticle {
                 url.port == 443 &&
                 url.username.isEmpty() &&
                 url.password.isEmpty() &&
+                url.queryParameterNames.none(privateParameter::matches) &&
                 url.toString().length <= 2048 &&
                 '.' in host &&
                 ':' !in host &&
@@ -86,6 +92,12 @@ internal object WebArticle {
             )
             .remove()
         val body = html.selectFirst("article") ?: html.selectFirst("main") ?: html.body()
+        // wholeText preserves inline spacing but joins adjacent HTML blocks without a break.
+        body.select("p,li,div,section,blockquote,h1,h2,h3,h4,h5,h6,pre,tr").forEach {
+            it.before(org.jsoup.nodes.TextNode("\n"))
+            it.after(org.jsoup.nodes.TextNode("\n"))
+        }
+        body.select("td,th").forEach { it.after(org.jsoup.nodes.TextNode("\t")) }
         val text =
             body
                 .wholeText()
