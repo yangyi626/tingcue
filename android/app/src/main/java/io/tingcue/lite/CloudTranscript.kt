@@ -116,6 +116,7 @@ internal class CloudTranscript(
         recent: String = "",
         onTailLoss: () -> Unit = {},
         speaker: () -> Identity = { Identity.UNKNOWN },
+        speakerClear: () -> Boolean = { true },
         resolved: (String, Boolean, TurnAction) -> Unit,
     ) {
         check(!closed)
@@ -153,10 +154,11 @@ internal class CloudTranscript(
                 if (save && !(suspect && slot.gap)) {
                     metrics?.mark(TurnStep.ARCHIVE_QUEUED)
                     val identity = speaker()
+                    val clear = speakerClear()
                     submitWrite {
                         val row =
                             try {
-                                store.roomLine(meeting, text, range, identity)
+                                store.roomLine(meeting, text, range, identity, clear)
                             } catch (_: Exception) {
                                 writeFailed = true
                                 return@submitWrite

@@ -119,6 +119,19 @@ internal class BeanIndex(private val directory: File) {
         private const val name = "bean-v1.idx"
         private const val row = 36
 
+        // Only a verified prefix can describe a gap. A corrupt suffix is never extrapolated.
+        fun recoverGaps(directory: File, saved: Long): List<Long> {
+            if (saved <= 0 || !File(directory, name).isFile) return emptyList()
+            val gaps = mutableListOf<Long>()
+            val covered = recover(
+                directory, saved, { false },
+                missing = { offset, _, _ -> gaps.add(offset.toLong()) },
+                visit = {},
+            )
+            if (covered < saved) gaps.add(covered)
+            return gaps
+        }
+
         private fun checksum(directory: File, data: ByteArray) =
             CRC32()
                 .apply {

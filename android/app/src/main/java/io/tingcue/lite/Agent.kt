@@ -172,7 +172,7 @@ internal constructor(private val credentials: Credentials, private val http: OkH
             check(response.isSuccessful) { "provider" }
             val stream = response.body?.source() ?: error("provider")
             check(!stream.request(65537)) { "provider" }
-            JSONObject(stream.readUtf8())
+            checkedReviewResponse(stream.readByteArray())
         }
     }
 

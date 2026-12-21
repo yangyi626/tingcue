@@ -379,9 +379,22 @@ class Library(context: Context, name: String = "tingcue.db") {
                     .getOrNull()
                     ?.let { recovered.add(it) }
             }
+            // Recovery is serialized at database open. Never recreate a deleted recording,
+            // extrapolate missing sample coordinates or advertise an unconfirmed tail as intact.
+            val saved = recovered.sumOf { it.count.toLong() }
+            val gaps = try {
+                BeanIndex.recoverGaps(directory, saved)
+            } catch (_: java.io.IOException) {
+                emptyList()
+            }
             transaction {
+                val state = rows("SELECT status FROM recordings WHERE meeting=?", id) {
+                    it.getText(0)
+                }.singleOrNull()
+                if (state != "writing" && state != "interrupted") return@transaction
                 exec("DELETE FROM recording_segments WHERE meeting=?", id)
                 for (part in recovered) segment(id, part)
+                for (sample in gaps) recordingGap(id, sample, InputRecovery.NO_FRAMES)
                 recordingStatus(id, "interrupted")
             }
         }

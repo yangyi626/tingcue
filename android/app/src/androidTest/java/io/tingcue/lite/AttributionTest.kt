@@ -35,6 +35,29 @@ class AttributionTest {
         )
 
     @Test
+    fun unclearVoiceCannotBecomeLearningEvidenceAfterManualRelabel() {
+        val id = db.start("QA", "zh")
+        val inline = java.util.concurrent.Executor { it.run() }
+        val tr = CloudTranscript(db, id, inline, inline, inline, { _, _ -> error("offline") }, {})
+        for (clear in listOf(false, true)) {
+            tr.appendRoom(
+                if (clear) "这是清晰的单人发言" else "这是多人接力的发言",
+                null, null, { TurnAction.NOTE }, { fail() },
+                speaker = { Identity.SELF }, speakerClear = { clear },
+            ) { _, _, _ -> }
+        }
+        tr.close()
+        val rows = db.speakers(id)
+        val uncertain = rows.getJSONObject(0)
+        assertEquals("UNKNOWN", uncertain.getString("identity"))
+        assertFalse(uncertain.getBoolean("clear"))
+        assertEquals("SELF", rows.getJSONObject(1).getString("identity"))
+        assertTrue(rows.getJSONObject(1).getBoolean("clear"))
+        db.correctSpeaker(correct(id, uncertain.getLong("n"), 1, "SELF"))
+        assertFalse(db.speakers(id).getJSONObject(0).getBoolean("clear"))
+    }
+
+    @Test
     fun editingRepeatedWordsRefreshesOnlyTheSavedRowOnTheListeningPage() {
         val meeting = db.start("QA", "zh")
         val inline = java.util.concurrent.Executor { it.run() }

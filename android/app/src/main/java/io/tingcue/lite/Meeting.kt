@@ -128,7 +128,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         get() = id
 
     private var id = ""
-    private var playbackId = 0L
+    @Volatile private var playbackId = 0L
     private var recordedTurn = 0
 
     private fun playbackStage(state: String) {
@@ -204,7 +204,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         playbackStage("INTERRUPTED")
     }
 
-    private var sourceEpoch = 0
+    @Volatile private var sourceEpoch = 0
 
     internal fun audioRemoved(meeting: String? = null) {
         if (phase == "idle" && (meeting == null || id == meeting)) {
@@ -619,7 +619,15 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             try {
                 app.library.startSession(title, language, session, "", "recording", null)
                 writer = openRecording(session, worker)
-                worker.run(recordOnly = true, bean = usingBean, repair = repair)
+                if (repair) {
+                    check(usingBean && app.settings.getBoolean("beanReconnect", true)) { "beanMode" }
+                    val index = checkNotNull(writer).beginBeanArchive()
+                    worker.runRetainedBean(recordOnly = true, consent = repair, index = index)
+                    val link = app.beanMonitor.report()
+                    if (index.failed || link.optBoolean("unknownTail") ||
+                        link.optInt("remaining") > 0 || link.optInt("pending") > 0
+                    ) interrupted = true
+                } else worker.run(recordOnly = true, bean = usingBean)
             } catch (e: Throwable) {
                 issue = if (e is SecurityException) "micDenied" else app.errorCode(e)
             } finally {
@@ -1043,13 +1051,14 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                     BudgetCheck.unknown !in text &&
                                     !ReplyReview.hasVeto(text)
 
+                            var clearSpeaker = false
                             var attributed = Identity.UNKNOWN
                             var mixed = false
                             var sessionOnly = false
                             fun screen(candidate: String): Pair<FloatArray?, TurnAction> {
                                 // No voice can match an empty bank. Let the first
                                 // embedding run concurrently with the network request.
-                                val compare = !mixed && voices.hasReference()
+                                val compare = clearSpeaker && voices.hasReference()
                                 val vector =
                                     if (compare)
                                         runCatching { embedding?.get(0, TimeUnit.MILLISECONDS) }
@@ -1076,6 +1085,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                                 data.input,
                                                 data.refs,
                                                 trace.metrics,
+                                                language = lang,
                                             )
                                         if (
                                             !mixed && offered.isEmpty() && contextAtEnd.authorized()
@@ -1199,10 +1209,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                     val label =
                                         if (probe != null) {
                                             val eligible =
-                                                !mixed &&
-                                                    !continued &&
-                                                    !clipped &&
-                                                    playbackText.isEmpty() &&
+                                                clearSpeaker &&
                                                     decision != TurnAction.PARTIAL &&
                                                     decision != TurnAction.DROP &&
                                                     decision != TurnAction.BACKGROUND
@@ -1219,7 +1226,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                     attributed = if (OwnerPolicy.live) label else Identity.UNKNOWN
                                     val finalAction = ownerDecision(decision, attributed)
                                     segment.resolve(candidate, finalAction)
-                                    if (!mixed) voices.observe(vector, finalAction)
+                                    if (clearSpeaker) voices.observe(vector, finalAction)
                                     finalAction
                                 },
                                 { error ->
@@ -1230,6 +1237,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                     }
                                 },
                                 liveTurn = finishedTurn,
+                                speakerClear = { clearSpeaker },
                                 speaker = {
                                     if (ownerTicket == app.owner.matcher.ticket()) attributed
                                     else Identity.UNKNOWN
@@ -1277,6 +1285,10 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                         .also {
                                             mixed = it.mixed || simultaneous
                                             sessionOnly = it.sessionOnly
+                                            clearSpeaker =
+                                                evidence?.canIdentify == true &&
+                                                    !mixed && !continued && !clipped &&
+                                                    !sessionOnly && playbackText.isEmpty()
                                         }
                                 },
                                 early = ticket,
@@ -1344,11 +1356,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                                                 )
                                                             }
                                                             .getOrNull(),
-                                                        !mixed &&
-                                                            !continued &&
-                                                            !clipped &&
-                                                            playbackText.isEmpty() &&
-                                                            !sessionOnly,
+                                                        clearSpeaker,
                                                     ) == Identity.SELF
                                             }
                                             request.endedAt = end
@@ -1549,7 +1557,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             if (token.cancelled) return@execute
             try {
                 val (refs, foundAt, input, sources) = context.lookup(text, metrics)
-                val candidates = app.preparedVoice.candidates(input, refs, metrics)
+                val candidates =
+                    if (metrics == null || lang.isBlank()) emptyList()
+                    else app.preparedVoice.candidates(input, refs, metrics, language = lang)
                 if (retry) input.put("confirmedOpportunity", true)
                 var referenceIndex: Int? = null
                 fun offer(sentence: String, preparedLine: PreparedVoice.Line? = null) {
@@ -1683,6 +1693,15 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         val endTime = request.endedAt
         val changed = ChangedWeekday.current(request.question)
         val approved = changed?.answer(app.lang) ?: request.sentence
+        val offers = if (changed == null) request.prepared else emptyList()
+        val metrics = diagnostics?.get(turnId)?.metrics
+        val clip = app.preparedVoice.match(approved, offers)
+        val offer = clip?.line ?: offers.firstOrNull { it.answer == approved }
+        if (offer != null && !offer.validFor(metrics)) {
+            diagnostics?.get(turnId)?.interrupt("REPLACED")
+            request.token.cancel()
+            return
+        }
         if (diagnostics?.keepPlaying(turnId, cue, approved, request.question) == true) {
             app.update()
             return
@@ -1701,9 +1720,6 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         privateCue = method != null
         cue = approved
         if (changed != null) diagnostics?.get(turnId)?.metrics?.mark(TurnStep.CORRECTED_DAY)
-        val offers = if (changed == null) request.prepared else emptyList()
-        val clip = app.preparedVoice.match(approved, offers)
-        val metrics = diagnostics?.get(turnId)?.metrics
         val trial = shadow
         if (trial?.isDone == true && !request.sessionOnly && changed == null && metrics != null) {
             runCatching {
@@ -1729,8 +1745,11 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         playbackStage("QUEUED")
         val token = ++playbackId
         val epoch = request.epoch
-        fun authorized() = app.contextFence.current(epoch) && method?.current() != false
-        fun ownsPlayback() = playbackId == token && phase == "active" && authorized()
+        // Only volatile state and the original grants may be read from the audio thread.
+        fun authorized() =
+            playbackId == token && phase == "active" && app.contextFence.current(epoch) &&
+                method?.current() != false && offer?.validFor(metrics) != false
+        fun ownsPlayback() = authorized()
         val cueEnd = endTime
         timings.put("ttsSubmitMs", SystemClock.elapsedRealtime() - endTime)
         speech.speak(
@@ -1768,6 +1787,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                     }
                 } else null,
             prepared = clip,
+            offer = offer,
             session = method?.voice ?: sessionVoice,
             replyAudio = if (method == null) replyAudio else null,
             onAudioReady = { submitted, ready ->

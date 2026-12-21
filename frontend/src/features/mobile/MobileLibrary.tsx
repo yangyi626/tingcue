@@ -1,5 +1,6 @@
 import { KnowledgeMap, ImportLink, sourceType } from "./KnowledgeHub";
-import { useState, useEffect } from "react";
+import type { PassageLink } from "./TipSources";
+import { useState, useEffect, useMemo } from "react";
 import { SourceDeleteSheet } from "./SourceDeleteSheet";
 import { ImageImport } from "./ImageImport";
 import { Icon } from "./SoundArt";
@@ -63,12 +64,22 @@ export function MobileLibrary({
   pending: number;
   l: PickText;
   fail: (e: string) => void;
-  open: (id: string, offset?: number, len?: number, autoPlay?: boolean) => void;
+  open: (
+    id: string,
+    offset?: number,
+    len?: number,
+    autoPlay?: boolean,
+    target?: { link: PassageLink },
+  ) => void;
   select: (id: string) => void;
   idle: boolean;
 }) {
   const [search, setSearch] = useState("");
   const [project, setProject] = useState("");
+  const graphDocs = useMemo(
+    () => (project ? docs.filter((d) => d.project === project) : docs),
+    [docs, project],
+  );
   const [graph, showGraph] = useState(false);
   const [meetings, category] = useState(true);
   const [filter, filters] = useState(false);
@@ -196,7 +207,7 @@ export function MobileLibrary({
       </div>
       {graph ? (
         <KnowledgeMap
-          docs={docs}
+          docs={graphDocs}
           l={l}
           open={open}
           add={() => switchTab(false)}

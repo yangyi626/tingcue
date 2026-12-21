@@ -16,6 +16,47 @@ class RecordingRecoveryTest {
     private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun retainedBeanGapSurvivesTailRecoveryWithoutInventingAudio() {
+        val name = "bean-tail-${UUID.randomUUID()}.db"
+        var db = Library(ctx, name)
+        val id = db.start("bean", "zh")
+        val dir = db.audioDir(id)
+        try {
+            db.beginRecording(id, bean = true)
+            check(dir.mkdirs() || dir.isDirectory)
+            val index = BeanIndex(dir)
+            index.bind()
+            val step = RecordingTail.step
+            val pcm = ShortArray(step * 2) { 3500 }
+            index.offer(BeanSpan(0, 0, null, step, false))
+            index.offer(BeanSpan(step + 320, step, null, step, false))
+            val saved = RecordingTail(dir).preserve(0, pcm, pcm.size, sync = true)
+            assertEquals(pcm.size, saved)
+            index.checkpoint(saved.toLong())
+            assertFalse(index.failed)
+            repeat(2) {
+                db.close()
+                db = Library(ctx, name)
+                val recording = db.readMeeting(id)!!.getJSONObject("recording")
+                assertEquals("interrupted", recording.getString("status"))
+                assertEquals(pcm.size, recording.getInt("samples"))
+                val gaps = recording.getJSONArray("gaps")
+                assertEquals(1, gaps.length())
+                assertEquals(step, gaps.getJSONObject(0).getInt("sample"))
+            }
+            db.deleteAudio(id)
+            db.close()
+            db = Library(ctx, name)
+            assertFalse(dir.exists())
+            assertTrue(db.parts(id).isEmpty())
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun restoresUnsealedSpeechOnceWithoutChangingCaptureAccounting() {
         val name = "tail-${UUID.randomUUID()}.db"
         var db = Library(ctx, name)

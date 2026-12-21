@@ -161,8 +161,12 @@ class BeanRepairTest {
             }
         try {
             app.beanKey.save("00".repeat(16))
-            capture.run(recordOnly = true, bean = true, repair = true)
+            val index = writer.beginBeanArchive()
+            capture.runRetainedBean(recordOnly = true, consent = true, index = index)
             writer.finish()
+            assertFalse(index.failed)
+            assertEquals(saved, BeanIndex.recover(dir, saved, { false }, visit = {}))
+            assertTrue(BeanIndex.recoverGaps(dir, saved).isEmpty())
             val report = app.beanMonitor.report()
             println(
                 "Frames=$processed stored=$saved gaps=$gaps recovered=" + report.getInt("restored")

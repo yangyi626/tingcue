@@ -12,10 +12,10 @@ internal class NativeEvolutionTest : ReviewFixture() {
         assertTrue(approve(row, false))
         assertTrue(approve(record("谁确认回滚方式？", "Atlas 周四上线。"), false))
         val scope = scopes().single()
-        val index = HermesIndex(db, api)
         try {
-            assertTrue(index.step { true })
+            assertTrue(HermesIndex(db, api).step { true })
             restart()
+            val index = HermesIndex(db, api)
             for (query in listOf("云", "aTLAs 云", "云端", "ＡＴＬＡＳ 云端")) {
                 val hits = index.search(jobs().first(), query) { true }
                 assertEquals(query, 1, hits.length())
@@ -87,13 +87,13 @@ internal class NativeProofTest : ApprovalFixture() {
         val profile = options(use = true).profile
         val d = proposal()
         val c = confirm(d)
-        val index = HermesIndex(db, (app.applicationContext as HermesApplication).learningPort)
+        val port = (app.applicationContext as HermesApplication).learningPort
         fun match() =
             db.liveSkills(MeetingScope("QA", anchor, "QA"), "discussion", "zh", "") { true }
                 ?.snapshot
                 ?.match(c.scope, "这次能上线吗？", Applicability.OPEN, openDeliveryQuestion = true)
         try {
-            assertTrue(index.step { true })
+            assertTrue(HermesIndex(db, port).step { true })
             assertNotNull(match())
             val source = db.validProof(d.job, d.method.realm)!!
             db.exec(
@@ -103,7 +103,10 @@ internal class NativeProofTest : ApprovalFixture() {
             restart()
             assertNull(match())
             assertFalse(db.skillReady(c))
-            assertTrue(runCatching { index.search(d.job, "回滚") { true } }.isFailure)
+            val failure = assertThrows(IllegalStateException::class.java) {
+                HermesIndex(db, port).search(d.job, "回滚") { true }
+            }
+            assertTrue(failure.message in setOf("INDEX_UNAVAILABLE", "SOURCE_GONE"))
             assertFalse(db.projectedObjects(c.realm, db.learningOptions()).any { it.id == d.job })
         } finally {
             LearningFiles(app).erase(profile, c.realm)

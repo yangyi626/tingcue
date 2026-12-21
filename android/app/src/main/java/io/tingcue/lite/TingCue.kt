@@ -391,7 +391,9 @@ open class TingCue : Application() {
                     token,
                 )
             } ?: error("stale")
-        return preparedVoice.register(ticket, draft, refs, personalized = preferences.isNotEmpty())
+        return preparedVoice.register(
+            ticket, draft, refs, personalized = preferences.isNotEmpty(), language = lang, scene = scene
+        )
     }
 }
 
