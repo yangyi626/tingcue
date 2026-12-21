@@ -33,7 +33,12 @@ export function LearningJobs({
 }) {
   const [scope, choose] = useState("");
   const [query, input] = useState("");
-  const [hits, result] = useState<(Quote & { body: string })[]>();
+  const [results, result] = useState<{
+    board: Board;
+    hits: (Quote & { body: string })[];
+  }>();
+  // A refresh can withdraw any hit, even if the selected job is still present.
+  const hits = results?.board === board ? results.hits : undefined;
   const [pending, wait] = useState(false);
   const [error, report] = useState("");
   const selected = board.jobs.find((j) => j.id === scope && j.searchable);
@@ -43,12 +48,17 @@ export function LearningJobs({
     report("");
     result(undefined);
     try {
-      result(
-        await study<(Quote & { body: string })[]>("search", selected.revision, {
-          id: selected.id,
-          query: query.trim(),
-        }),
-      );
+      result({
+        board,
+        hits: await study<(Quote & { body: string })[]>(
+          "search",
+          selected.revision,
+          {
+            id: selected.id,
+            query: query.trim(),
+          },
+        ),
+      });
     } catch (e) {
       report(studyError(e, l));
     } finally {
@@ -136,7 +146,11 @@ export function LearningJobs({
                   placeholder={l("输入原句关键词", "Enter keywords")}
                   disabled={pending}
                   value={query}
-                  onChange={(e) => input(e.target.value)}
+                  onChange={(e) => {
+                    input(e.target.value);
+                    result(undefined);
+                    report("");
+                  }}
                 />
                 <button
                   className="stageSecondary"

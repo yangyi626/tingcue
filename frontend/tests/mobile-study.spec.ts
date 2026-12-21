@@ -2,9 +2,14 @@ import { test, expect, type Page, type Locator } from "@playwright/test";
 
 // A WebView UI fixture. Native calls, actual persistence and skill execution have separate
 // Android tests. These synthetic records have no access to a provider, microphone or real notes.
-async function mount(page: Page, lang: "zh" | "en" = "zh", enabled = true) {
+async function mount(
+  page: Page,
+  lang: "zh" | "en" = "zh",
+  enabled = true,
+  pausedMethod = false,
+) {
   await page.addInitScript(
-    ({ lang, enabled }) => {
+    ({ lang, enabled, pausedMethod }) => {
       const en = lang === "en";
       const text = en
         ? "Will external dependencies be ready on time?"
@@ -72,8 +77,9 @@ async function mount(page: Page, lang: "zh" | "en" = "zh", enabled = true) {
               {
                 ...sample,
                 id: "a",
-                status: "active",
+                status: pausedMethod ? "paused" : "active",
                 revision: 2,
+                expires: pausedMethod ? 2000000000000 : 0,
                 ready: true,
                 method: methods[2],
                 before: undefined,
@@ -280,7 +286,7 @@ async function mount(page: Page, lang: "zh" | "en" = "zh", enabled = true) {
         },
       };
     },
-    { lang, enabled },
+    { lang, enabled, pausedMethod },
   );
   await page.goto("/");
   await page
@@ -523,4 +529,34 @@ test("a full index leaves the reviewed quotes open and gives a way to recover", 
   await expect(sheet.locator(".studyDialogue")).toHaveCount(2);
   await expect(btn(sheet, "返回")).toBeEnabled();
   await expect(page.getByText(/已加入反思队列/)).toHaveCount(0);
+});
+
+test("changing the search clears old quotes before the next request", async ({
+  page,
+}) => {
+  await mount(page);
+  await page.locator(".studyEntry").click();
+  await dialog(page).locator("button.studyCard").last().click();
+  await btn(dialog(page), "查找相关片段").click();
+  const field = dialog(page).getByRole("searchbox");
+  await field.fill("外部依赖");
+  await btn(dialog(page), "本机检索").click();
+  await expect(dialog(page).locator(".studyResult")).toHaveCount(1);
+  await field.fill("回滚");
+  await expect(dialog(page).locator(".studyResult")).toHaveCount(0);
+});
+
+test("editing a paused method preserves its expiry and needs a separate resume", async ({
+  page,
+}) => {
+  await mount(page, "zh", true, true);
+  await page.locator(".studyEntry").click();
+  await dialog(page).locator("button.studyCard").nth(1).click();
+  await btn(dialog(page), "修改说法").click();
+  await dialog(page).getByRole("radio").first().check();
+  await btn(dialog(page), "保存并保持暂停").click();
+  await expect(page.getByText("已保存更改。")).toBeVisible();
+  const saved = await event(page);
+  expect(saved).toMatchObject({ action: "edit", expectedRevision: 2 });
+  expect(saved).not.toHaveProperty("expires");
 });

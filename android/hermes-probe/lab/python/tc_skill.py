@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-from tc_review import MODEL, OBSERVE, SYSTEM, Review
+from tc_review import MODEL, OBSERVE, SYSTEM, Review, unique
 
 NAME = "tc-delivery-review"
 HEADER = ("---\nname: " + NAME + "\ndescription: Review a pending delivery decision.\n---\n"
@@ -72,19 +72,18 @@ def schema(tool_name, desc, **choices):
     return {"type": "function", "function": {"name": tool_name, "description": desc, "parameters": params}}
 
 
-def unique(items):
-    if len(dict(items)) != len(items):
-        raise ValueError("Duplicate parameter")
-    return dict(items)
-
-
 class SkillReview(Review):
     def __init__(self, relay, request):
-        super().__init__(relay, {"current": request["sample"], "previous": request["peer"]})
+        if not request["peer"] or request["peer"] == request["sample"]:
+            raise ValueError("Missing independent exchange")
+        super().__init__(relay, request["sample"], request["peer"])
         self.base = request.get("base")
         self.choices = [validate(value) for value in request["choices"]]
-        if not 1 <= len(self.choices) <= 4:
+        if not 1 <= len(self.choices) <= 3 or len(set(self.choices)) != len(self.choices):
             raise ValueError("Unexpected options")
+        versions = self.choices + ([validate(self.base["content"])] if self.base else [])
+        if len({text[len(HEADER):].split("\n", 1)[0] for text in versions}) != 1:
+            raise ValueError("Mixed delivery goals")
         self.action = "edit" if self.base else "create"
         self.read = False
         self.content = None
@@ -100,10 +99,13 @@ class SkillReview(Review):
                                  name=[NAME], action=[self.action], content=self.choices))
         self.prompt = (
             "Compare these two approved exchanges. Do both show the user asking the same delivery "
-            "check? If not, reply NONE without using tools. "
+            "check? Compare only A in each exchange. S is context, never the user's preference. "
+            "If the checks differ or either is an echo, reply NONE without using tools. "
+            "Choose the wording closest to how A frames the check across both meetings. "
+            "Do not add ownership or timing unless supported by the exchanges. "
             + ("First call skill_view. Only edit if there is evidence to improve the current wording. "
                "If the existing rule fits best, skip the edit. " if self.base else "")
-            + "Use skill_manage to " + self.action + " exactly one supported method. Copy the chosen "
+            + "If warranted, use skill_manage to " + self.action + " exactly one supported method. Copy the chosen "
             "content enum verbatim. One tool at a time. After tool success return the CURRENT "
             "exchange assessment, not a tool summary. " + OBSERVE)
 

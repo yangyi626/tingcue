@@ -24,6 +24,12 @@ OBSERVE = (
 )
 
 
+def unique(items):
+    if len(dict(items)) != len(items):
+        raise ValueError("Duplicate parameter")
+    return dict(items)
+
+
 def _response(httpx, request, data, msg, stop):
     """Adapt one complete, validated broker response to the SDK's selected wire format."""
     body = {"id": "tc-review", "model": MODEL, "created": 1}
@@ -41,8 +47,20 @@ def _response(httpx, request, data, msg, stop):
                           content=("".join(events) + "data: [DONE]\n\n").encode())
 
 
+def exchange(value):
+    if not isinstance(value, dict) or set(value) != {"S", "A"}:
+        raise ValueError("Unexpected exchange fields")
+    if any(not isinstance(text, str) or not text.strip() or len(text) > 180
+           for text in value.values()):
+        raise ValueError("Invalid exchange")
+    return value
+
+
 class Review:
-    def __init__(self, relay, sample):
+    def __init__(self, relay, sample, peer=None):
+        sample = exchange(sample)
+        if peer is not None:
+            sample = {"current": sample, "previous": exchange(peer)}
         self.relay = relay
         self.sample = json.dumps(sample, ensure_ascii=False, separators=(",", ":"))
         if len(self.sample) > 2000:
@@ -97,7 +115,10 @@ class Review:
             if not response:
                 self.failed = True
                 return httpx.Response(403, request=request, json={"error": "cancelled"})
-            choices = json.loads(response)["choices"]
+            if time.monotonic() >= self.deadline:
+                self.failed = True
+                return httpx.Response(403, request=request, json={"error": "expired"})
+            choices = json.loads(response, object_pairs_hook=unique)["choices"]
             if len(choices) != 1:
                 raise ValueError("Unexpected choices")
             msg, stop = self.accept(choices[0])

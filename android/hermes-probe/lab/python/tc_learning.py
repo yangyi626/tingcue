@@ -57,12 +57,16 @@ def run(runtime, directory, operation, payload, relay):
                 from tc_skill import publish
                 result["skill"] = publish(home, request["skill"])
         elif operation == "review":
-            if "peer" in request:
-                from tc_skill import SkillReview
-                result = SkillReview(relay, request).run(home)
-            else:
-                from tc_review import Review
-                result = Review(relay, request["sample"]).run(home)
+            from tc_review import Review
+            try:
+                if "peer" in request:
+                    from tc_skill import SkillReview
+                    reviewer = SkillReview(relay, request)
+                else:
+                    reviewer = Review(relay, request["sample"])
+            except (KeyError, TypeError, ValueError):
+                return json.dumps({"stage": "rejected"})
+            result = reviewer.run(home)
         else:
             raise ValueError("Unsupported operation")
     return json.dumps(result, ensure_ascii=False)
@@ -81,22 +85,27 @@ def _sessions(home, request, write):
     """One physical database per scope. Only opaque references return over IPC."""
     import re
     import uuid
+    import unicodedata
     from hermes_state import SessionDB
     from tools.session_search_tool import session_search
 
-    def keys(text):
+    def keys(text, legacy=False, indexing=False):
         # Hermes builds use different FTS tokenizers. Derive searchable index terms
         # from the permitted text only; never forward raw user FTS operators.
+        if not legacy:
+            text = unicodedata.normalize("NFKC", text)
         tokens = []
         for part in re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.casefold()):
             if "\u3400" <= part[0] <= "\u9fff":
+                if indexing and not legacy:
+                    tokens.extend(part)
                 tokens.extend(part[i:i+2] for i in range(max(1, len(part)-1)))
             else:
                 tokens.append(part)
         return list(dict.fromkeys("tc" + hashlib.sha256(t.encode()).hexdigest()[:20] for t in tokens))
 
     def terms_for(other, own):
-        return " ".join(keys(own + " " + other))
+        return " ".join(keys(own + " " + other, indexing=True))
 
     sessions = request.get("sessions", [])
     expected = {} if write else request.get("expectedSessions", {})
@@ -127,8 +136,13 @@ def _sessions(home, request, write):
             if [r["role"] for r in rows] != ["assistant", "user", "user"]:
                 raise ValueError("Invalid speaker order")
             other, own, terms = [r["content"] for r in rows]
-            if digest != _session_digest(sid, other, own) or terms != terms_for(other, own):
+            if digest != _session_digest(sid, other, own):
                 raise ValueError("Invalid session contents")
+            if terms != terms_for(other, own):
+                # Existing projections only have bigrams. Keep their original search semantics
+                # until the next authorized rebuild, without modifying a published database.
+                if write or terms != " ".join(keys(own + " " + other, legacy=True)):
+                    raise ValueError("Invalid session index")
         results = []
         for query in queries:
             if not isinstance(query, str) or len(query) > 120:
@@ -138,5 +152,8 @@ def _sessions(home, request, write):
                 results.append([])
                 continue
             result = json.loads(session_search(query=" ".join(terms), db=db, limit=3, detail="full"))
-            results.append([row["session_id"] for row in result["results"]][:3])
+            hits = [row["session_id"] for row in result["results"]]
+            if any(sid not in expected for sid in hits):
+                raise ValueError("Unexpected session hit")
+            results.append(hits[:3])
         return results

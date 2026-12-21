@@ -52,10 +52,9 @@ Provenance: two approved exchanges
 """
 }
 
+@OptIn(ExperimentalStdlibApi::class)
 internal fun skillHash(data: String) =
-    MessageDigest.getInstance("SHA-256").digest(data.toByteArray()).joinToString("") {
-        "%02x".format(it)
-    }
+    MessageDigest.getInstance("SHA-256").digest(data.toByteArray()).toHexString()
 
 internal fun DeliveryCheck.parseSkill(lang: String, text: String): String? {
     if (text.toByteArray().size > 4096) return null
@@ -64,22 +63,28 @@ internal fun DeliveryCheck.parseSkill(lang: String, text: String): String? {
 
 internal fun MethodCard.skillText() = goal.skillText(scope.lang, action)
 
+internal fun MethodCard.activeNow() =
+    status == "active" && (expires == 0L || expires > System.currentTimeMillis())
+
 internal fun Library.validProof(job: String, realm: String, preview: Boolean = false): StudyPair? {
     val states = if (preview) "'observed','queued','authorized','sending'" else "'observed'"
     val mark =
         rows(
-                """SELECT j.doc,j.n,j.revision FROM current_observation j
+                """SELECT j.doc,j.n,j.revision,j.fingerprint,j.consent FROM current_observation j
         JOIN review_run r ON r.job=j.id AND r.scope=?
         WHERE j.id=? AND j.stage IN ($states) AND r.stage=j.stage AND j.role='support'
         AND j.extractor=2""",
                 realm,
                 job,
             ) {
-                Triple(it.getText(0), it.getLong(1), it.getLong(2))
+                List(5) { i -> it.getText(i) }
             }
             .singleOrNull() ?: return null
-    return studyPair(mark.first, mark.second, mark.third)?.takeIf {
-        it.realm == realm && !it.sample.counter
+    return studyPair(mark[0], mark[1].toLong(), mark[2].toLong())?.takeIf {
+        it.realm == realm &&
+            !it.sample.counter &&
+            it.sample.fingerprint() == mark[3] &&
+            it.epoch == mark[4].toLong()
     }
 }
 
@@ -178,10 +183,7 @@ internal fun Library.studyPlan(
             hasCounter(p.realm) ||
             rows("SELECT 1 FROM skill_draft WHERE scope=?", p.realm) { true }.isNotEmpty() ||
             (base != null &&
-                (base.status != "active" ||
-                    !validSkill(base) ||
-                    skillOwner(base) != "agent" ||
-                    (base.expires > 0 && base.expires <= System.currentTimeMillis())))
+                (!base.activeNow() || !validSkill(base) || skillOwner(base) != "agent"))
     )
         return StudyPlan(p)
     val peer =

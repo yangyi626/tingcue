@@ -177,20 +177,37 @@ internal data class StudyPair(val sample: DeliverySample, val realm: String, val
 // general rejection of the user's method. Use the same guard in the next meeting.
 internal val settledDelivery =
     Regex(
-        """(?:已(?:经)?|都|全都|全部|均)(?:都|全部|完全|正式|悉数|提前|逐项)?(?:到位|解决|落实|确认|核实|通过|验收|就绪|完成|准备好|搞定|处理好|签字|签收|批准|敲定)|""" +
-            """(?:到位|落实|确认|解决|搞定|就绪|完成|准备好|通过|处理好|签收|敲定)了|没有遗留|没问题|无待办|""" +
-            """\b(?:signed[ -]off|taken care of|all set|cleared|settled|resolved|confirmed|approved|completed|ready|done|nothing (?:left|outstanding))\b""",
+        """(?:已(?:经)?|都|全都|全部|均)(?:都|全部|完全|正式|悉数|提前|逐项)?(?:验证|到位|解决|落实|确认|核实|通过|验收|就绪|完成|准备好|搞定|处理好|签字|签收|批准|敲定)|""" +
+            """(?:验证|到位|落实|确认|解决|搞定|就绪|完成|准备好|通过|处理好|签收|敲定)了|没有遗留|没问题|无待办|""" +
+            """\b(?:signed[ -]off|taken care of|all set|cleared|settled|resolved|verified|confirmed|approved|completed|ready|done|nothing (?:left|outstanding))\b""",
         RegexOption.IGNORE_CASE,
     )
 
+// Older projections must pass the same filters as a new preview. A manually labelled
+// speaker may still be quoting a suggestion from outside this meeting.
+private val quotedAdvice =
+    Regex(
+        """(?:助手|耳机|提词器|提示语|照念|照提示|按提示|跟读|复述|人工智能)|""" +
+            """\b(?:assistant|earpiece|teleprompter|suggested wording|reading from|read back|AI)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+internal fun studyTextEligible(
+    signal: String,
+    response: String,
+    goal: DeliveryCheck,
+    counter: Boolean,
+): Boolean =
+    learningTextAllowed(signal) &&
+        learningTextAllowed(response) &&
+        !quotedAdvice.containsMatchIn(signal) &&
+        !quotedAdvice.containsMatchIn(response) &&
+        !((counter || goal.terms.containsMatchIn(signal)) &&
+            settledDelivery.containsMatchIn(signal))
+
 internal fun Library.studyPair(doc: String, n: Long, revision: Long): StudyPair? {
     val pair = deliverySample(doc, n, revision) ?: return null
-    if (
-        (pair.counter || pair.check.terms.containsMatchIn(pair.signal)) &&
-            settledDelivery.containsMatchIn(pair.signal)
-    )
-        return null
-    if (!learningTextAllowed(pair.signal) || !learningTextAllowed(pair.response)) return null
+    if (!studyTextEligible(pair.signal, pair.response, pair.check, pair.counter)) return null
     val data =
         rows(
                 """SELECT h.anchor,h.role_key,h.epoch FROM hermes_session h
@@ -230,6 +247,13 @@ internal fun Library.studyPreview(args: JSONObject) =
 internal fun Library.queueStudy(args: JSONObject) =
     synchronized(this) {
         transaction {
+            // Claim the request in the same transaction as the job. Withdrawal may delete
+            // the job, but replaying its WebView request must not authorize another send.
+            if (args.has("opId")) {
+                var claimed = false
+                styleOperation(args) { claimed = true }
+                if (!claimed) return@transaction false
+            }
             val options = learningOptions()
             val reflect = args.getBoolean("reflect")
             check(
@@ -325,6 +349,12 @@ internal fun Library.queueStudy(args: JSONObject) =
         }
     }
 
+// Edited manual preferences in existing libraries use either NULL or 0 for no turn.
+internal const val GLOBAL_MEMORY =
+    """p.active=1 AND p.doc IS NULL AND coalesce(p.source_turn,0)=0
+    AND NOT EXISTS(SELECT 1 FROM pref_scope s WHERE s.text=p.text AND (s.lang<>'' OR s.scene<>''))
+    AND NOT EXISTS(SELECT 1 FROM pref_evidence e WHERE e.uid=p.uid)"""
+
 // A user must explicitly select every preference. A source-bound rule is never copied globally.
 internal fun Library.selectMemory(args: JSONObject) =
     synchronized(this) {
@@ -337,7 +367,7 @@ internal fun Library.selectMemory(args: JSONObject) =
                     check(learningOptions().keep && canStudy()) { "BUSY" }
                     val selected =
                         rows(
-                                "SELECT text FROM pref_metadata WHERE uid=? AND revision=?",
+                                "SELECT p.text FROM pref_metadata p WHERE p.uid=? AND p.revision=? AND $GLOBAL_MEMORY",
                                 uid,
                                 revision,
                             ) {
@@ -348,7 +378,7 @@ internal fun Library.selectMemory(args: JSONObject) =
                     val others =
                         rows(
                             """SELECT p.text FROM pref_metadata p JOIN hermes_preference h
-                        ON h.uid=p.uid AND h.revision=p.revision WHERE h.uid<>?""",
+                        ON h.uid=p.uid AND h.revision=p.revision WHERE h.uid<>? AND $GLOBAL_MEMORY""",
                             uid,
                         ) {
                             it.getText(0)
@@ -363,24 +393,10 @@ internal fun Library.selectMemory(args: JSONObject) =
                     }
                     check((others + selected).joinToString("\n§\n").length <= 1375) { "CAPACITY" }
                     exec(
-                        """INSERT OR IGNORE INTO hermes_preference SELECT uid,revision FROM pref_metadata
-                    WHERE uid=? AND revision=? AND active=1 AND doc IS NULL
-                    AND NOT EXISTS(SELECT 1 FROM pref_scope s WHERE s.text=pref_metadata.text AND (s.lang<>'' OR s.scene<>''))""",
+                        "INSERT OR IGNORE INTO hermes_preference(uid,revision) VALUES(?,?)",
                         uid,
                         revision,
                     )
-                    check(
-                        rows(
-                                "SELECT 1 FROM hermes_preference WHERE uid=? AND revision=?",
-                                uid,
-                                revision,
-                            ) {
-                                true
-                            }
-                            .isNotEmpty()
-                    ) {
-                        "STALE"
-                    }
                 } else {
                     exec("DELETE FROM hermes_preference WHERE uid=? AND revision=?", uid, revision)
                 }
