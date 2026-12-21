@@ -9,3 +9,4 @@
 bool authorize(const uint8_t key[16], const uint8_t hello[HELLO], const uint8_t request[START]);
 bool encode(const int16_t *samples, uint32_t sequence, uint8_t out[PACKET]);
 void forget(void);
+void compress_prefix(const int16_t *samples, uint8_t *block);

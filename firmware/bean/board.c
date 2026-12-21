@@ -6,6 +6,7 @@
 #include <ble.h>
 #include <string.h>
 #include "stream.h"
+#include "platform.h"
 #include "pairing.h"
 #if REPAIR
 #include "repair.h"
@@ -58,6 +59,7 @@ __attribute__((noreturn)) static void fail(void) {
     off();
 #if REPAIR
     repair_clear();
+    memset(pcm, 0, sizeof pcm);
 #endif
     NVIC_SystemReset();
 }
@@ -90,7 +92,11 @@ static void time_update(void) {
     fraction &= 32767;
 }
 static void sleep_tick(void) {
-    NRF_RTC2->CC[0] = (NRF_RTC2->COUNTER + (streaming ? 64 : 320)) & 0xffffff;
+    bool busy = streaming;
+#if REPAIR
+    busy |= repair_active();
+#endif
+    NRF_RTC2->CC[0] = (NRF_RTC2->COUNTER + BEAN_WAKE_TICKS(busy)) & 0xffffff;
     sd_app_evt_wait();
 }
 static void configure(uint32_t id, ble_cfg_t cfg) {
@@ -195,9 +201,15 @@ static void advertise(void) {
 #if LIVE
 static unsigned active, completed, discard;
 static uint32_t mic_ready_at;
+static unsigned dma_samples(void) {
+#if REPAIR
+    if (repair_active()) return SAMPLES / 2;
+#endif
+    return SAMPLES;
+}
 static void queue(unsigned i) {
     NRF_PDM->SAMPLE.PTR = (uint32_t)pcm[i];
-    NRF_PDM->SAMPLE.MAXCNT = SAMPLES;
+    NRF_PDM->SAMPLE.MAXCNT = dma_samples();
 }
 static void begin_mic(void) {
     require(sd_clock_hfclk_request());
@@ -221,7 +233,7 @@ static void start_pdm(void) {
     NRF_PDM->EVENTS_STARTED = NRF_PDM->EVENTS_END = 0;
     NRF_PDM->ENABLE = 1;
     queue(0);
-    discard = 10;
+    discard = dma_samples() == SAMPLES ? 10 : 20;
     NRF_PDM->TASKS_START = 1;
     next = ms + 80;
 }
@@ -248,7 +260,7 @@ static int16_t *read_mic(void) {
         return NULL;
     NRF_PDM->EVENTS_END = 0;
     __DMB();
-    next = ms + 38;
+    next = ms + (dma_samples() == SAMPLES ? 38 : 18);
     int16_t *frame = pcm[completed];
     completed ^= 1;
     if (discard) {
@@ -283,14 +295,18 @@ static void write_request(const ble_gatts_evt_write_t *w) {
     if (w->handle == recovery.value_handle) {
         if (!capable || !subscribed || w->offset || w->len != REPAIR_CMD ||
             (streaming && !repair_active())) fail();
+        time_update();
         unsigned op = repair_command(w->data, ms);
         if (!op || op == PURGE) fail();
         if (op == START_NEW) {
             begin_mic();
             streaming = true;
         }
-        if (op == STOP) off();
-        else {
+        if (op == STOP) {
+            off();
+            waiting = false;
+            memset(pcm, 0, sizeof pcm);
+        } else {
             NRF_P0->OUTSET = BLUE;
             NRF_P0->OUTCLR = GREEN;
         }
@@ -346,7 +362,7 @@ static void events(void) {
             require(sd_rand_application_vector_get(challenge, 12));
             challenge[0] &= 127;
             challenge[12] = 2;
-            challenge[13] = 1;
+            challenge[13] = 3; // V2 with valid counts and separate durable progress
             ble_gatts_value_t value = {.len=HELLO, .p_value=challenge};
             require(sd_ble_gatts_value_set(link, recovery.value_handle, &value));
             if (!repair_open(secret, challenge)) fail();
@@ -464,12 +480,15 @@ void reset(void) {
 #endif
         events();
 #if REPAIR
+        time_update();
         if (repair_active()) {
             if (repair_expired(ms) || (!joined && link != BLE_CONN_HANDLE_INVALID && ms >= connect_until))
                 fail();
             if (streaming) {
                 int16_t *data = read_mic();
-                if (data) repair_sample(data);
+                // Never transmit a queued old LIVE packet after congestion. Its
+                // sequence remains recoverable as replay in the RAM window.
+                if (data && repair_sample(data, dma_samples(), ms)) waiting = false;
                 if (!joined) {
                     if ((ms / 160) & 1) NRF_P0->OUTSET = GREEN;
                     else NRF_P0->OUTCLR = GREEN;

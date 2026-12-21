@@ -46,6 +46,12 @@ void compress_frame(const int16_t *s, uint8_t *dst) {
     }
     index_hint = idx;
 }
+// A speculative prefix must not change the predictor of the full frame.
+void compress_prefix(const int16_t *samples, uint8_t *block) {
+    int saved = index_hint;
+    compress_frame(samples, block);
+    index_hint = saved;
+}
 void forget(void) {
     mbedtls_gcm_free(&cipher);
     mbedtls_platform_zeroize(base, sizeof base);

@@ -211,7 +211,7 @@ internal class BeanInput(private val context: Context, private val stopped: () -
         var sentAt = 0L
         var approved = false
         var closing = false
-        var stopSent = false
+        var stops = 0
         var deadline = SystemClock.elapsedRealtime() + 2500
         var refresh = 0L
         fun sendCommand(op: Int) {
@@ -227,19 +227,34 @@ internal class BeanInput(private val context: Context, private val stopped: () -
             writing = true
             sentAt = SystemClock.elapsedRealtime()
         }
-        if (stopped()) return
+        if (stopped() || session.revoked) return
         sendCommand(if (session.started) 2 else 1)
         while (!session.ended) {
             val now = SystemClock.elapsedRealtime()
+            if (session.revoked) {
+                // Never renew on cancellation. Allow a pending GATT write to complete
+                // so a connected peripheral can still receive PURGE.
+                if (!writing) {
+                    runCatching { sendCommand(5) }
+                    return
+                }
+                if (now - sentAt > 1200 || problem != null) return
+                if (queue.poll(15, TimeUnit.MILLISECONDS)?.type == Stage.START) writing = false
+                continue
+            }
             if (!closing && stopped()) {
                 closing = true
                 session.freeze()
                 deadline = now + 3000
             }
             if (now >= deadline || writing && now - sentAt > 1200) error("beanLost")
-            if (!writing && closing && !stopSent) {
+            if (
+                !writing &&
+                    closing &&
+                    (stops == 0 || (stops == 1 && channel.retryStop && now - sentAt >= 2200))
+            ) {
                 sendCommand(4)
-                stopSent = true
+                stops++
             } else if (!writing && !closing && approved && now - sentAt >= 500) {
                 sendCommand(3)
             }
@@ -258,7 +273,15 @@ internal class BeanInput(private val context: Context, private val stopped: () -
                 Stage.START -> writing = false
                 Stage.MTU -> Unit
                 Stage.AUDIO ->
-                    if (channel.receive(event.data, event.at, rssi, rssiAt)) {
+                    if (
+                        channel.receive(
+                            event.data,
+                            event.at,
+                            rssi,
+                            rssiAt,
+                            stale = SystemClock.elapsedRealtime() - event.at > 250,
+                        )
+                    ) {
                         if (!approved && !closing) {
                             approved = true
                             authenticated()

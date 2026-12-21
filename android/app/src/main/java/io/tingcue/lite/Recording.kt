@@ -35,12 +35,20 @@ internal class RecordingWriter(
 
     @Volatile private var prefix: Prefix? = null
     private var offeredStart = 0L
+    @Volatile private var beanIndex: BeanIndex? = null
+
+    @Synchronized
+    fun beginBeanArchive(): BeanIndex {
+        check(!closing && !failed && offeredStart == 0L && fill == 0 && beanIndex == null)
+        return BeanIndex(directory).also { beanIndex = it }
+    }
+
     private val worker = thread(name = "TingCue-recording") { writeLoop() }
 
     @Synchronized
     fun offer(pcm: ShortArray, count: Int): Boolean {
         require(count in 0..pcm.size)
-        if (closing || failed) return false
+        if (closing || failed || beanIndex?.revoked == true) return false
         var pos = 0
         while (pos < count) {
             val n = minOf(count - pos, current.size - fill)
@@ -105,9 +113,16 @@ internal class RecordingWriter(
                 saved += part.count
             }
         }
+        fun preserve(segment: ShortArray, length: Int, complete: Boolean) {
+            val index = beanIndex
+            check(index?.revoked != true)
+            val count = tail.preserve(published, segment, length, complete, sync = index != null)
+            if (count > 0) index?.checkpoint(published + count)
+        }
         fun commit(segment: ShortArray, length: Int) {
-            tail.preserve(published, segment, length, complete = true)
-            val part = publish(directory, published, segment, length)
+            preserve(segment, length, true)
+            val part = publish(directory, published, segment, length, sync = beanIndex != null)
+            beanIndex?.checkpoint(published + length)
             tail.sealed(published)
             published += length
             unindexed.addLast(part)
@@ -121,14 +136,12 @@ internal class RecordingWriter(
                 val segment = queue.poll(80, TimeUnit.MILLISECONDS)
                 if (segment != null) commit(segment, segment.size)
                 else if ((closing || failed) && queue.isEmpty()) break
-                else
-                    prefix?.let {
-                        if (it.start == published) tail.preserve(published, it.data, it.size)
-                    }
+                else prefix?.let { if (it.start == published) preserve(it.data, it.size, false) }
             }
             if (fill > 0) commit(current, fill)
             index()
-            if (unindexed.isNotEmpty()) failed = true
+            if (unindexed.isNotEmpty() || beanIndex?.failed == true || beanIndex?.revoked == true)
+                failed = true
         } catch (_: Exception) {
             failed = true
         } finally {
@@ -138,11 +151,18 @@ internal class RecordingWriter(
     }
 
     companion object {
-        fun publish(directory: File, start: Long, segment: ShortArray, length: Int): AudioPart {
+        fun publish(
+            directory: File,
+            start: Long,
+            segment: ShortArray,
+            length: Int,
+            sync: Boolean = false,
+        ): AudioPart {
             val file = File(directory, "$start-$length.m4a")
             val partial = File(directory, file.name + ".part")
             try {
                 encode(partial, segment, length)
+                if (sync) java.io.RandomAccessFile(partial, "rw").use { it.fd.sync() }
                 check(!file.exists() && partial.renameTo(file))
                 return AudioPart(file, start, length)
             } finally {

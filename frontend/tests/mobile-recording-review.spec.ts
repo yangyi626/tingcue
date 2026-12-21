@@ -98,6 +98,18 @@ async function setup(page: Page) {
         gaps: [],
       });
     }
+    if (location.search.includes("short-tail")) {
+      old.recording.gaps = [];
+      Object.assign(link, {
+        repair: true,
+        restored: 1,
+        restoredSamples: 160,
+        spans: [{ sample: 160000, end: 160160 }],
+        remaining: 2,
+        unknownTail: true,
+        gaps: [{ sample: 320000, kind: "loss", ms: 40 }],
+      });
+    }
     const quote = "下周一核对预算";
     const memo = {
       id: "rec-old",
@@ -467,4 +479,26 @@ test("repaired link gaps are not counted again as missing audio", async ({
       path: process.env.QA42 + "/" + testInfo.project.name + "-report.png",
       animations: "disabled",
     });
+});
+
+test("short repairs and an unconfirmed tail retain saved playback coordinates", async ({
+  page,
+}) => {
+  const click = await setup(page);
+  await page.goto("/?short-tail");
+  await click("知识库");
+  await click("录音详情");
+  const report = page.locator(".qualityBox");
+  await expect(report.getByText("尾部未确认，请回听核对")).toBeVisible();
+  await report.locator("summary").click();
+  await expect(
+    report.getByRole("button", { name: /已补回 · 0.01 s/ }),
+  ).toBeVisible();
+  await expect(
+    report.getByRole("button", { name: /丢帧 · 40 ms/ }),
+  ).toBeVisible();
+  await report.getByRole("button", { name: /尾部未确认/ }).click();
+  expect(await calls(page)).toEqual([
+    { method: "playRecording", args: { id: "old", ms: 42000 } },
+  ]);
 });

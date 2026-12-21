@@ -16,33 +16,42 @@ internal class RecordingTail(private val directory: File) {
     private var written = 0
     private val buffer = ByteBuffer.allocate(recordSize)
 
-    fun preserve(offset: Long, samples: ShortArray, count: Int, complete: Boolean = false) {
+    fun preserve(
+        offset: Long,
+        samples: ShortArray,
+        count: Int,
+        complete: Boolean = false,
+        sync: Boolean = false,
+    ): Int {
         if (offset != start) {
             start = offset
             written = 0
         }
-        if (written >= count || (!complete && written + step > count)) return
+        if (written >= count || (!complete && written + step > count)) return 0
         // Best effort. Never turn a checkpoint failure into a failed AAC recording.
-        runCatching {
-            if (directory.usableSpace < 4L * 1024 * 1024) return
-            RandomAccessFile(file(directory, offset), "rw").use { out ->
-                out.seek((written / step).toLong() * recordSize)
-                while (written < count) {
-                    val n = minOf(step, count - written)
-                    if (n < step) {
-                        if (!complete) break
-                        // Last two bytes are free even when only one sample is missing.
-                        buffer.array().fill(0)
-                        buffer.putShort(step * 2 - 2, n.toShort())
+        return runCatching {
+                if (directory.usableSpace < 4L * 1024 * 1024) return 0
+                RandomAccessFile(file(directory, offset), "rw").use { out ->
+                    out.seek((written / step).toLong() * recordSize)
+                    while (written < count) {
+                        val n = minOf(step, count - written)
+                        if (n < step) {
+                            if (!complete) break
+                            // Last two bytes are free even when only one sample is missing.
+                            buffer.array().fill(0)
+                            buffer.putShort(step * 2 - 2, n.toShort())
+                        }
+                        buffer.asShortBuffer().put(samples, written, n)
+                        val tag = if (n == step) 0 else partialTag
+                        buffer.putInt(step * 2, checksum(buffer) xor tag)
+                        out.write(buffer.array())
+                        written += n
                     }
-                    buffer.asShortBuffer().put(samples, written, n)
-                    val tag = if (n == step) 0 else partialTag
-                    buffer.putInt(step * 2, checksum(buffer) xor tag)
-                    out.write(buffer.array())
-                    written += n
+                    if (sync) out.fd.sync()
+                    written
                 }
             }
-        }
+            .getOrDefault(0)
     }
 
     fun sealed(offset: Long) {
