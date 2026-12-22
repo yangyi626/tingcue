@@ -36,6 +36,8 @@ internal fun Library.startNativeStudy(doc: String, pin: String, projectId: Strin
     if (
         rows(
                 """SELECT 1 FROM hermes_session h JOIN mc_source a ON a.doc=h.anchor
+                JOIN mc_grant g ON g.doc=a.doc AND g.project=a.project AND g.version=a.version
+                JOIN mc_profile p ON p.selected=g.project AND p.enabled=1
                 WHERE h.doc=? AND h.anchor=? AND a.project=? AND a.blocked=0""",
                 doc,
                 pin,
@@ -57,7 +59,9 @@ internal fun Library.finishNativeStudy(doc: String, pages: List<String>, project
             ) { true }
             .singleOrNull() != true
     ) return false
-    return optionalStudy { bindStudyArchive(doc, pages) }
+    if (optionalStudy { bindStudyArchive(doc, pages) }) return true
+    exec("DELETE FROM mc_study_capture WHERE doc=?", doc)
+    return false
 }
 
 /** Consent and both exact revisions are committed with the job, or none of them are. */
@@ -66,4 +70,26 @@ internal fun Library.approveOriginalExchange(pair: StudyPair) {
     grantStudyTurn(sample.doc, sample.before, sample.beforeRevision, Identity.OTHER)
     grantStudyTurn(sample.doc, sample.turn, sample.revision, Identity.SELF)
     check(studyPair(sample.doc, sample.turn, sample.revision) == pair) { "STALE" }
+}
+
+/** Install with the native project tables. Invalidating one source must also retire its
+ * derived disk projection. Keep the accounting ledger even across process death. */
+internal fun Library.installNativeStudyCleanup() {
+    exec(
+        """CREATE TRIGGER mc_study_optout AFTER UPDATE OF enabled ON mc_profile
+        WHEN old.enabled=1 AND new.enabled=0 BEGIN
+        DELETE FROM mc_study_capture WHERE doc IN (SELECT meeting FROM mc_session);
+        END"""
+    )
+    exec(
+        """CREATE TRIGGER mc_study_cleanup BEFORE DELETE ON mc_study_capture BEGIN
+        INSERT OR REPLACE INTO hermes_sync(scope,token,op)
+            SELECT DISTINCT r.scope,lower(hex(randomblob(16))),'refresh'
+            FROM review_run r JOIN learning_job j ON j.id=r.job WHERE j.doc=old.doc;
+        DELETE FROM hermes_projection WHERE scope IN (
+            SELECT r.scope FROM review_run r JOIN learning_job j ON j.id=r.job WHERE j.doc=old.doc);
+        DELETE FROM skill_draft WHERE id IN (
+            SELECT p.draft FROM skill_proof p JOIN learning_job j ON j.id=p.job WHERE j.doc=old.doc);
+        END"""
+    )
 }

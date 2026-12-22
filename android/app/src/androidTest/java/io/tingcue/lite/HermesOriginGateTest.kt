@@ -11,7 +11,8 @@ internal class HermesOriginGateTest : DeliveryFixture() {
     @Test
     fun noImplicitRoot() {
         val binding = InstrumentationRegistry.getArguments().getString("originBinding")
-        if (binding != null) assertEquals(binding == "joint", HermesOrigins.authority != null)
+        if (binding != null) assertEquals("joint", binding)
+        assertEquals(HermesOriginBinding::class.java, HermesOrigins.authority.javaClass)
         db.setLearningOptions(
             obj(
                 "confirmed" to true,

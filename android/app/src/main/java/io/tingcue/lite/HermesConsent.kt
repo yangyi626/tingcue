@@ -227,6 +227,16 @@ private fun Library.checkedStudyPair(
     approved: MemoryVersion?,
     localReview: Boolean,
 ): StudyPair? {
+    if (localReview &&
+        rows(
+                """SELECT 1 FROM mc_study_capture c JOIN mc_session m
+                ON m.meeting=c.doc AND m.project=c.project JOIN mc_profile p
+                ON p.selected=c.project AND p.enabled=1 JOIN mc_grant g
+                ON g.doc=c.anchor AND g.project=c.project AND g.version=c.anchor_version
+                WHERE c.doc=? AND c.original=c.doc""",
+                doc,
+            ) { true }.singleOrNull() != true
+    ) return null
     val pair = deliverySample(doc, n, revision) ?: return null
     if (!studyTextEligible(pair.signal, pair.response, pair.check, pair.counter)) return null
     val data =
