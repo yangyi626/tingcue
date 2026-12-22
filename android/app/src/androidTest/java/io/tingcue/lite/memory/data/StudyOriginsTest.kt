@@ -35,12 +35,22 @@ internal class StudyOriginsTest : ApprovalFixture() {
         pin: String = anchor,
         grant: Boolean = true,
         crashBeforeBind: Boolean = false,
+        withAudio: Boolean = false,
     ): DeliverySample {
         val doc = UUID.randomUUID().toString()
         db.startSession("Review", "zh", doc, pin, "discussion", null, "")
         db.transaction { db.beginStudyCapture(doc, pin, parent) }
         val first = db.roomLine(doc, "周五上线。", offset..offset + 15999)
         val last = db.roomLine(doc, body, offset + 16000..offset + 31999, Identity.SELF)
+        if (withAudio) {
+            db.beginRecording(doc)
+            val pcm = ShortArray(32000) { if (it % 64 < 32) 2048 else -2048 }
+            db.segment(
+                doc,
+                RecordingWriter.publish(db.audioDir(doc).apply { mkdirs() }, 0, pcm, pcm.size),
+            )
+            db.recordingStatus(doc, "ready")
+        }
         db.checkpoint(doc, offset + 32000)
         db.finish(doc)
         db.saveArchive(db.pending().single { it.id == doc }, "QA", "QA")
@@ -509,5 +519,143 @@ internal class StudyOriginsTest : ApprovalFixture() {
         val epoch = db.learningOptions().epoch
         options(false, false, true)
         assertNull(approved(a, MemoryVersion(card.id, card.revision), epoch))
+    }
+
+    @Test
+    fun deletingOnlyAudioAndReenablingLearningDoNotChangeApprovedSources() {
+        options(use = true)
+        val a = capture(withAudio = true)
+        val b = capture(body = "谁来确认回滚条件？")
+        val epoch = db.learningOptions().epoch
+        val card = confirm(proposalFor(a, b))
+        val method = MemoryVersion(card.id, card.revision)
+        val pair = approved(a, method, epoch)!!
+        val file = db.parts(a.doc).single().file
+        assertTrue(file.length() > 0)
+        db.deleteAudio(a.doc)
+        assertFalse(file.exists())
+        restart()
+        assertEquals(pair, approved(a, method, epoch))
+        options(false, false, true)
+        restart()
+        assertEquals(pair, approved(a, method, epoch))
+        assertNull(resolve(a, epoch = epoch))
+        options(true, true, true)
+        restart()
+        assertNull(resolve(a, epoch = epoch))
+        assertNull(resolve(a))
+        assertTrue(runCatching { db.studyPreview(a.input()) }.isFailure)
+        assertEquals(pair, approved(a, method, epoch))
+        assertEquals(
+            listOf("skill"),
+            db.projectedObjects(card.realm, db.learningOptions()).map { it.kind },
+        )
+        val newer = capture()
+        assertNotNull(resolve(newer))
+        assertNull(approved(newer, method, epoch))
+        db.delete(b.doc)
+        assertNull(approved(a, method, epoch))
+        Log.i(
+            "MemoryA",
+            "audio removed, old LEARN denied, new LEARN allowed, approved only until peer deletion",
+        )
+    }
+
+    @Test
+    fun damagedOrExpiredEvidenceDoesNotAuthorizeTheOtherMeeting() {
+        options(use = true)
+        val a = capture()
+        val b = capture(body = "谁来确认回滚条件？")
+        val epoch = db.learningOptions().epoch
+        val card = confirm(proposalFor(a, b))
+        val method = MemoryVersion(card.id, card.revision)
+        options(false, false, true)
+        val pair = approved(a, method, epoch)!!
+        val faults =
+            mapOf<String, () -> Unit>(
+                "expires" to { db.exec("UPDATE experience SET expires=1 WHERE id=?", card.id) },
+                "scope" to { db.exec("UPDATE experience SET scene='speech' WHERE id=?", card.id) },
+                "principal" to
+                    {
+                        db.exec("UPDATE mc_study_capture SET profile='other' WHERE doc=?", b.doc)
+                    },
+                "fingerprint" to
+                    {
+                        db.exec("UPDATE learning_job SET fingerprint='changed' WHERE doc=?", b.doc)
+                    },
+                "text" to
+                    {
+                        db.exec("UPDATE turns SET body='谁确定回滚计划？' WHERE n=?", b.turn.toString())
+                    },
+                "anchor" to { db.exec("UPDATE docs SET updated=updated+1 WHERE id=?", anchor) },
+                "proof" to
+                    {
+                        db.exec(
+                            "DELETE FROM experience_evidence WHERE job IN (SELECT id FROM learning_job WHERE doc=?)",
+                            b.doc,
+                        )
+                    },
+                "quality" to
+                    {
+                        db.exec(
+                            "UPDATE turn_attribution SET quality='uncertain' WHERE n=?",
+                            b.before.toString(),
+                        )
+                    },
+                "revision" to
+                    {
+                        db.exec("UPDATE skill_revision SET digest='changed' WHERE item=?", card.id)
+                    },
+                "identity" to
+                    {
+                        db.exec(
+                            "UPDATE turn_attribution SET identity='OTHER' WHERE n=?",
+                            b.turn.toString(),
+                        )
+                    },
+                "root" to { db.blockMemorySource(project, b.doc, true) },
+                "pause" to
+                    {
+                        db.exec("INSERT OR REPLACE INTO personal_consent VALUES('paused',1,1)")
+                    },
+            )
+        for ((label, damage) in faults) {
+            val failure =
+                runCatching {
+                        db.transaction {
+                            damage()
+                            val before =
+                                db.rows("SELECT total_changes()") { it.getLong(0) }.single()
+                            assertNull(label, approved(a, method, epoch))
+                            assertNull(label, approved(b, method, epoch))
+                            assertEquals(
+                                before,
+                                db.rows("SELECT total_changes()") { it.getLong(0) }.single(),
+                            )
+                            error("rollback-$label")
+                        }
+                    }
+                    .exceptionOrNull()
+            assertEquals("rollback-$label", failure?.message)
+            assertEquals(pair, approved(a, method, epoch))
+            Log.i("MemoryA", "approved negative=$label denied=2 writes=0")
+        }
+    }
+
+    @Test
+    fun explicitCounterMakesBothApprovedProofsUnavailable() {
+        options(use = true)
+        val a = capture()
+        val b = capture(body = "谁来确认回滚条件？")
+        val epoch = db.learningOptions().epoch
+        val card = confirm(proposalFor(a, b))
+        val method = MemoryVersion(card.id, card.revision)
+        assertNotNull(approved(a, method, epoch))
+        val counter = capture(body = "我们不用确认回滚预案。")
+        assertTrue(approve(counter.input(), false))
+        val current = db.currentSkill(card.realm)!!
+        assertEquals("conflict", current.status)
+        assertNull(approved(a, method, epoch))
+        assertNull(approved(b, MemoryVersion(current.id, current.revision), epoch))
     }
 }
