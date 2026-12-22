@@ -9,5 +9,8 @@ internal class HermesOriginBinding : HermesOriginAuthority {
         anchor: String,
         role: String,
         epoch: Long,
-    ) = db.resolveStudyOrigin(sample, anchor, role, epoch)
+        approved: MemoryVersion?,
+    ) =
+        if (approved == null) db.resolveStudyOrigin(sample, anchor, role, epoch)
+        else db.resolveApprovedOrigin(sample, anchor, role, epoch, approved)
 }

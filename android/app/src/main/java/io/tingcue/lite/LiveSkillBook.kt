@@ -261,11 +261,24 @@ internal fun Library.methodLookup(
             val proofs = methods.proofs.singleOrNull() ?: return empty
             val roots = mutableSetOf<String>()
             for (proof in proofs) {
+                val hit = proof.hit
+                val source = hit.source
+                val root =
+                    synchronized(this) {
+                        studyPair(
+                                source.doc,
+                                source.turn,
+                                source.revision,
+                                MemoryVersion(hit.id, hit.revision),
+                            )
+                            ?.root
+                    } ?: return empty
                 val pair =
                     listOf(proof.prior, proof.hit.source).map { source ->
                         val ref = resolve(source) ?: return empty
                         if (
-                            ref.docId != source.doc ||
+                            ref.rootId != root ||
+                                ref.docId != source.doc ||
                                 ref.sourceVersion != source.version ||
                                 ref.turn !=
                                     MemoryVersion(source.turn.toString(), source.revision) ||

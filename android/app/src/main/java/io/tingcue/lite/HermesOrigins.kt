@@ -8,6 +8,7 @@ internal interface HermesOriginAuthority {
         anchor: String,
         role: String,
         epoch: Long,
+        approved: MemoryVersion?,
     ): Pair<EvidenceRef, EvidenceRef>?
 }
 
@@ -36,11 +37,12 @@ internal fun Library.authorizedRoot(
     anchor: String,
     role: String,
     epoch: Long,
+    approved: MemoryVersion?,
 ): String? {
     val authority = HermesOrigins.authority ?: return null
     val (prior, own) =
         try {
-            authority.resolve(this, s, anchor, role, epoch) ?: return null
+            authority.resolve(this, s, anchor, role, epoch, approved) ?: return null
         } catch (_: Exception) {
             return null
         }

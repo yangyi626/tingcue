@@ -213,7 +213,12 @@ internal fun studyTextEligible(
         !((counter || goal.terms.containsMatchIn(signal)) &&
             settledDelivery.containsMatchIn(signal))
 
-internal fun Library.studyPair(doc: String, n: Long, revision: Long): StudyPair? {
+internal fun Library.studyPair(
+    doc: String,
+    n: Long,
+    revision: Long,
+    approved: MemoryVersion? = null,
+): StudyPair? {
     val pair = deliverySample(doc, n, revision) ?: return null
     if (!studyTextEligible(pair.signal, pair.response, pair.check, pair.counter)) return null
     val data =
@@ -234,7 +239,7 @@ internal fun Library.studyPair(doc: String, n: Long, revision: Long): StudyPair?
             }
             .singleOrNull() ?: return null
     val realm = pair.scope.learningRealm(data.first, data.second, pair.check)
-    val root = authorizedRoot(pair, data.first, data.second, data.third) ?: return null
+    val root = authorizedRoot(pair, data.first, data.second, data.third, approved) ?: return null
     return StudyPair(pair, realm, data.third, root)
 }
 

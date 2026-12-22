@@ -66,7 +66,13 @@ internal fun MethodCard.skillText() = goal.skillText(scope.lang, action)
 internal fun MethodCard.activeNow() =
     status == "active" && (expires == 0L || expires > System.currentTimeMillis())
 
-internal fun Library.validProof(job: String, realm: String, preview: Boolean = false): StudyPair? {
+internal fun Library.validProof(
+    job: String,
+    realm: String,
+    preview: Boolean = false,
+    approved: MemoryVersion? = null,
+): StudyPair? {
+    check(!preview || approved == null)
     val states = if (preview) "'observed','queued','authorized','sending'" else "'observed'"
     val mark =
         rows(
@@ -80,7 +86,7 @@ internal fun Library.validProof(job: String, realm: String, preview: Boolean = f
                 List(5) { i -> it.getText(i) }
             }
             .singleOrNull() ?: return null
-    return studyPair(mark[0], mark[1].toLong(), mark[2].toLong())?.takeIf {
+    return studyPair(mark[0], mark[1].toLong(), mark[2].toLong(), approved)?.takeIf {
         boundSource(job, it) &&
             it.realm == realm &&
             !it.sample.counter &&
@@ -95,7 +101,19 @@ internal fun Library.validSkill(c: MethodCard): Boolean =
         c.boundary == deliveryBoundary(c.scope.lang) &&
         validEvidence(c) &&
         cardJobs(c).let { jobs ->
-            jobs.size == 2 && jobs.mapNotNull { validProof(it, c.realm)?.root }.distinct().size == 2
+            // Turning off future capture can retain an explicitly enabled method. This path
+            // verifies just its current version. It must never authorize another learning job.
+            val options = learningOptions()
+            val retained =
+                if (c.consent != options.epoch || !options.keep) {
+                    if (!options.use || !c.activeNow()) return@let false
+                    MemoryVersion(c.id, c.revision)
+                } else null
+            jobs.size == 2 &&
+                jobs
+                    .mapNotNull { validProof(it, c.realm, approved = retained)?.root }
+                    .distinct()
+                    .size == 2
         } &&
         rows(
                 "SELECT 1 FROM skill_revision WHERE item=? AND revision=? AND digest=? AND owner IN ('agent','user')",
@@ -186,7 +204,10 @@ internal fun Library.studyPlan(
             hasCounter(p.realm) ||
             rows("SELECT 1 FROM skill_draft WHERE scope=?", p.realm) { true }.isNotEmpty() ||
             (base != null &&
-                (!base.activeNow() || !validSkill(base) || skillOwner(base) != "agent"))
+                (base.consent != p.epoch ||
+                    !base.activeNow() ||
+                    !validSkill(base) ||
+                    skillOwner(base) != "agent"))
     )
         return StudyPlan(p)
     val candidates =
