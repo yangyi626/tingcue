@@ -289,4 +289,5 @@ internal fun Library.migrateMemoryData() {
     )
     createFactTables()
     createMemoryCleanup()
+    createStudyOrigins()
 }
