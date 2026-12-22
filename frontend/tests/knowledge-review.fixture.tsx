@@ -14,6 +14,8 @@ function render(
   capabilities: MemoryCapabilities | undefined,
   en: boolean,
   replies: unknown[],
+  counterpart?: ReviewCard,
+  denied?: string,
 ) {
   root.render(
     <KnowledgeReview
@@ -25,8 +27,10 @@ function render(
         events.push(request);
         return replies.shift();
       }}
-      evidence={(project, fact, revision, index) => {
+      counterpart={counterpart}
+      evidence={async (project, fact, revision, index) => {
         events.push([project, fact, revision, index]);
+        return fact !== denied;
       }}
       refresh={() => {
         events.push("refresh");

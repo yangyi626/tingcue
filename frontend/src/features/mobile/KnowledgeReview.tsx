@@ -25,18 +25,90 @@ interface Props {
     factId: string,
     revision: number,
     index: number,
-  ) => void;
+  ) => Promise<boolean>;
+  counterpart?: ReviewCard;
   refresh: () => void;
 }
 
 export function KnowledgeReview(props: Props) {
-  const { card } = props;
+  const { card, counterpart: other } = props;
   if (!isReviewCard(card)) return null;
+  const counterpart =
+    card.status === "conflict" &&
+    canReviewMemory(props.capabilities) &&
+    isReviewCard(other) &&
+    other.projectId === card.projectId &&
+    (other.factId !== card.factId || other.revision !== card.revision) &&
+    other.kind === card.kind &&
+    other.subject.trim() === card.subject.trim() &&
+    other.predicate.trim() === card.predicate.trim() &&
+    (other.status === "active" || other.status === "conflict")
+      ? other
+      : undefined;
+  // A new pair or a capability change invalidates all prior view acknowledgements.
   return (
     <Revision
-      key={[card.projectId, card.factId, card.revision].join("/")}
       {...props}
+      counterpart={counterpart}
+      key={JSON.stringify([
+        card,
+        counterpart,
+        canReviewMemory(props.capabilities),
+      ])}
     />
+  );
+}
+
+function Basis({
+  card,
+  l,
+  open,
+  disabled,
+}: {
+  card: ReviewCard;
+  l: Props["l"];
+  open?: (index: number) => void;
+  disabled: boolean;
+}) {
+  const [index, select] = useState(0);
+  const count = card.evidenceCount;
+  return (
+    <section>
+      <div className="factValue">
+        {card.negated && <b>{l("否定", "Negated")}</b>}
+        {card.tentative && <b>{l("暂定", "Tentative")}</b>}
+        <strong>{[card.value, card.unit].filter(Boolean).join(" ")}</strong>
+      </div>
+      <div>
+        {l("依据", "Evidence")} {index + 1} / {count} · {l("修订", "Revision")}{" "}
+        {card.revision}
+      </div>
+      {open && (
+        <div className="reviewActions">
+          {count > 1 && (
+            <button
+              type="button"
+              disabled={disabled || !index}
+              onClick={() => select(index - 1)}
+            >
+              {l("上一条", "Previous")}
+            </button>
+          )}
+          <button type="button" disabled={disabled} onClick={() => open(index)}>
+            {l("查看依据", "View evidence")}
+          </button>
+          {count > 1 && (
+            <button
+              type="button"
+              disabled={disabled || index + 1 >= count}
+              onClick={() => select(index + 1)}
+            >
+              {l("下一条", "Next")}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -47,15 +119,46 @@ function Revision({
   requestId,
   review,
   evidence,
+  counterpart,
   refresh,
 }: Props) {
-  const [index, select] = useState(0);
+  const [seen, mark] = useState(new Set<string>());
+  const [checked, check] = useState(false);
+  const [blocked, block] = useState(false);
+  const [opening, show] = useState(false);
+  const conflict = card.status === "conflict";
+  const compared =
+    counterpart && seen.size === card.evidenceCount + counterpart.evidenceCount;
+  const unavailable = blocked || (conflict && !counterpart);
+  async function open(side: ReviewCard, index: number) {
+    if (opening || unavailable || !enabled || pending || result || retry)
+      return;
+    show(true);
+    try {
+      const viewed = await evidence(
+        side.projectId,
+        side.factId,
+        side.revision,
+        index,
+      );
+      if (viewed !== true) block(true);
+      else
+        mark((prior) =>
+          new Set(prior).add([side.factId, side.revision, index].join("/")),
+        );
+    } catch {
+      block(true);
+    } finally {
+      show(false);
+    }
+  }
   const [result, receive] = useState<ReviewResult>();
   const [retry, remember] = useState<MemoryReview>();
   const [pending, wait] = useState(false);
   const sending = useRef(false);
   const enabled = canReviewMemory(capabilities);
-  const { projectId, factId, revision, status, evidenceCount } = card;
+  const { projectId, factId, revision, status } = card;
+  const canOpen = enabled && !unavailable && !result && !retry && !pending;
   const labels = {
     draft: l("待复核", "Draft"),
     conflict: l("有冲突", "Conflict"),
@@ -67,19 +170,33 @@ function Revision({
     expired: l("已过期", "Expired"),
   };
   const actions = {
-    confirm: l("确认", "Confirm"),
-    reject: l("否决", "Reject"),
+    confirm: conflict
+      ? l("确认此候选", "Confirm this candidate")
+      : l("确认", "Confirm"),
+    reject: conflict
+      ? l("否决此候选", "Reject this candidate")
+      : l("否决", "Reject"),
     disable: l("停用", "Disable"),
     revoke: l("撤销", "Revoke"),
   };
   const options: MemoryReview["action"][] =
     status === "active"
       ? ["disable", "revoke"]
-      : status === "draft" || status === "conflict"
-        ? ["confirm", "reject"]
+      : status === "draft" || (conflict && compared && checked)
+        ? card.tentative
+          ? ["reject"]
+          : ["confirm", "reject"]
         : [];
   async function send(action: MemoryReview["action"]) {
-    if (!enabled || sending.current || result) return;
+    if (
+      !enabled ||
+      unavailable ||
+      opening ||
+      sending.current ||
+      result ||
+      !options.includes(action)
+    )
+      return;
     const command: MemoryReview = retry ?? {
       schemaVersion: memorySchemaVersion,
       projectId,
@@ -115,7 +232,12 @@ function Revision({
   const message =
     result &&
     ("status" in result
-      ? labels[result.status]
+      ? result.status === "conflict"
+        ? l(
+            "争议已登记，请刷新并核对双方依据。",
+            "Conflict recorded. Refresh to compare both sources.",
+          )
+        : labels[result.status]
       : result.error === "STALE" || result.error === "EXPIRED"
         ? l(
             "版本已过期，请刷新后重新核对。",
@@ -137,56 +259,62 @@ function Revision({
         {!result && <span>{labels[status]}</span>}
       </header>
       <div>{card.predicate}</div>
-      <div className="factValue">
-        {card.negated && <b>{l("否定", "Negated")}</b>}
-        {card.tentative && <b>{l("暂定", "Tentative")}</b>}
-        <strong>{[card.value, card.unit].filter(Boolean).join(" ")}</strong>
-      </div>
-      {!result && status === "conflict" && (
+
+      {conflict && <b>{l("此候选", "Candidate")}</b>}
+      <Basis
+        card={card}
+        l={l}
+        open={canOpen ? (i) => open(card, i) : undefined}
+        disabled={opening}
+      />
+      {counterpart && !blocked && !result && (
+        <>
+          <b>{l("另一方", "Other record")}</b>
+          <Basis
+            card={counterpart}
+            l={l}
+            open={canOpen ? (i) => open(counterpart, i) : undefined}
+            disabled={opening}
+          />
+          <label>
+            <input
+              type="checkbox"
+              checked={checked}
+              disabled={!compared || opening || pending || !!retry}
+              onChange={(e) => check(e.currentTarget.checked)}
+            />
+            {l(
+              "我已查看并核对双方全部原文和修订版本",
+              "I checked all sources and revisions for both records",
+            )}
+          </label>
+          <p>
+            {l(
+              "否决此候选后，仍无已确认的现值。",
+              "Rejecting this candidate leaves no confirmed value.",
+            )}
+          </p>
+        </>
+      )}
+      {!result && card.tentative && (
         <p>
           {l(
-            "请对照不同来源的原话。",
-            "Compare the original statements before deciding.",
+            "提议暂不能生效，请等待明确结论。",
+            "A proposal needs a definite decision before it can take effect.",
           )}
         </p>
       )}
-      <div>
-        {l("依据", "Evidence")} {index + 1} / {evidenceCount} ·{" "}
-        {l("修订", "Revision")}{" "}
-        {result && "revision" in result ? result.revision : revision}
-      </div>
       {!enabled ? (
         <p>{l("当前版本不支持复核。", "Review is unavailable.")}</p>
       ) : (
         <>
-          {!result && (
-            <div className="reviewActions">
-              {evidenceCount > 1 && (
-                <button
-                  type="button"
-                  disabled={pending || index === 0}
-                  onClick={() => select(index - 1)}
-                >
-                  {l("上一条", "Previous")}
-                </button>
+          {unavailable && (
+            <p>
+              {l(
+                "缺少可核验的依据，请刷新。",
+                "Evidence unavailable. Refresh to check again.",
               )}
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => evidence(projectId, factId, revision, index)}
-              >
-                {l("查看依据", "View evidence")}
-              </button>
-              {evidenceCount > 1 && (
-                <button
-                  type="button"
-                  disabled={pending || index + 1 >= evidenceCount}
-                  onClick={() => select(index + 1)}
-                >
-                  {l("下一条", "Next")}
-                </button>
-              )}
-            </div>
+            </p>
           )}
           <div role="status">
             {pending
@@ -196,11 +324,7 @@ function Revision({
                 : message}
           </div>
           <div className="reviewActions">
-            {result || status === "expired" ? (
-              <button type="button" onClick={refresh}>
-                {l("刷新", "Refresh")}
-              </button>
-            ) : retry ? (
+            {retry ? (
               <button
                 type="button"
                 disabled={pending}
@@ -209,16 +333,32 @@ function Revision({
                 {l("重试", "Retry")}
               </button>
             ) : (
-              options.map((action) => (
-                <button
-                  type="button"
-                  disabled={pending}
-                  key={action}
-                  onClick={() => send(action)}
-                >
-                  {actions[action]}
-                </button>
-              ))
+              <>
+                {!result &&
+                  !unavailable &&
+                  options.map((action) => (
+                    <button
+                      type="button"
+                      disabled={pending || opening}
+                      key={action}
+                      onClick={() => send(action)}
+                    >
+                      {actions[action]}
+                    </button>
+                  ))}
+                {(result ||
+                  unavailable ||
+                  status === "expired" ||
+                  conflict) && (
+                  <button
+                    type="button"
+                    disabled={pending || opening}
+                    onClick={refresh}
+                  >
+                    {l("刷新", "Refresh")}
+                  </button>
+                )}
+              </>
             )}
           </div>
         </>
