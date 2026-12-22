@@ -7,6 +7,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 internal open class StudyFixture : DeliveryFixture() {
+    protected lateinit var sources: StudySources
+
+    @org.junit.Before
+    fun connectOrigins() {
+        sources = StudySources.requireNative()
+        sources.connect()
+    }
+
+    @org.junit.After
+    fun disconnectOrigins() {
+        HermesOrigins.resolve = null
+    }
+
     val anchor by lazy { makeAnchor() }
 
     fun makeAnchor() =
@@ -39,14 +52,20 @@ internal open class StudyFixture : DeliveryFixture() {
     ): JSONObject {
         val doc = UUID.randomUUID().toString()
         db.startSession("Review", lang, doc, pin, scene, null, role)
+        val enrolled =
+            db.rows("SELECT 1 FROM hermes_session WHERE doc=?", doc) { true }.isNotEmpty()
+        if (enrolled) sources.begin(db, doc, pin)
         val before = db.roomLine(doc, signal, 0L..15999L)
         if (coach) db.line(doc, "coach", response)
         val turn =
             db.roomLine(doc, response, 16000L..31999L, identity = Identity.SELF, clear = true)
+        if (enrolled) db.checkpoint(doc, 32000L)
         db.finish(doc)
         db.saveArchive(db.pending().single { it.id == doc }, "QA", "QA")
+        if (enrolled) sources.archive(db, doc)
         correct(doc, before, "OTHER")
         if (valid) correct(doc, turn, "SELF")
+        if (enrolled && valid && !coach) sources.grant(db, doc, before, turn, 2L)
         return obj("meeting" to doc, "n" to turn, "revision" to if (valid) 2 else 1)
     }
 

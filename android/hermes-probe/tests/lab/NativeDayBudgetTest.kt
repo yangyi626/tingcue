@@ -16,31 +16,6 @@ internal class NativeDayBudgetTest : ReviewFixture() {
         InstrumentationRegistry.getInstrumentation()
             .sendStatus(2, Bundle().apply { putString("stream", line) })
 
-    // The production skill grammar ends after read/edit/answer. Challenge the Android broker
-    // with a fourth callback after those three real native requests, before returning the result.
-    private inner class FourthCallback : LearningPort {
-        var blocked = false
-
-        override fun execute(
-            profile: String,
-            scope: String,
-            operation: String,
-            payload: JSONObject,
-            current: () -> Boolean,
-            exchange: (String) -> String,
-        ): JSONObject {
-            val requests = mutableListOf<String>()
-            val result =
-                api.execute(profile, scope, operation, payload, current) {
-                    requests.add(it)
-                    exchange(it)
-                }
-            check(requests.size == 3 && current())
-            blocked = exchange(requests.last()).isEmpty()
-            return result
-        }
-    }
-
     @Test
     fun nativeEditsReachBothCapsThenRestartAcrossInjectedMidnight() {
         val phase = InstrumentationRegistry.getArguments().getString("dayPhase")
@@ -111,20 +86,20 @@ internal class NativeDayBudgetTest : ReviewFixture() {
                 ),
             )
         val read = tool("skill_view", obj("name" to name))
-        val challenge = FourthCallback()
         fun runReview(
             turn: JSONObject,
             replies: List<JSONObject>,
             expected: String,
-            port: LearningPort = api,
+            retry: Boolean = false,
         ) {
             assertTrue(approve(turn))
-            val responses = replies + answer(contract(turn))
+            val responses =
+                replies + answer(if (retry) "<REASONING_SCRATCHPAD>unfinished" else contract(turn))
             var calls = 0
             val worker =
                 HermesReviews(
                     db,
-                    port,
+                    api,
                     { true },
                     { _, _, allowed ->
                         check(allowed())
@@ -134,7 +109,7 @@ internal class NativeDayBudgetTest : ReviewFixture() {
                 )
             assertTrue(worker.step { true })
             assertEquals(expected, states().last())
-            assertEquals(if (expected == "budget" && port === api) 0 else responses.size, calls)
+            assertEquals(if (expected == "budget" && !retry) 0 else responses.size, calls)
             report("NATIVE_DAY injected=${localDay(billingTime)} calls=$calls state=$expected")
         }
         val today = localDay(midnight(1) - 1)
@@ -160,16 +135,15 @@ internal class NativeDayBudgetTest : ReviewFixture() {
                     record("回滚计划准备好了吗？", pin = pin),
                     listOf(read, write(1, "edit")),
                     if (i == 0) "budget" else "observed",
-                    if (i == 0) challenge else api,
+                    retry = i == 0,
                 )
                 assertEquals(i + 1L to 3L * (i + 1), counts(today))
                 if (i == 0) {
-                    assertTrue(challenge.blocked)
                     assertTrue(db.rows("SELECT id FROM skill_draft") { true }.isEmpty())
                 }
             }
             assertEquals(5L to 15L, counts(today))
-            report("DAY_CAP nativeRequests=15 brokerFourthDenied=1 old=5/15")
+            report("DAY_CAP nativeRequests=15 nativeRetryDenied=1 old=5/15")
             if (phase == "before") return
         }
         billingTime = midnight(1) - 1

@@ -47,7 +47,9 @@ internal class HermesEligibilityTest : StudyFixture() {
         reject("quoted", record("按屏幕提示，谁负责回滚？"))
         reject(
             "interruption",
-            changed("INSERT INTO meeting_usage(meeting,samples,interrupted) VALUES(?,32000,1)"),
+            changed(
+                "INSERT OR REPLACE INTO meeting_usage(meeting,samples,interrupted) VALUES(?,32000,1)"
+            ),
         )
         val gap = record(pin = makeAnchor())
         db.beginRecording(gap.getString("meeting"))
@@ -67,6 +69,14 @@ internal class HermesEligibilityTest : StudyFixture() {
         val relabel = record(valid = false, pin = makeAnchor())
         correct(relabel.getString("meeting"), relabel.getLong("n"), "OTHER")
         correct(relabel.getString("meeting"), relabel.getLong("n"), "SELF", 2)
+        val original = db.speakers(relabel.getString("meeting")).getJSONObject(0)
+        sources.grant(
+            db,
+            relabel.getString("meeting"),
+            original.getLong("n"),
+            relabel.getLong("n"),
+            3L,
+        )
         assertTrue(approve(relabel.put("revision", 3), false))
         reject("missing-range", changed("UPDATE turns SET end_sample=NULL WHERE meeting=?"))
         reject(
