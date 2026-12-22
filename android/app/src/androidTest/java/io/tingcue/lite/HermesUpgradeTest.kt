@@ -51,7 +51,7 @@ class HermesUpgradeTest {
                 "Atlas",
             )
         val doc = UUID.randomUUID().toString()
-        data.startSession(marker, "zh", doc, anchor, "discussion", null, "")
+        data.start(marker, "zh", doc, anchor, "discussion", null)
         val other = data.roomLine(doc, "周五上线。", 0L..15999L)
         val own = data.roomLine(doc, "谁负责回滚？", 16000L..31999L)
         data.finish(doc)
