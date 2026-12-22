@@ -289,6 +289,9 @@ internal class HermesReviews(
                                 if (issued > 0) "unknown" else "cancelled",
                                 if (clock() >= deadline) "TIMEOUT" else "INTERRUPTED",
                             )
+                        issued == CALLS_PER_REVIEW.toLong() &&
+                            result.optString("stage") == "budget" ->
+                            db.setReviewStage(t.job, "budget", "BUDGET")
                         issued == 0L || result.optString("stage") != "complete" ->
                             db.setReviewStage(t.job, "rejected", "SCHEMA")
                         value == "NONE" -> db.setReviewStage(t.job, "none")

@@ -63,7 +63,15 @@ internal class NativeMidnightTest : ReviewFixture() {
         else {
             assertEquals(calls, result!!.getInt("relayCalls"))
             if (retry) {
-                assertTrue(result.getInt("sdkAttempts") >= 4)
+                assertEquals(4, result.getInt("sdkAttempts"))
+                assertEquals("budget", result.getString("stage"))
+                assertEquals(
+                    "BUDGET",
+                    db.rows("SELECT reason FROM review_run ORDER BY rowid DESC LIMIT 1") {
+                            it.getText(0)
+                        }
+                        .single(),
+                )
                 assertTrue(db.rows("SELECT 1 FROM skill_draft") { true }.isEmpty())
             } else assertEquals(calls, result.getInt("sdkAttempts"))
         }
@@ -99,7 +107,7 @@ internal class NativeMidnightTest : ReviewFixture() {
                 write(1, "edit"),
                 answer("<REASONING_SCRATCHPAD>unfinished"),
             ),
-            "unknown",
+            "budget",
             true,
         )
         repeat(2) { run(record(pin = makeAnchor()), listOf(answer("NONE")), "none") }
