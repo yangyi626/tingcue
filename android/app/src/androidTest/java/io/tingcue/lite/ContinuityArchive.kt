@@ -67,9 +67,15 @@ internal class ContinuityArchive(private val context: Context) : AutoCloseable {
         }
     }
 
-    fun verify(status: String, samples: Long, parts: List<AudioPart>) {
+    fun verify(
+        status: String,
+        samples: Long,
+        parts: List<AudioPart>,
+        quiet: List<QuietSpan>,
+        cuts: List<Long>,
+    ) {
         db.checkpoint(id, samples)
-        db.finishRecording(id, status, emptyList())
+        db.finishRecording(id, status, quiet)
         val done = CountDownLatch(1)
         main
             .submit {
@@ -98,6 +104,22 @@ internal class ContinuityArchive(private val context: Context) : AutoCloseable {
                 (it.getLong(0) until it.getLong(1)) to it.getText(2)
             }
         assertEquals(turns, saved)
+        val reopened = db.parts(id)
+        val ranges =
+            saved.mapIndexed { i, (range, _) ->
+                val ref = EvidenceRef(id, id, 1, 0, turn = MemoryVersion("qa-$i", 1))
+                val position = AudioRange(id, range.first, range.last + 1)
+                val binding = RecordingBinding(ref, position, reopened, cuts = cuts, quiet = quiet)
+                val result = RecordingLocator({ binding }, { false }).locate(ref)
+                obj(
+                    "from" to position.startSample,
+                    "until" to position.endSample,
+                    "located" to (result == position),
+                )
+            }
+        java.io.File(context.cacheDir, "qa-locations.json").writeText(jsonList(ranges).toString())
+        if (cuts.isEmpty() && quiet.none { it.zero })
+            assertTrue(ranges.all { it.getBoolean("located") })
         android.util.Log.i(
             "CueContinuity",
             "verifiedTurns=${turns.size} calls=${calls.get()} archives=${archives.get()} parts=${parts.size} samples=$samples",

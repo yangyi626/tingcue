@@ -132,11 +132,17 @@ def verify(path):
     assert read(1, 0)[:83] == prefix[:83]
     board.sample(now=40)
     read(1, 1)
-    assert not board.command(command(3, 1, (4 << 21) | 2), 50)
-    assert board.command(command(3, 1, (1 << 21) | 1), 60) == 3
+    # A read cursor alone, even at the live edge, must leave both frames replayable.
+    assert board.command(command(3, 1, 2), 45) == 3
+    assert not board.packet()
+    assert board.command(command(3, 2, 0), 47) == 3
+    read(2, 0)
+    read(2, 1)
+    assert not board.command(command(3, 3, (4 << 21) | 2), 50)
+    assert board.command(command(3, 3, (1 << 21) | 1), 60) == 3
     read(2, 1)
     # An older range request cannot roll a durable ACK back.
-    assert board.command(command(3, 2, 0), 70) == 3
+    assert board.command(command(3, 4, 0), 70) == 3
     read(2, 1)
     assert not board.packet()
     # Power loss starts with fresh RAM. RESUME never acts as START.
@@ -162,7 +168,8 @@ def verify(path):
         start()
         board.call("repair_detach")
         for i in range(gap):
-            board.sample(now=(i + 1) * 20)
+            accepted = board.call("repair_sample", board.buf + 256, 320, (i + 1) * 20)
+            assert bool(accepted) == ((i + 1) * 20 < 3900)
         board.connect()
         result = board.command(command(2, 0, 0), gap * 20)
         if gap >= 195:
@@ -173,6 +180,9 @@ def verify(path):
             for i in range(gap):
                 read(2, i)
             assert not board.packet()
+        print(f"ARM gap={gap} replay=[{max(0, gap-199)},{gap+1}) "
+              f"unavailable={max(0, gap-199)} detachedMs={gap*20} "
+              f"resume={bool(result)} detachedSamples={min(194, gap)*320}")
     print("PASS ARM: 8 notification loss + 8 disconnect windows (3900 ms cutoff)")
 
     for frames in (1495, 1500, 1505):
@@ -183,7 +193,18 @@ def verify(path):
             board.sample(160, i * 20 + 10)
             board.sample(160, i * 20 + 20)
             read(1, i)
-        assert board.command(command(4, (frames - 1) // 25 + 1, frames), frames * 20) == 4
+        # Only the preceding checkpoint was synced. The newer cursor is a range request.
+        ack = ((frames - 1) // 25) * 25
+        cursor = frames | ((frames - ack + 1) << 21)
+        counter = (frames - 1) // 25 + 1
+        assert board.command(command(4, counter, cursor), frames * 20) == 4
+        assert struct.unpack_from("<I", read(3, frames))[0] == 320
+        assert not board.packet()
+        # A STOP retry from zero still replays exactly the unacknowledged suffix.
+        assert board.command(command(4, counter + 1, 0), frames * 20 + 5) == 4
+        for seq in range(ack, frames):
+            read(2, seq)
+        print(f"ARM stopMs={frames*20} samples={frames*320} ACK={ack} retry=[{ack},{frames})")
         assert struct.unpack_from("<I", read(3, frames))[0] == 320
         assert not board.packet()
     used = board.symbols["bss_end"] - RAM
