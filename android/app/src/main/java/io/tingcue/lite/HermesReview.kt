@@ -72,7 +72,6 @@ private fun Library.nextReview(now: Long): NativeTask? {
 
 private fun Library.stillAuthorized(t: NativeTask): Boolean {
     if (learningOptions() != t.options || !canStudy()) return false
-    val s = t.pair.sample
     return rows(
             """SELECT 1 FROM current_observation j JOIN review_run r ON r.job=j.id
         WHERE j.id=? AND r.scope=? AND r.stage IN ('authorized','sending') AND j.stage=r.stage AND j.consent=?""",
@@ -83,7 +82,6 @@ private fun Library.stillAuthorized(t: NativeTask): Boolean {
             true
         }
         .isNotEmpty() &&
-        studyPair(s.doc, s.turn, s.revision) == t.pair &&
         boundPlan(t.job, t.pair) == t.plan &&
         (cards("current=1 AND realm=?", t.pair.realm).singleOrNull()?.revision ?: 0L) == t.base
 }

@@ -3,10 +3,6 @@ package io.tingcue.lite
 
 /** Installed only in the joint instrumentation source set alongside A's unmodified Kotlin. */
 internal class NativeStudySources : StudySources {
-    override fun connect() {
-        HermesOrigins.resolve = Library::resolveStudyOrigin
-    }
-
     override fun begin(db: Library, doc: String, pin: String) {
         db.transaction {
             if (

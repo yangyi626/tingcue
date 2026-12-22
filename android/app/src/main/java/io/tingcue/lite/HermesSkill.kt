@@ -129,15 +129,14 @@ internal data class StudyPlan(
     val base: MethodCard? = null,
 ) {
     fun seal() =
-        pair.binding() +
-            learningKey(
-                pair.ticket(),
-                peer,
-                previous?.ticket().orEmpty(),
-                base?.id.orEmpty(),
-                base?.revision?.toString().orEmpty(),
-                base?.action.orEmpty(),
-            )
+        learningKey(
+            pair.ticket(),
+            peer,
+            previous?.ticket().orEmpty(),
+            base?.id.orEmpty(),
+            base?.revision?.toString().orEmpty(),
+            base?.action.orEmpty(),
+        )
 
     fun request() =
         obj("sample" to pair.sample.payload()).apply {
@@ -228,6 +227,8 @@ internal fun Library.bindPlan(job: String, plan: StudyPlan) {
 }
 
 internal fun Library.boundPlan(job: String, p: StudyPair): StudyPlan? {
+    val s = p.sample
+    if (studyPair(s.doc, s.turn, s.revision) != p) return null
     val auth =
         rows("SELECT coalesce(peer,''),seal FROM review_input WHERE job=?", job) {
                 it.getText(0) to it.getText(1)
@@ -287,7 +288,7 @@ internal fun Library.finishObservation(task: NativeTask, result: JSONObject, raw
         return
     }
     setReviewStage(task.job, "observed")
-    exec("UPDATE review_run SET digest=? WHERE job=?", learningKey(raw), task.job)
+    exec("UPDATE review_run SET digest=? WHERE job=?", p.binding() + learningKey(raw), task.job)
     if (!proposed) return
     check(!hasCounter(p.realm) && plan.previous != null)
     val id = UUID.randomUUID().toString()

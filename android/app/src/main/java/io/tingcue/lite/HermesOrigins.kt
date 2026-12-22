@@ -1,12 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package io.tingcue.lite
 
-/** Trusted native startup binding. Never derive a root from a document, text or UI argument. */
+internal interface HermesOriginAuthority {
+    fun resolve(
+        db: Library,
+        sample: DeliverySample,
+        anchor: String,
+        role: String,
+        epoch: Long,
+    ): Pair<EvidenceRef, EvidenceRef>?
+}
+
+// The joint source set supplies this one signed, stateless binding. Standalone builds have
+// no authority. Only load from the application class loader, never a downloaded or test class.
 internal object HermesOrigins {
-    @Volatile
-    var resolve:
-        (Library.(DeliverySample, String, String, Long) -> Pair<EvidenceRef, EvidenceRef>?)? =
-        null
+    val authority: HermesOriginAuthority? =
+        try {
+            Class.forName(
+                    "io.tingcue.lite.HermesOriginBinding",
+                    true,
+                    Library::class.java.classLoader,
+                )
+                .asSubclass(HermesOriginAuthority::class.java)
+                .getDeclaredConstructor()
+                .newInstance()
+        } catch (_: ReflectiveOperationException) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
 }
 
 internal fun Library.authorizedRoot(
@@ -15,10 +37,10 @@ internal fun Library.authorizedRoot(
     role: String,
     epoch: Long,
 ): String? {
-    val resolve = HermesOrigins.resolve ?: return null
+    val authority = HermesOrigins.authority ?: return null
     val (prior, own) =
         try {
-            resolve(s, anchor, role, epoch) ?: return null
+            authority.resolve(this, s, anchor, role, epoch) ?: return null
         } catch (_: Exception) {
             return null
         }
@@ -36,14 +58,15 @@ internal fun Library.authorizedRoot(
     return own.rootId
 }
 
-// Both the immutable subject and the exact preview plan fit in the existing opaque seal.
-// Legacy approvals without a trusted root never match. No schema migration or root export.
+// review_input cascades away with its peer. Keep each exchange's own approval in its
+// review_run digest so removing a peer cannot erase an independent permission. Old,
+// unbound digests fail closed. No source identifiers leave the native store.
 internal fun StudyPair.rootKey() = learningKey("study-root", realm, root)
 
 internal fun StudyPair.binding() = rootKey() + ":" + ticket() + ":"
 
 internal fun Library.boundSource(job: String, pair: StudyPair) =
-    rows("SELECT seal FROM review_input WHERE job=?", job) { it.getText(0) }
+    rows("SELECT digest FROM review_run WHERE job=?", job) { it.getText(0) }
         .singleOrNull()
         ?.startsWith(pair.binding()) == true
 

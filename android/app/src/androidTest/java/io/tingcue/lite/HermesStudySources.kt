@@ -3,8 +3,6 @@ package io.tingcue.lite
 
 /** The origin-dependent tests require the separate, real A integration source set. */
 internal interface StudySources {
-    fun connect()
-
     fun begin(db: Library, doc: String, pin: String)
 
     fun archive(db: Library, doc: String)

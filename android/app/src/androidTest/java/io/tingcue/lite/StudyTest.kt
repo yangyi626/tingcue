@@ -12,12 +12,7 @@ internal open class StudyFixture : DeliveryFixture() {
     @org.junit.Before
     fun connectOrigins() {
         sources = StudySources.requireNative()
-        sources.connect()
-    }
-
-    @org.junit.After
-    fun disconnectOrigins() {
-        HermesOrigins.resolve = null
+        checkNotNull(HermesOrigins.authority) { "Missing main HermesOriginBinding" }
     }
 
     val anchor by lazy { makeAnchor() }

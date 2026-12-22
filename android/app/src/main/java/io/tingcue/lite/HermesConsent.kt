@@ -298,8 +298,8 @@ internal fun Library.queueStudy(args: JSONObject) =
                 !s.counter &&
                     rows(
                             """SELECT 1 FROM current_observation j
-                JOIN review_run r ON r.job=j.id JOIN review_input a ON a.job=j.id
-                WHERE r.scope=? AND j.doc<>? AND j.role='support' AND a.seal LIKE ? LIMIT 1""",
+                JOIN review_run r ON r.job=j.id
+                WHERE r.scope=? AND j.doc<>? AND j.role='support' AND r.digest LIKE ? LIMIT 1""",
                             p.realm,
                             s.doc,
                             p.rootKey() + ":%",
@@ -325,6 +325,7 @@ internal fun Library.queueStudy(args: JSONObject) =
                 // Explicitly promote a local-only observation, never resend an ambiguous paid run.
                 if (
                     !reflect ||
+                        !boundSource(existing[0], p) ||
                         existing[1] != s.doc ||
                         existing[2] != s.turn.toString() ||
                         existing[3] !in setOf("local", "budget", "offline", "cancelled")
@@ -362,13 +363,14 @@ internal fun Library.queueStudy(args: JSONObject) =
                 if (s.counter) "counter" else "support",
             )
             exec(
-                "INSERT INTO review_run(job,scope,base_revision,stage) VALUES(?,?,?,?)",
+                "INSERT INTO review_run(job,scope,base_revision,stage,digest) VALUES(?,?,?,?,?)",
                 id,
                 p.realm,
                 revision.toString(),
                 state,
+                p.binding(),
             )
-            bindPlan(id, if (reflect) preview else StudyPlan(p))
+            if (reflect) bindPlan(id, preview)
             checkSessionCapacity(p, id)
             blockContradiction(p, id)
             if (s.counter)

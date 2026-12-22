@@ -7,16 +7,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /** Optional integration source set. Compile alongside A's verified memory/data sources. */
-internal class NativeOriginTest : ReviewFixture() {
-    private fun setupOrigins() {
-        HermesOrigins.resolve = Library::resolveStudyOrigin
+internal open class OriginFixture : ReviewFixture() {
+    protected fun setupOrigins() {
         db.transaction { db.migrateMemoryData() }
         options(use = true)
         val pin = anchor
         db.transaction { db.bindMemorySource(pin, db.newMemoryProject("QA"), listOf("QA")) }
     }
 
-    private fun capture(answer: String, parent: String? = null, offset: Long = 0): JSONObject {
+    protected fun capture(answer: String, parent: String? = null, offset: Long = 0): JSONObject {
         val doc = UUID.randomUUID().toString()
         db.startSession("Review", "zh", doc, anchor, "discussion", null, "")
         db.transaction { db.beginStudyCapture(doc, anchor, parent) }
@@ -36,41 +35,28 @@ internal class NativeOriginTest : ReviewFixture() {
         return obj("meeting" to doc, "n" to turn, "revision" to 2)
     }
 
-    private fun origin(t: JSONObject): String? {
+    protected fun origin(t: JSONObject): String? {
         val s = db.deliverySample(t.getString("meeting"), t.getLong("n"), 2L)!!
         return db.resolveStudyOrigin(s, anchor, db.learningRole(""), db.learningOptions().epoch)
             ?.first
             ?.rootId
     }
 
-    @Test
-    fun reimportIsNotAnotherMeeting() {
-        setupOrigins()
-        val first = capture("谁负责回滚？")
-        assertTrue(approve(first))
-        val imported = capture("谁来确认回滚预案？", first.getString("meeting"), 320L)
-        assertNotNull(origin(first))
-        assertEquals(origin(first), origin(imported))
-        restart()
-        assertFalse(db.studyPreview(imported).has("peer"))
-        assertFalse(approve(imported))
-        assertEquals(1, jobs().size)
-        assertFalse(approve(first))
-        assertEquals(1, jobs().size)
-        report("ORIGIN_REPLAY roots=1 jobs=1 additional=0")
-    }
-
-    private fun report(msg: String) =
+    protected fun report(msg: String) =
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
             .sendStatus(2, android.os.Bundle().apply { putString("stream", msg) })
 
-    private fun revoke(t: JSONObject) {
+    protected fun revoke(t: JSONObject) {
         db.transaction { db.revokeStudyTurn(t.getString("meeting"), t.getLong("n")) }
     }
 
-    private fun review(t: JSONObject, create: Boolean = false) {
-        val expected = contract(t)
+    protected fun review(t: JSONObject, create: Boolean = false) {
         assertTrue(approve(t))
+        consume(t, create)
+    }
+
+    protected fun consume(t: JSONObject, create: Boolean) {
+        val expected = contract(t)
         var calls = 0
         val goal = DeliveryCheck.ROLLBACK
         val worker = experiment { body ->
@@ -95,13 +81,117 @@ internal class NativeOriginTest : ReviewFixture() {
         assertTrue(worker.step { true })
         assertEquals("observed", states().last())
         assertEquals(if (create) 2 else 1, calls)
-        report("ORIGIN_REVIEW root=${origin(t)} calls=$calls drafts=${drafts().size}")
+        report(
+            "ORIGIN_REVIEW root=${db.studyPair(t.getString("meeting"),t.getLong("n"),2L)?.root} calls=$calls drafts=${drafts().size}"
+        )
     }
 
-    private fun drafts() = db.rows("SELECT id FROM skill_draft") { it.getText(0) }
+    protected fun drafts() = db.rows("SELECT id FROM skill_draft") { it.getText(0) }
 
-    private fun accept(id: String) =
+    protected fun accept(id: String) =
         db.reviewSkill(operation(0).put("id", id).put("action", "approve"))
+}
+
+internal class NativeOriginRestartTest : OriginFixture() {
+    @Test
+    fun reopenAfterForceStop() {
+        val phase =
+            androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                .getString("originPhase")
+        org.junit.Assume.assumeTrue(phase in listOf("queued", "draft", "revoke"))
+        check(android.os.Build.HARDWARE in listOf("ranchu", "goldfish"))
+        check(
+            android.provider.Settings.Global.getInt(
+                app.contentResolver,
+                android.provider.Settings.Global.AIRPLANE_MODE_ON,
+            ) == 1
+        )
+        val ticket = java.io.File(app.cacheDir, "qa-origin-restart.json")
+        val pid = android.os.Process.myPid()
+        fun awaitStop(info: JSONObject) {
+            ticket.writeText(info.put("pid", pid).put("phase", phase).toString())
+            report("ORIGIN_STOP $phase $pid jobs=${jobs().size} drafts=${drafts().size}")
+            java.util.concurrent.CountDownLatch(1).await(60, java.util.concurrent.TimeUnit.SECONDS)
+            error("expected force-stop")
+        }
+        if (phase == "queued") {
+            check(!ticket.exists())
+            setupOrigins()
+            val first = capture("谁负责回滚？")
+            review(first)
+            val copy = capture("回滚预案是否就绪？", first.getString("meeting"), 4000L)
+            val next = capture("谁来确认回滚预案？").put("opId", UUID.randomUUID().toString())
+            assertTrue(approve(next))
+            assertEquals(listOf("observed", "queued"), states())
+            awaitStop(obj("db" to name, "first" to first, "copy" to copy, "next" to next))
+        }
+        val info = JSONObject(ticket.readText())
+        assertNotEquals(info.getInt("pid"), pid)
+        assertEquals(if (phase == "draft") "queued" else "draft", info.getString("phase"))
+        val file = info.getString("db")
+        check(file.matches(Regex("delivery-[a-f0-9-]{36}[.]db")))
+        val original = db
+        db = Library(app, file)
+        try {
+            db.transaction { db.migrateMemoryData() }
+            val next = info.getJSONObject("next")
+            val copy = info.getJSONObject("copy")
+            assertFalse(db.queueStudy(next))
+            assertFalse(approve(copy))
+            assertEquals(2, jobs().size)
+            if (phase == "draft") {
+                assertEquals(listOf("observed", "queued"), states())
+                consume(next, true)
+                val id = drafts().single()
+                assertNotNull(db.skillDraft(id))
+                awaitStop(info.put("draft", id))
+            }
+            val id = info.getString("draft")
+            assertEquals(listOf("observed", "observed"), states())
+            assertEquals(listOf(id), drafts())
+            assertNotNull(db.skillDraft(id))
+            assertFalse(experiment { error("replay") }.step { true })
+            revoke(info.getJSONObject("first"))
+            assertNull(db.skillDraft(id))
+            assertTrue(runCatching { accept(id) }.isFailure)
+            assertTrue(runCatching { db.studyPreview(copy) }.isFailure)
+            assertFalse(db.queueStudy(next))
+            assertEquals(2, jobs().size)
+            assertEquals(
+                3L,
+                db.rows("SELECT sum(request_count) FROM review_run") { it.getLong(0) }.single(),
+            )
+            assertEquals(0, db.studyBoard().getJSONArray("drafts").length())
+            assertTrue(db.cards("realm<>''").isEmpty())
+            report(
+                "ORIGIN_REOPEN pid=$pid jobs=2 requests=3 replay=0 draftsBefore=1 visibleAfter=0 approvals=0 copyAfter=denied"
+            )
+        } finally {
+            db.close()
+            db = original
+        }
+        check(app.deleteDatabase(file))
+        check(ticket.delete())
+    }
+}
+
+internal class NativeOriginTest : OriginFixture() {
+    @Test
+    fun reimportIsNotAnotherMeeting() {
+        setupOrigins()
+        val first = capture("谁负责回滚？")
+        assertTrue(approve(first))
+        val imported = capture("谁来确认回滚预案？", first.getString("meeting"), 320L)
+        assertNotNull(origin(first))
+        assertEquals(origin(first), origin(imported))
+        restart()
+        assertFalse(db.studyPreview(imported).has("peer"))
+        assertFalse(approve(imported))
+        assertEquals(1, jobs().size)
+        assertFalse(approve(first))
+        assertEquals(1, jobs().size)
+        report("ORIGIN_REPLAY roots=1 jobs=1 additional=0")
+    }
 
     @Test
     fun distinctDraftThenThirdAndRevocation() {
@@ -174,7 +264,7 @@ internal class NativeOriginTest : ReviewFixture() {
     }
 
     @Test
-    fun revalidatePublishedProofAndRefuseMissingProvider() {
+    fun revalidatePublishedProofAndRefuseMissingBinding() {
         setupOrigins()
         val first = capture("谁负责回滚？")
         val second = capture("谁来确认回滚预案？")
@@ -187,10 +277,9 @@ internal class NativeOriginTest : ReviewFixture() {
         assertTrue(db.skillReady(card))
         val job = jobs().first()
         assertTrue(index.search(job, "回滚") { true }.length() > 0)
-        HermesOrigins.resolve = null
-        assertFalse(db.validSkill(card))
-        assertTrue(runCatching { db.studyPreview(first) }.isFailure)
-        HermesOrigins.resolve = Library::resolveStudyOrigin
+        checkNotNull(HermesOrigins.authority)
+        val missing = record(pin = "")
+        assertTrue(runCatching { db.studyPreview(missing) }.isFailure)
         assertTrue(db.validSkill(card))
         revoke(second)
         restart()
@@ -200,9 +289,27 @@ internal class NativeOriginTest : ReviewFixture() {
             db.projectedObjects(card.realm, db.learningOptions()).none { it.kind == "skill" }
         )
         report(
-            "ORIGIN_PUBLISHED confirmed=1 missingProvider=denied revokedSearch=denied revokedMethod=denied"
+            "ORIGIN_PUBLISHED confirmed=1 missingBinding=denied revokedSearch=denied revokedMethod=denied"
         )
     }
 
     private fun indexForCurrentDb(job: String) = HermesIndex(db, api).search(job, "回滚") { true }
+
+    @Test
+    fun changedCurrentSourceInvalidatesTheTicketAndBoundPlan() {
+        setupOrigins()
+        val turn = capture("谁负责回滚？")
+        val doc = turn.getString("meeting")
+        val pair = db.studyPair(doc, turn.getLong("n"), 2L)!!
+        assertTrue(approve(turn))
+        val job = jobs().single()
+        assertNotNull(db.boundPlan(job, pair))
+        db.transaction { db.revokeStudyTurn(doc, pair.sample.before) }
+        restart()
+        assertNull(db.boundPlan(job, pair))
+        assertTrue(runCatching { db.queueStudy(turn) }.isFailure)
+        assertFalse(experiment { error("stale send") }.step { true })
+        assertTrue(db.rows("SELECT 1 FROM review_budget") { true }.isEmpty())
+        report("ORIGIN_CURRENT priorRevoked=1 ticket=denied plan=denied sends=0")
+    }
 }
