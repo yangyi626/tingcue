@@ -204,7 +204,8 @@ function MemoryBoard({
   )
     ? project(current.name) + " · " + projectId
     : project(current.name);
-  const source = sources.find((s) => s.docId === doc);
+  const available = current.name ? sources : sources.filter((s) => s.bound);
+  const source = available.find((s) => s.docId === doc);
   const sourceLabel =
     source && sources.some((s) => s.docId !== doc && s.title === source.title)
       ? source.title + " · " + doc
@@ -255,13 +256,21 @@ function MemoryBoard({
           )}
         </div>
       </details>
-      {!!sources.length && (
+      {!current.name && (
+        <p className="sheetHint">
+          {l(
+            "请先新建或选择一个项目，再授权提炼。",
+            "Create or select a project before allowing extraction.",
+          )}
+        </p>
+      )}
+      {!!available.length && (
         <Picker
           label={l("资料授权", "Source permissions")}
           value={doc}
           caption={sourceLabel}
           l={l}
-          options={sources.map((s) => ({
+          options={available.map((s) => ({
             value: s.docId,
             label: s.title,
             hint:
@@ -334,10 +343,12 @@ function MemoryBoard({
         </p>
       ) : !reviews.length ? (
         <p className="sheetHint">
-          {l(
-            "暂无事实。请先选择资料并授权提炼。",
-            "No facts yet. Choose a source and allow extraction.",
-          )}
+          {current.name && available.some((s) => !s.bound)
+            ? l(
+                "暂无事实。请先选择资料并授权提炼。",
+                "No facts yet. Choose a source and allow extraction.",
+              )
+            : l("暂无可见事实。", "No visible facts yet.")}
         </p>
       ) : (
         reviews.map(

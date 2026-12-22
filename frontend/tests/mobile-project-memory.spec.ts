@@ -142,6 +142,12 @@ for (const en of [false, true]) {
       await expect(button(page, l("当前项目", "Current project"))).toHaveText(
         l("未分组", "Ungrouped"),
       );
+      await expect(
+        button(page, l("资料授权", "Source permissions")),
+      ).toHaveCount(0);
+      await expect(
+        page.getByText(/请先新建或选择一个项目|Create or select a project/),
+      ).toBeVisible();
       await page.getByText(l("管理项目", "Manage projects")).click();
       await expect(
         button(page, l("重命名当前项目", "Rename current project")),
