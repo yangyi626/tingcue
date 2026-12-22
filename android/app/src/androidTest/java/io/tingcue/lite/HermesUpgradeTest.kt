@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package io.tingcue.lite
 
+import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -80,6 +84,70 @@ class HermesUpgradeTest {
         report("SEED version=0.2.38 docs=2 turns=2 legacyStyle=${tc.styleOptIn} study=0")
     }
 
+    private fun startOfflineMeeting(anchor: String): Boolean {
+        val started = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
+        val client =
+            OkHttpClient.Builder()
+                .addInterceptor {
+                    if (it.request().url.encodedPath == "/models") started.countDown()
+                    throw java.io.IOException("offline")
+                }
+                .build()
+        val meeting = Meeting(tc, Agent(tc.keys, client))
+        val previous = tc.pinned
+        try {
+            check(tc.settings.edit().putString("pinned", anchor).commit())
+            tc.keys.save("offline-placeholder")
+            ins.uiAutomation.grantRuntimePermission(
+                tc.packageName,
+                Manifest.permission.RECORD_AUDIO,
+            )
+            ins.runOnMainSync {
+                tc.startingMeeting = true
+                meeting.start(keepAudio = false) { stopped.countDown() }
+            }
+            started.await(6, TimeUnit.SECONDS)
+            ins.runOnMainSync { assertEquals("active", meeting.phase) }
+            val fresh = meeting.meetingId
+            val enrolled =
+                synchronized(data) {
+                    assertEquals(
+                        "Atlas",
+                        data
+                            .rows(
+                                "SELECT project FROM meetings WHERE id=? AND state='active'",
+                                fresh,
+                            ) {
+                                it.getText(0)
+                            }
+                            .single(),
+                    )
+                    data
+                        .rows(
+                            "SELECT 1 FROM hermes_session WHERE doc=? AND anchor=?",
+                            fresh,
+                            anchor,
+                        ) {
+                            true
+                        }
+                        .isNotEmpty()
+                }
+            ins.runOnMainSync { meeting.stop() }
+            assertTrue(stopped.await(10, TimeUnit.SECONDS))
+            return enrolled
+        } finally {
+            ins.runOnMainSync {
+                meeting.stop()
+                tc.startingMeeting = false
+            }
+            tc.keys.erase()
+            check(tc.settings.edit().putString("pinned", previous).commit())
+            if (meeting.meetingId.isNotBlank() && meeting.phase == "idle")
+                data.delete(meeting.meetingId)
+        }
+    }
+
     @Test
     fun inspectAfterReplacement() {
         guard("0.2.43")
@@ -139,26 +207,13 @@ class HermesUpgradeTest {
                             ?.message,
                     )
                 assertTrue(runCatching { data.studyPreview(old) }.isFailure)
-                val fresh = UUID.randomUUID().toString()
-                data.startSession(
-                    "QA",
-                    "zh",
-                    fresh,
-                    anchor,
-                    "discussion",
-                    null,
-                    if (lab) "" else null,
-                )
-                val enrolled =
-                    data
-                        .rows("SELECT 1 FROM hermes_session WHERE doc=?", fresh) { true }
-                        .isNotEmpty()
+                assertEquals(marker, data.document(doc)!!.getString("title"))
+                assertEquals(2, data.speakers(doc).length())
+                val enrolled = startOfflineMeeting(anchor)
                 assertEquals(flags[0] == '1', enrolled)
-                data.finish(fresh)
-                data.saveArchive(data.pending().single { it.id == fresh }, "QA", "Synthetic")
                 noUpload()
                 report(
-                    "UPGRADE flavor=$flavor flags=$flags oldPreview=0 newEnrollment=$enrolled jobs=0 requests=0"
+                    "UPGRADE flavor=$flavor flags=$flags oldPreview=0 active=1 newEnrollment=$enrolled jobs=0 requests=0"
                 )
             }
             if (lab)
