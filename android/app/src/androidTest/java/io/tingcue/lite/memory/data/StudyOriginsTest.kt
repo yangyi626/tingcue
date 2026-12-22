@@ -2,7 +2,12 @@
 package io.tingcue.lite
 
 import android.util.Log
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -316,5 +321,90 @@ internal class StudyOriginsTest : StudyFixture() {
             assertTrue(runCatching { capture(s.doc) }.isFailure)
         }
         assertNotNull(resolve(capture()))
+    }
+
+    /** Optional runner stage pauses after durable writes for an external emulator force-stop. */
+    @Test
+    fun committedStudyAndRevokedCopySurviveProcessLoss() {
+        val args = InstrumentationRegistry.getArguments()
+        val stage = args.getString("studyCrashStage")
+        val token = args.getString("studyCrashToken")?.let(UUID::fromString) ?: UUID.randomUUID()
+        val marker = File(app.cacheDir, "study-$token.ready")
+        if (stage != "resume") {
+            val s = capture()
+            val copy = capture(s.doc, 8000, "回滚方案要怎么做？")
+            val root = resolve(s)!!.first.rootId
+            assertEquals(root, resolve(copy)!!.first.rootId)
+            val command = obj("meeting" to s.doc, "n" to s.turn, "revision" to s.revision)
+            assertTrue(approve(command, false))
+            db.transaction { db.revokeStudyTurn(copy.doc, copy.before) }
+            assertNull(resolve(copy))
+            assertNotNull(resolve(s))
+            val saved =
+                obj(
+                    "db" to name,
+                    "root" to root,
+                    "anchor" to anchor,
+                    "job" to jobs().single(),
+                    "command" to command,
+                    "copy" to copy.doc,
+                    "turn" to copy.turn,
+                )
+            Log.i("MemoryA", "study $token committed jobs=1 root=$root copy=revoked")
+            val tmp = File(app.cacheDir, "study-$token.tmp")
+            tmp.writeText(saved.toString())
+            check(tmp.renameTo(marker))
+            if (stage == "pause") {
+                CountDownLatch(1).await(60, TimeUnit.SECONDS)
+                error("process was not stopped")
+            }
+            restart()
+        }
+        val saved = JSONObject(marker.readText())
+        val fixture = saved.getString("db")
+        val uid = UUID.fromString(fixture.removePrefix("delivery-").removeSuffix(".db"))
+        check(fixture == "delivery-$uid.db" && app.getDatabasePath(fixture).isFile)
+        val recovered = if (stage == "resume") Library(app, fixture) else db
+        try {
+            recovered.transaction { recovered.migrateMemoryData() }
+            val command = saved.getJSONObject("command")
+            val s =
+                recovered.deliverySample(command.getString("meeting"), command.getLong("n"), 2)!!
+            val copy = recovered.deliverySample(saved.getString("copy"), saved.getLong("turn"), 2)!!
+            fun read(sample: DeliverySample) =
+                recovered.resolveStudyOrigin(
+                    sample,
+                    saved.getString("anchor"),
+                    recovered.learningRole(""),
+                    recovered.learningOptions().epoch,
+                )
+            assertEquals(saved.getString("root"), read(s)!!.first.rootId)
+            assertNull(read(copy))
+            assertFalse(recovered.queueStudy(command))
+            assertEquals(
+                listOf(saved.getString("job")),
+                recovered.rows("SELECT id FROM learning_job WHERE extractor=2") { it.getText(0) },
+            )
+            assertEquals(
+                1L,
+                recovered
+                    .rows(
+                        "SELECT count(DISTINCT fingerprint) FROM learning_job WHERE extractor=2"
+                    ) {
+                        it.getLong(0)
+                    }
+                    .single(),
+            )
+            Log.i(
+                "MemoryA",
+                "study $token replay jobs=1 fingerprints=1 root=${read(s)!!.first.rootId} copy=revoked",
+            )
+        } finally {
+            if (stage == "resume") {
+                recovered.close()
+                app.deleteDatabase(fixture)
+            }
+            marker.delete()
+        }
     }
 }
