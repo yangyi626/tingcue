@@ -67,6 +67,7 @@ class Review:
             raise ValueError("Review too large")
         self.complete = False
         self.count = 0
+        self.attempts = 0
         self.rejected = False
         self.failed = False
         self.final = None
@@ -100,6 +101,8 @@ class Review:
 
     def send(self, request):
         import httpx
+        # Count SDK attempts at the transport edge, including retries rejected before IPC.
+        self.attempts += 1
         if self.failed or self.rejected or self.final or time.monotonic() >= self.deadline:
             return httpx.Response(403, request=request, json={"error": "blocked"})
         try:
