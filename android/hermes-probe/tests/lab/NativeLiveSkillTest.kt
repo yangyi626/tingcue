@@ -72,6 +72,36 @@ internal class NativeLiveSkillTest : ApprovalFixture() {
     }
 
     @Test
+    fun selectedProjectAndPinMustRemainAuthorizedUntilPlayback() {
+        db.memory.command("memory.enable", obj("enabled" to true))
+        db.memory.command("memory.create", obj("name" to "QA"))
+        val project = db.live.frame.scope!!.projectId
+        val version = db.rows("SELECT updated FROM docs WHERE id=?", anchor) { it.getLong(0) }.single()
+        val pin = obj("projectId" to project, "docId" to anchor, "version" to version)
+        db.memory.command("memory.extract", pin)
+        val method = projected()
+        try {
+            val active = prepared()
+            val first = decision(active, method) {}!!
+            db.memory.command("memory.create", obj("name" to "QA"))
+            assertFalse(first.current())
+            decision(prepared(), null) {}
+            db.memory.command("memory.select", obj("projectId" to project))
+            val next = decision(prepared(), method) {}!!
+            assertFalse(first.current())
+            db.memory.command("memory.revoke", pin)
+            assertFalse(next.current())
+            decision(prepared(), null) {}
+            restart()
+            decision(prepared(), null) {}
+            assertTrue(db.rows("SELECT 1 FROM hermes_projection") { true }.isEmpty())
+            assertTrue(db.rows("SELECT 1 FROM hermes_sync") { true }.isNotEmpty())
+        } finally {
+            files.erase(db.learningOptions().profile, method.realm)
+        }
+    }
+
+    @Test
     fun onlyApprovedCurrentOptionChangesTheLiveBody() {
         val card = projected()
         try {

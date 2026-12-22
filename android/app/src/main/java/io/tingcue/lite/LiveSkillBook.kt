@@ -201,6 +201,22 @@ private data class VerifiedMethods(
     val proofs: List<List<ProjectedSkill>>,
 )
 
+// Validate the exact anchor on the preparation worker. This permits only the independently
+// approved method, never a raw transcript, a cross-document fact or a LEARN-only observation.
+private fun Library.permitsMethodAnchor(frame: LiveMemory.Frame, pin: String): Boolean {
+    if (!frame.managed) return true
+    val scope = frame.scope ?: return false
+    if (scope.pinnedDocId != null && scope.pinnedDocId != pin) return false
+    return rows(
+            """SELECT 1 FROM mc_profile p JOIN mc_grant g ON g.project=p.selected
+            JOIN mc_source s ON s.doc=g.doc AND s.project=g.project AND s.version=g.version
+            JOIN docs d ON d.id=g.doc AND d.updated=g.version
+            WHERE p.enabled=1 AND g.doc=? AND g.project=? AND d.enabled=1 AND s.blocked=0""",
+            pin,
+            scope.projectId,
+        ) { true }.singleOrNull() == true
+}
+
 internal fun Library.liveSkills(
     meeting: MeetingScope,
     scene: String,
@@ -209,15 +225,19 @@ internal fun Library.liveSkills(
     version: Long = experienceEpoch.get(),
     authorized: () -> Boolean,
 ): LiveSkillBook? {
+    val frame = live.frame
+    if (!permitsMethodAnchor(frame, meeting.pin)) return null
+    fun current() = authorized() && frame.current() &&
+        (!frame.managed || System.currentTimeMillis() < frame.expiry)
     val methods =
-        verifiedMethods(meeting, scene, lang, temporaryRole, version, authorized) ?: return null
+        verifiedMethods(meeting, scene, lang, temporaryRole, version, ::current) ?: return null
     return LiveSkillBook(
         methods.scope,
         methods.use,
         methods.proofs.map { it.first().hit },
         experienceEpoch,
         version,
-        authorized,
+        ::current,
     )
 }
 
@@ -235,11 +255,15 @@ internal fun Library.methodLookup(
 ): MethodLookup {
     val empty = MethodLookup { _, _, _ -> null }
     val version = experienceEpoch.get()
+    val frame = live.frame
     fun current() =
-        authorized() && currentEpoch(bound.projectId) == epoch && experienceEpoch.get() == version
+        frame.current() && authorized() && currentEpoch(bound.projectId) == epoch &&
+            experienceEpoch.get() == version
     return runCatching {
             val pin = bound.pinnedDocId ?: return empty
             if (
+                (frame.managed && (frame.scope?.projectId != bound.projectId ||
+                    expiresAtMs > frame.expiry || !permitsMethodAnchor(frame, pin))) ||
                 bound.use != MemoryUse.LIVE ||
                     !bound.projectId.matches(Regex("[A-Za-z0-9_-]{1,96}")) ||
                     epoch < 0 ||
