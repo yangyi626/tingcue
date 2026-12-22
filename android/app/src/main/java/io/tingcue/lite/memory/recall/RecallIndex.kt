@@ -28,14 +28,57 @@ private fun EvidenceRef.overlaps(other: EvidenceRef): Boolean {
     return true // No reliable separation within this revision.
 }
 
-// A review can advance the same fact without changing its source span. This exemption is
-// per candidate and exact ref, never document-wide and never shared with a different fact.
-private fun FactRevision.promotedTo(head: FactRevision, source: EvidenceRef) =
-    factId == head.factId && revision < head.revision &&
-        (status == FactStatus.DRAFT || status == FactStatus.ACTIVE) &&
-        kind == head.kind && subject == head.subject && predicate == head.predicate &&
-        value == head.value && unit == head.unit && negated == head.negated &&
-        source in evidence && source in head.evidence
+private fun FactRevision.sameValue(other: FactRevision) =
+    projectId == other.projectId && kind == other.kind &&
+        subject == other.subject && predicate == other.predicate &&
+        value == other.value && unit == other.unit && negated == other.negated
+
+private fun FactRevision.promotedTo(head: FactRevision) =
+    factId == head.factId && revision < head.revision && sameValue(head) &&
+        (status == FactStatus.DRAFT || status == FactStatus.ACTIVE || status == FactStatus.CONFLICT)
+
+/** Proof for one exact candidate, built only from the trusted, complete project history. */
+private class EvidenceContinuity(
+    private val head: FactRevision,
+    private val ref: EvidenceRef,
+    private val chains: Map<String, List<FactRevision>>,
+    nowMs: Long,
+) {
+    // A merge links to the old ACTIVE version, not its subsequent SUPERSEDED head.
+    private val carried = head.predecessor?.let { link ->
+        val chain = chains[link.id] ?: return@let null
+        val prior = chain.singleOrNull { it.revision == link.revision } ?: return@let null
+        val last = chain.maxBy { it.revision }
+        prior.takeIf {
+            prior.factId != head.factId && prior.status == FactStatus.ACTIVE && !prior.tentative &&
+                prior.sameValue(head) && ref in prior.evidence &&
+                (prior.validFromMs == null || prior.validFromMs <= nowMs) &&
+                (prior.validUntilMs == null || nowMs < prior.validUntilMs) &&
+                last.status == FactStatus.SUPERSEDED && last.revision == prior.revision + 1 &&
+                last.sameValue(prior) && ref in last.evidence &&
+                head.evidence.containsAll(prior.evidence) &&
+                head.evidence.any { added -> prior.evidence.none { it.rootId == added.rootId } }
+        }
+    }
+
+    fun preserves(prior: FactRevision, span: EvidenceRef): Boolean {
+        if (span == ref) {
+            if (prior.promotedTo(head)) return true
+            val old = carried ?: return false
+            return prior === old || prior.promotedTo(old) ||
+                (prior.factId == old.factId && prior.revision == old.revision + 1 &&
+                    prior.status == FactStatus.SUPERSEDED)
+        }
+        // SKIPPED is a terminal first revision of a different document. It grants no access
+        // to the copy. Only ignore its overlap against the exact linked original.
+        if (prior.status != FactStatus.SUPERSEDED || prior.revision != 1L ||
+            chains[prior.factId]?.size != 1 || prior.evidence.size != 1 ||
+            !prior.sameValue(head) || span.rootId != ref.rootId || span.docId == ref.docId) return false
+        val link = prior.predecessor ?: return false
+        return (link.id == head.factId && link.revision == head.revision) ||
+            (carried != null && link.id == carried.factId && link.revision == carried.revision)
+    }
+}
 
 /** Frozen in prepare's worker. No store, permission callback or lazy loading survives publication. */
 internal class RecallIndex private constructor(
@@ -139,15 +182,16 @@ internal class RecallIndex private constructor(
             for (item in candidates) {
                 val fact = allowed[item.fact] ?: continue
                 val ref = item.source
-                if (!recallId.matches(fact.factId) || ref !in fact.evidence || !readable(ref) ||
-                    excluded.any { prior ->
+                if (!recallId.matches(fact.factId) || ref !in fact.evidence || !readable(ref)) continue
+                val continuity = EvidenceContinuity(fact, ref, chains, nowMs)
+                if (excluded.any { prior ->
                         prior.evidence.any { span ->
                             if (ref.docId == span.docId && ref.sourceVersion != span.sourceVersion) {
                                 // A corrected source can move the same retired sentence. Only
                                 // permit a verified replacement if both full spans are available.
                                 val retired = if (readable(span)) readSentence(span) else null
                                 retired.isNullOrBlank() || item.sentence.contains(retired)
-                            } else ref.overlaps(span) && !(span == ref && prior.promotedTo(fact, ref))
+                            } else ref.overlaps(span) && !continuity.preserves(prior, span)
                         }
                     } ||
                     kept.any { it.fact == item.fact || it.source.rootId == ref.rootId }) continue
