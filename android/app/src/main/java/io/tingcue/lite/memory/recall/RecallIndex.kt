@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package io.tingcue.lite
+
+import java.util.concurrent.atomic.AtomicBoolean
+
+private val recallId = Regex("[A-Za-z0-9_-]{1,96}")
+
+/** Review only. Neither the resulting card nor the historical text belongs in live search. */
+internal fun FactRevision.visibleForReview(
+    scope: ProjectScope, epoch: Long, nowMs: Long, policy: MemoryPolicy,
+) = scope.use == MemoryUse.HISTORY && scope.projectId == projectId &&
+    recallId.matches(projectId) && recallId.matches(factId) && scope.role.isNotBlank() &&
+    evidence.all { policy.check(scope, it, epoch, nowMs) == MemoryDecision.Allow }
+
+private fun EvidenceRef.overlaps(other: EvidenceRef): Boolean {
+    if (docId != other.docId || sourceVersion != other.sourceVersion) return false
+    val a = text
+    val b = other.text
+    val x = audio
+    val y = other.audio
+    if (turn != null && turn.id == other.turn?.id) return true
+    if (x != null && y != null && x.recordingId == y.recordingId &&
+        x.startSample < y.endSample && y.startSample < x.endSample) return true
+    if (a != null && b != null)
+        return a.page == b.page && a.offset < b.offset + b.length && b.offset < a.offset + a.length
+    return true // No reliable separation within this revision.
+}
+
+/** Frozen in prepare's worker. No store, permission callback or lazy loading survives publication. */
+internal class RecallIndex private constructor(
+    val snapshot: MemorySnapshot,
+    val reason: MemoryError?,
+    private val builtAt: Long,
+) : SnapshotLookup {
+    private val revoked = AtomicBoolean()
+    private val tokens = snapshot.evidence.associateWith { terms(it.sentence).toSet() }
+
+    fun revoke() = revoked.set(true)
+
+    fun valid(nowMs: Long) = !revoked.get() && nowMs >= builtAt && nowMs < snapshot.expiresAtMs
+
+    fun preparation(nowMs: Long) = if (valid(nowMs)) snapshot.evidence else emptyList()
+
+    fun pinned(nowMs: Long) = preparation(nowMs).filter { it.source.docId == snapshot.scope.pinnedDocId }
+
+    fun recent(nowMs: Long) = preparation(nowMs).sortedByDescending { it.source.eventTimeMs }
+
+    fun quote(excerpt: MemoryExcerpt, nowMs: Long) = excerpt in preparation(nowMs)
+
+    override fun select(
+        snapshot: MemorySnapshot, query: String, epoch: Long, nowMs: Long,
+    ): List<MemoryExcerpt> {
+        val start = System.nanoTime()
+        if (snapshot !== this.snapshot || epoch != snapshot.epoch || !valid(nowMs) ||
+            query.length > 2400 || query.isBlank()) return emptyList()
+        val words = terms(query).toSet()
+        return snapshot.evidence.map { it to tokens.getValue(it).count(words::contains) }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .takeIf {
+                valid(nowMs) && System.nanoTime() - start <= MemoryContract.SEMANTIC_MS * 1_000_000L
+            }.orEmpty()
+    }
+
+    companion object {
+        /**
+         * Worker only. Supply the complete scoped revision slice (including conflicts and retired
+         * spans), and ranked, grounded excerpts from the same transaction. readSentence must
+         * resolve an exact, independently verified whole sentence or return null. Never pass
+         * arbitrary chunk text, a model paraphrase, or the candidate itself as verification.
+         */
+        fun prepare(
+            scope: ProjectScope, epoch: Long, nowMs: Long, expiresAtMs: Long,
+            facts: List<FactRevision>, candidates: List<MemoryExcerpt>, policy: MemoryPolicy,
+            readSentence: (EvidenceRef) -> String?,
+        ): RecallIndex {
+            require(scope.use == MemoryUse.LIVE)
+            fun empty(reason: MemoryError) = RecallIndex(
+                MemorySnapshot(scope, epoch, expiresAtMs, emptyList()), reason, nowMs,
+            )
+            if (!recallId.matches(scope.projectId) || scope.role.isBlank() || epoch < 0)
+                return empty(MemoryError.WRONG_SCOPE)
+            if (expiresAtMs <= nowMs) return empty(MemoryError.EXPIRED)
+            val rows = facts.filter { it.projectId == scope.projectId }
+            val applicable = rows.filter {
+                (it.validFromMs == null || it.validFromMs <= nowMs) &&
+                    (it.validUntilMs == null || nowMs < it.validUntilMs)
+            }
+            val active = applicable.filter { it.status == FactStatus.ACTIVE && !it.tentative }
+            // Even a non-selected competing row prevents a deterministic answer.
+            if (applicable.any { it.status == FactStatus.CONFLICT } ||
+                active.distinctBy { it.factId }.size != active.size ||
+                active.distinctBy { it.subject to it.predicate }.size != active.size)
+                return empty(MemoryError.CONFLICT)
+
+            val allowed = active.associateBy { MemoryVersion(it.factId, it.revision) }
+            val excluded = rows.filterNot { it in active }.flatMap { it.evidence }
+            var expiry = rows.mapNotNull { it.validFromMs }.filter { it > nowMs }
+                .minOrNull()?.coerceAtMost(expiresAtMs) ?: expiresAtMs
+            val kept = mutableListOf<MemoryExcerpt>()
+            var remaining = MemoryContract.MAX_CODE_POINTS
+            for (item in candidates) {
+                val fact = allowed[item.fact] ?: continue
+                val ref = item.source
+                if (!recallId.matches(fact.factId) || ref !in fact.evidence ||
+                    excluded.any { ref.overlaps(it) } ||
+                    kept.any { it.fact == item.fact || it.source.rootId == ref.rootId }) continue
+                if (policy.check(scope, ref, epoch, nowMs) != MemoryDecision.Allow) continue
+                val text = item.sentence
+                if (text.isBlank() || text.length > remaining * 2 ||
+                    (ref.text != null && ref.text.length != text.length) ||
+                    readSentence(ref) != text) continue
+                val count = text.codePointCount(0, text.length)
+                if (count > remaining) continue
+                kept.add(item)
+                remaining -= count
+                fact.validUntilMs?.let { expiry = minOf(expiry, it) }
+                if (kept.size == MemoryContract.MAX_EVIDENCE) break
+            }
+            return RecallIndex(MemorySnapshot(scope, epoch, expiry, kept),
+                if (kept.isEmpty()) MemoryError.MISSING else null, nowMs)
+        }
+    }
+}
