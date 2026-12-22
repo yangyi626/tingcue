@@ -41,6 +41,23 @@ internal fun Library.independentRoots(project: String) =
         }
         .single()
 
+/** Count only authorized, already selected evidence. Unverified inputs cannot inflate support. */
+internal fun Library.independentRoots(project: String, evidence: List<EvidenceRef>): Int =
+    synchronized(this) {
+        evidence
+            .filter { ref ->
+                ref.text != null &&
+                    memoryEvidence(project, ref.docId, ref.text) == ref &&
+                    rows("SELECT 1 FROM mc_root WHERE id=? AND origin IS NOT NULL", ref.rootId) {
+                            true
+                        }
+                        .isNotEmpty()
+            }
+            .map { it.rootId }
+            .distinct()
+            .size
+    }
+
 // Only a trusted native meeting or verified provenance may supply an origin key.
 // Text equality can identify a copy but can never establish a new independent event.
 private fun Library.origin(
@@ -96,6 +113,31 @@ internal fun Library.bindMemorySource(
     val source = origin(doc, project, hash, originKey)
     val label = rows("SELECT label FROM mc_project WHERE id=?", project) { it.getText(0) }.single()
     exec("UPDATE docs SET project=? WHERE id=? AND project<>?", label, doc, label)
+    // A retried import must not retire its already reviewed facts. Check page boundaries
+    // separately because two different paginations can have the same joined body.
+    val same =
+        rows(
+                """SELECT 1 FROM mc_source s JOIN docs d ON d.id=s.doc
+        WHERE s.doc=? AND s.project=? AND s.root=? AND s.hash=? AND s.version=d.updated
+        AND coalesce(CAST(event AS TEXT),'')=? AND precision=? AND coalesce(zone,'')=?""",
+                doc,
+                project,
+                source.rootId,
+                hash,
+                eventTimeMs?.toString().orEmpty(),
+                precision.name,
+                timeZone.orEmpty(),
+            ) {
+                true
+            }
+            .isNotEmpty()
+    if (
+        same &&
+            rows("SELECT size FROM mc_page WHERE doc=? ORDER BY page", doc) {
+                it.getLong(0).toInt()
+            } == pages.map { it.length }
+    )
+        return source
     val blocked =
         rows("SELECT blocked FROM mc_source WHERE doc=?", doc) { it.getLong(0) }.singleOrNull()
             ?: 0L
@@ -246,4 +288,5 @@ internal fun Library.migrateMemoryData() {
         UPDATE mc_project SET epoch=epoch+1 WHERE id=old.project; END"""
     )
     createFactTables()
+    createMemoryCleanup()
 }

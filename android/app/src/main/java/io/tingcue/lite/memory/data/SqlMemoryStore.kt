@@ -38,7 +38,7 @@ private fun EvidenceRef.window(): LongRange? {
     }
 }
 
-private fun FactRevision.latest(): LongRange? {
+internal fun FactRevision.latest(): LongRange? {
     val spans = evidence.map { it.window() ?: return null }
     return spans.maxOf { it.first }..spans.maxOf { it.last }
 }
@@ -239,6 +239,7 @@ internal class SqlMemoryStore(
         synchronized(db) {
             try {
                 if (!validEpoch(scope, epoch)) return null
+                if (db.forgotten(fact.id)) return null
                 val row = db.factRow(fact.id, fact.revision) ?: return null
                 val f = row.fact
                 quotes(scope, f, nowMs) ?: return null
@@ -290,6 +291,7 @@ internal class SqlMemoryStore(
             val now = clock()
             val q = quotes(scope, f, now) ?: return@write fail(MemoryError.DENIED)
             if (!authority.grounded(f, q)) return@write fail(MemoryError.INVALID)
+            if (db.forgotten(f.factId)) return@write fail(MemoryError.REVOKED)
             val payload = digest(f, scope)
             val saved = db.receipt(principal, requestId)
             if (saved != null)
@@ -455,6 +457,7 @@ internal class SqlMemoryStore(
             )
                 return@write ReviewResult.Failed(MemoryError.INVALID)
             val now = clock()
+            if (db.forgotten(request.factId)) return@write denied
             val row = db.factRow(request.factId)
             if (row != null) {
                 if (quotes(scope, row.fact, now) == null) return@write denied

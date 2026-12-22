@@ -499,4 +499,121 @@ class MemoryFactsTest {
         assertNull(read(b, 3))
         assertNull(read(a))
     }
+
+    @Test
+    fun sourceInvalidationAndCleanup() {
+        for (action in listOf("correct", "disable", "revoke", "delete", "move")) {
+            project()
+            val oldKey = id()
+            val a = extracted(false, oldKey)
+            val key = id()
+            val b = extracted(true, key)
+            confirm(a)
+            confirm(b)
+            val ref = b.evidence.single()
+            val doc = ref.docId
+            val before = epoch
+            assertNotNull(read(b))
+            when (action) {
+                "correct" ->
+                    gate.aroundCommit { db.revise(doc, ref.sourceVersion, "星河", true, "更正原文") }
+                "disable" -> gate.write { db.blockMemorySource(scope.projectId, doc, false) }
+                "revoke" -> gate.write { db.blockMemorySource(scope.projectId, doc, true) }
+                "delete" -> gate.aroundCommit { db.delete(doc) }
+                "move" ->
+                    gate.write {
+                        db.bindMemorySource(
+                            doc,
+                            db.ungroupedMemoryProject(),
+                            listOf("封面", "🔭记录。星河项目上线日改到下周一。"),
+                        )
+                    }
+            }
+            assertTrue(epoch > before)
+            assertNull(read(a))
+            assertNull(read(b))
+            assertTrue(store.check(live, ref, epoch, late) is MemoryDecision.Deny)
+            if (action == "disable") assertNotNull(read(b, s = scope.copy(use = MemoryUse.HISTORY)))
+            if (action == "correct") gate.write { db.blockMemorySource(scope.projectId, doc, true) }
+            val saved = epoch
+            reopen()
+            assertEquals(saved, epoch)
+            assertNull(read(a))
+            assertNull(read(b))
+            assertFalse(gate.cleanMemory { _, _ -> false })
+            assertTrue(gate.cleanMemory { _, _ -> true })
+            assertTrue(gate.cleanMemory { _, _ -> error("must not rebuild twice") })
+            val left =
+                db.rows("SELECT count(*) FROM mc_proof WHERE doc=?", doc) { it.getLong(0) }.single()
+            assertEquals(if (action == "disable") 2L else 0L, left)
+            assertTrue(db.rows("PRAGMA foreign_key_check") { true }.isEmpty())
+            assertEquals(
+                DraftResult.Failed(MemoryError.UNCERTAIN),
+                propose(extracted(false, oldKey)),
+            )
+            Log.i("MemoryA", "$action $before -> $saved proofs=$left active=0")
+        }
+    }
+
+    @Test
+    fun revokeAcrossCopiesAndRebuildRace() {
+        val key = id()
+        val a = extracted(false, key)
+        val b = extracted(false, key)
+        confirm(a)
+        confirm(b)
+        val p = scope.projectId
+        gate.write { db.blockMemorySource(p, a.evidence.single().docId, true) }
+        assertTrue(store.check(scope, b.evidence.single(), epoch, late) is MemoryDecision.Deny)
+        assertNull(read(a))
+        assertFalse(
+            gate.cleanMemory { _, _ ->
+                gate.write { db.renameMemoryProject(p, "北辰") }
+                true
+            }
+        )
+        assertTrue(gate.cleanMemory { _, _ -> true })
+        assertEquals(0L, db.rows("SELECT count(*) FROM mc_proof") { it.getLong(0) }.single())
+        assertTrue(db.rows("PRAGMA foreign_key_check") { true }.isEmpty())
+    }
+
+    @Test
+    fun identicalBindingIsANoopAndOnlyProvenRootsCount() {
+        val key = id()
+        val a = extracted(false, key)
+        confirm(a)
+        val ref = a.evidence.single()
+        val p = scope.projectId
+        val before = epoch
+        gate.write {
+            db.bindMemorySource(
+                ref.docId,
+                p,
+                listOf("封面", "🔭记录。星河项目决定周五上线。"),
+                key,
+                ref.eventTimeMs,
+                ref.precision,
+                ref.timeZone,
+            )
+        }
+        assertEquals(before, epoch)
+        assertNotNull(read(a))
+        val unknown =
+            gate.write {
+                db.insertDocument("unknown", "title", "note", listOf("周五"))
+                db.bindMemorySource("unknown", p, listOf("周五"))
+                db.memoryEvidence(p, "unknown", TextRange(1, 0, 2))!!
+            }
+        assertEquals(1, db.independentRoots(p, listOf(ref, ref, unknown)))
+        assertEquals(0, db.independentRoots(p, listOf(unknown, ref.copy(digest = "invalid"))))
+        gate.write { db.blockMemorySource(p, ref.docId, true) }
+        assertEquals(0, db.independentRoots(p, listOf(ref)))
+        val duplicate =
+            gate.write {
+                db.insertDocument("dup", "title", "note", listOf("周五"))
+                db.bindMemorySource("dup", p, listOf("周五"), key)
+                db.memoryEvidence(p, "dup", TextRange(1, 0, 2))
+            }
+        assertNull(duplicate)
+    }
 }

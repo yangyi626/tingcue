@@ -25,9 +25,10 @@ internal fun Library.createFactTables() {
         id TEXT NOT NULL,revision INTEGER NOT NULL,project TEXT NOT NULL REFERENCES mc_project(id),
         kind TEXT NOT NULL,subject TEXT NOT NULL,predicate TEXT NOT NULL,value TEXT NOT NULL,unit TEXT,
         negated INTEGER NOT NULL,start INTEGER,until INTEGER,status TEXT NOT NULL,
-        parent TEXT,parent_revision INTEGER,outcome TEXT NOT NULL,head INTEGER NOT NULL DEFAULT 1,
+        parent TEXT,parent_revision INTEGER,outcome TEXT NOT NULL,item TEXT NOT NULL,through INTEGER NOT NULL,head INTEGER NOT NULL DEFAULT 1,
         PRIMARY KEY(id,revision),FOREIGN KEY(parent,parent_revision) REFERENCES mc_fact(id,revision))"""
     )
+    exec("CREATE INDEX IF NOT EXISTS mc_links ON mc_fact(parent)")
     exec("CREATE UNIQUE INDEX IF NOT EXISTS mc_head ON mc_fact(id) WHERE head=1")
     exec(
         "CREATE INDEX IF NOT EXISTS mc_key ON mc_fact(project,kind,predicate,subject) WHERE head=1"
@@ -62,8 +63,8 @@ internal fun Library.appendFact(f: FactRevision, outcome: DraftOutcome) {
         check(rows("SELECT changes()") { it.getLong(0) }.single() == 1L)
     }
     exec(
-        """INSERT INTO mc_fact(id,revision,project,kind,subject,predicate,value,unit,negated,start,until,status,parent,parent_revision,outcome)
-        VALUES(?,?,?,?,?,?,?,NULLIF(?,''),?,NULLIF(?,''),NULLIF(?,''),?,NULLIF(?,''),NULLIF(?,''),?)""",
+        """INSERT INTO mc_fact(id,revision,project,kind,subject,predicate,value,unit,negated,start,until,status,parent,parent_revision,outcome,item,through)
+        VALUES(?,?,?,?,?,?,?,NULLIF(?,''),?,NULLIF(?,''),NULLIF(?,''),?,NULLIF(?,''),NULLIF(?,''),?,?,?)""",
         f.factId,
         f.revision.toString(),
         f.projectId,
@@ -79,6 +80,8 @@ internal fun Library.appendFact(f: FactRevision, outcome: DraftOutcome) {
         f.predecessor?.id.orEmpty(),
         f.predecessor?.revision.sql(),
         outcome.name,
+        holdKey(f),
+        (f.latest()?.last ?: Long.MAX_VALUE).toString(),
     )
     f.evidence.forEachIndexed { i, e ->
         val text = requireNotNull(e.text)
