@@ -70,7 +70,11 @@ class Device:
         self.rpc = args.grpc_port
 
     def read(self, *command):
-        return subprocess.check_output(self.adb + list(command), text=True, timeout=15).strip()
+        # Match the shared driver's readiness probe. With absolute adb and
+        # non-inheritable Python pipes this permits posix_spawn on macOS.
+        # A fork during injectAudio can pause the packet generator for seconds.
+        return subprocess.check_output(self.adb + list(command), text=True, timeout=15,
+                                       close_fds=False).strip()
 
     def shell(self, *command):
         return self.read("shell", *command)
