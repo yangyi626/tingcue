@@ -81,7 +81,8 @@ internal fun Library.validProof(job: String, realm: String, preview: Boolean = f
             }
             .singleOrNull() ?: return null
     return studyPair(mark[0], mark[1].toLong(), mark[2].toLong())?.takeIf {
-        it.realm == realm &&
+        boundSource(job, it) &&
+            it.realm == realm &&
             !it.sample.counter &&
             it.sample.fingerprint() == mark[3] &&
             it.epoch == mark[4].toLong()
@@ -93,7 +94,9 @@ internal fun Library.validSkill(c: MethodCard): Boolean =
         c.action in c.goal.phrasings(c.scope.lang) &&
         c.boundary == deliveryBoundary(c.scope.lang) &&
         validEvidence(c) &&
-        cardJobs(c).all { validProof(it, c.realm) != null } &&
+        cardJobs(c).let { jobs ->
+            jobs.size == 2 && jobs.mapNotNull { validProof(it, c.realm)?.root }.distinct().size == 2
+        } &&
         rows(
                 "SELECT 1 FROM skill_revision WHERE item=? AND revision=? AND digest=? AND owner IN ('agent','user')",
                 c.id,
@@ -126,14 +129,15 @@ internal data class StudyPlan(
     val base: MethodCard? = null,
 ) {
     fun seal() =
-        learningKey(
-            pair.ticket(),
-            peer,
-            previous?.ticket().orEmpty(),
-            base?.id.orEmpty(),
-            base?.revision?.toString().orEmpty(),
-            base?.action.orEmpty(),
-        )
+        pair.binding() +
+            learningKey(
+                pair.ticket(),
+                peer,
+                previous?.ticket().orEmpty(),
+                base?.id.orEmpty(),
+                base?.revision?.toString().orEmpty(),
+                base?.action.orEmpty(),
+            )
 
     fun request() =
         obj("sample" to pair.sample.payload()).apply {
@@ -186,30 +190,32 @@ internal fun Library.studyPlan(
                 (!base.activeNow() || !validSkill(base) || skillOwner(base) != "agent"))
     )
         return StudyPlan(p)
-    val peer =
-        approvedPeer
+    val candidates =
+        approvedPeer?.let { listOf(it) }
             ?: rows(
-                    """SELECT j.id FROM current_observation j
+                """SELECT j.id FROM current_observation j
         JOIN review_run r ON j.id=r.job AND r.scope=?
         WHERE j.stage IN ('observed','queued','authorized','sending') AND j.role='support' AND j.extractor=2 AND j.consent=?
-        AND j.doc<>? AND j.fingerprint<>? ORDER BY (j.stage='observed') DESC,j.n DESC LIMIT 1""",
-                    p.realm,
-                    p.epoch.toString(),
-                    s.doc,
-                    s.fingerprint(),
-                ) {
-                    it.getText(0)
-                }
-                .singleOrNull()
-            ?: return StudyPlan(p)
-    val previous = validProof(peer, p.realm, preview = approvedPeer == null) ?: return StudyPlan(p)
-    if (
-        previous.epoch != p.epoch ||
-            previous.sample.doc == s.doc ||
-            previous.sample.fingerprint() == s.fingerprint()
-    )
-        return StudyPlan(p)
-    return StudyPlan(p, peer, previous, base)
+        AND j.doc<>? AND j.fingerprint<>? ORDER BY (j.stage='observed') DESC,j.n DESC""",
+                p.realm,
+                p.epoch.toString(),
+                s.doc,
+                s.fingerprint(),
+            ) {
+                it.getText(0)
+            }
+    for (peer in candidates) {
+        val previous = validProof(peer, p.realm, preview = approvedPeer == null) ?: continue
+        if (
+            previous.epoch != p.epoch ||
+                previous.root == p.root ||
+                previous.sample.doc == s.doc ||
+                previous.sample.fingerprint() == s.fingerprint()
+        )
+            continue
+        return StudyPlan(p, peer, previous, base)
+    }
+    return StudyPlan(p)
 }
 
 internal fun Library.bindPlan(job: String, plan: StudyPlan) {
@@ -267,6 +273,7 @@ internal fun Library.finishObservation(task: NativeTask, result: JSONObject, raw
     if (
         proposed &&
             (plan.previous == null ||
+                plan.previous.root == p.root ||
                 s.counter ||
                 result.optString("owner") != "agent" ||
                 result.optString("operation") != (if (plan.base == null) "create" else "edit") ||

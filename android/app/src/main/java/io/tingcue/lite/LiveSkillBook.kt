@@ -182,6 +182,13 @@ private fun Library.verifiedMethods(
                     a.fingerprint != b.fingerprint &&
                     a.hit.source.doc != b.hit.source.doc &&
                     realms[a.hit.goal] == a.realm &&
+                    synchronized(this) {
+                        currentSkill(a.realm)?.let { card ->
+                            card.id == a.hit.id &&
+                                card.revision == a.hit.revision &&
+                                validSkill(card)
+                        } == true
+                    } &&
                     a.verified(files, lang)
             }
     if (!authorized() || version != experienceEpoch.get()) return null

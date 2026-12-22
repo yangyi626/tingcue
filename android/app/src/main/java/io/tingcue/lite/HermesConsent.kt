@@ -172,8 +172,13 @@ internal fun Library.setLearningOptions(args: JSONObject) =
 internal fun DeliveryScope.learningRealm(anchor: String, role: String, goal: DeliveryCheck) =
     learningKey(anchor, role, project, scene, lang, goal.name)
 
-internal data class StudyPair(val sample: DeliverySample, val realm: String, val epoch: Long) {
-    fun ticket() = learningKey(sample.ticket(), realm, epoch.toString())
+internal data class StudyPair(
+    val sample: DeliverySample,
+    val realm: String,
+    val epoch: Long,
+    val root: String,
+) {
+    fun ticket() = learningKey(sample.ticket(), realm, epoch.toString(), root)
 }
 
 // "No need to ask again" after a completed check is about this delivery, not a
@@ -229,7 +234,8 @@ internal fun Library.studyPair(doc: String, n: Long, revision: Long): StudyPair?
             }
             .singleOrNull() ?: return null
     val realm = pair.scope.learningRealm(data.first, data.second, pair.check)
-    return StudyPair(pair, realm, data.third)
+    val root = authorizedRoot(pair, data.first, data.second, data.third) ?: return null
+    return StudyPair(pair, realm, data.third, root)
 }
 
 internal fun Library.studyPreview(args: JSONObject) =
@@ -286,6 +292,23 @@ internal fun Library.queueStudy(args: JSONObject) =
                 "STALE"
             }
             val s = p.sample
+            // Re-import and re-segmentation may change every visible identifier and phrase.
+            // Do not count another positive observation for an already admitted root.
+            if (
+                !s.counter &&
+                    rows(
+                            """SELECT 1 FROM current_observation j
+                JOIN review_run r ON r.job=j.id JOIN review_input a ON a.job=j.id
+                WHERE r.scope=? AND j.doc<>? AND j.role='support' AND a.seal LIKE ? LIMIT 1""",
+                            p.realm,
+                            s.doc,
+                            p.rootKey() + ":%",
+                        ) {
+                            true
+                        }
+                        .isNotEmpty()
+            )
+                return@transaction false
             val existing =
                 rows(
                         """SELECT j.id,j.doc,j.n,j.stage FROM current_observation j JOIN review_run r ON r.job=j.id
@@ -345,8 +368,8 @@ internal fun Library.queueStudy(args: JSONObject) =
                 revision.toString(),
                 state,
             )
+            bindPlan(id, if (reflect) preview else StudyPlan(p))
             checkSessionCapacity(p, id)
-            if (reflect) bindPlan(id, preview)
             blockContradiction(p, id)
             if (s.counter)
                 exec(

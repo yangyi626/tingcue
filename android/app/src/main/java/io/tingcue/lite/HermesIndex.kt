@@ -67,7 +67,7 @@ internal fun matchesObservation(
 
 private fun Library.projectedSessions(scope: String, epoch: Long): List<ProjectionObject> =
     rows(
-            """SELECT j.id,j.revision,j.signal,j.body,j.goal,j.role,j.fingerprint FROM current_observation j
+            """SELECT j.id,j.revision,j.signal,j.body,j.goal,j.role,j.fingerprint,j.doc,j.n FROM current_observation j
         JOIN review_run r ON j.id=r.job JOIN hermes_session h ON j.doc=h.doc AND j.consent=h.epoch
         WHERE r.scope=? AND j.extractor=2 AND j.stage NOT IN ('invalid','ignored') AND j.consent=? AND $CLEAN_EXCHANGE
         ORDER BY j.id LIMIT ${MAX_SESSIONS + 1}""",
@@ -75,13 +75,14 @@ private fun Library.projectedSessions(scope: String, epoch: Long): List<Projecti
             epoch.toString(),
         ) {
             if (
-                !matchesObservation(
-                    it.getText(2),
-                    it.getText(3),
-                    it.getText(4),
-                    it.getText(5) == "counter",
-                    it.getText(6),
-                )
+                !boundSource(it.getText(0), it.getText(7), it.getLong(8), it.getLong(1), scope) ||
+                    !matchesObservation(
+                        it.getText(2),
+                        it.getText(3),
+                        it.getText(4),
+                        it.getText(5) == "counter",
+                        it.getText(6),
+                    )
             )
                 return@rows null
             ProjectionObject(
@@ -343,8 +344,15 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
                         ) {
                             val id = it.getText(7)
                             if (
-                                learningKey("session", id, it.getText(6), it.getText(4)) !=
-                                    expected.optString(id)
+                                !db.boundSource(
+                                    id,
+                                    it.getText(0),
+                                    it.getLong(2),
+                                    it.getLong(3),
+                                    scope,
+                                ) ||
+                                    learningKey("session", id, it.getText(6), it.getText(4)) !=
+                                        expected.optString(id)
                             )
                                 return@rows null
                             obj(

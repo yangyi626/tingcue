@@ -54,6 +54,7 @@ internal fun Library.skillDraft(id: String): SkillDraft? {
     if (
         pair.epoch != o.epoch ||
             other.epoch != o.epoch ||
+            pair.root == other.root ||
             sample.doc == other.sample.doc ||
             sample.fingerprint() == other.sample.fingerprint()
     )
