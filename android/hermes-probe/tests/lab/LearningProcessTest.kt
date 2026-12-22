@@ -43,12 +43,44 @@ class LearningProcessTest {
             assertEquals(skillHash(marker), reopened.getString("memory"))
             assertEquals(1, entries(scope))
             assertEquals(0, entries(other))
+            // Inspect the legacy extractor while its disposable home is still open.
+            // Deny its HTTP request before transport. Never read the real profile.
+            val temp = app.freshStyleTestRoot()
+            try {
+                var isolated = false
+                val denied = runCatching {
+                    app.runStyle(
+                        "I prefer a brief answer",
+                        "en",
+                        temp,
+                        {
+                            // Do not re-enter the synchronized interpreter from its HTTP callback.
+                            val home =
+                                temp.listFiles()!!.single {
+                                    it.isDirectory && it.name.startsWith("tmp")
+                                }
+                            check(home.canonicalFile.parentFile == temp.canonicalFile)
+                            isolated =
+                                home
+                                    .walkTopDown()
+                                    .filter { it.isFile }
+                                    .none { it.readText(Charsets.ISO_8859_1).contains(marker) }
+                            false
+                        },
+                    ) {
+                        "offline-placeholder"
+                    }
+                }
+                assertTrue(denied.isFailure && isolated)
+            } finally {
+                temp.deleteRecursively()
+            }
             ins.sendStatus(
                 2,
                 android.os.Bundle().apply {
                     putString(
                         "stream",
-                        "NATIVE_HOME main=${android.os.Process.myPid()} workers=${pids.joinToString(",")} first=${scope.take(10)} entries=1 second=${other.take(10)} otherEntries=0",
+                        "NATIVE_HOME main=${android.os.Process.myPid()} workers=${pids.joinToString(",")} first=${scope.take(10)} entries=1 second=${other.take(10)} otherEntries=0 styleEntries=0",
                     )
                 },
             )

@@ -67,6 +67,8 @@ class Review:
             raise ValueError("Review too large")
         self.complete = False
         self.count = 0
+        self.attempts = 0
+        self.exhausted = False
         self.rejected = False
         self.failed = False
         self.final = None
@@ -100,10 +102,15 @@ class Review:
 
     def send(self, request):
         import httpx
+        # Count SDK attempts at the transport edge, including retries rejected before IPC.
+        self.attempts += 1
+        if self.count >= 3:
+            self.exhausted = True
+            return httpx.Response(403, request=request, json={"error": "budget"})
         if self.failed or self.rejected or self.final or time.monotonic() >= self.deadline:
             return httpx.Response(403, request=request, json={"error": "blocked"})
         try:
-            if str(request.url) != "https://api.deepseek.com/v1/chat/completions" or self.count >= 3:
+            if str(request.url) != "https://api.deepseek.com/v1/chat/completions":
                 raise ValueError("Unexpected endpoint or budget")
             data = json.loads(request.read())
             body = {"model": MODEL, "messages": self.dispatch(data), "stream": False,
@@ -186,6 +193,8 @@ class Review:
                 target()
             finally:
                 agent.close()
+        if self.exhausted and not self.failed and not self.rejected:
+            return {"stage": "budget"}
         if self.rejected:
             return {"stage": "rejected"}
         if not self.complete or self.failed:

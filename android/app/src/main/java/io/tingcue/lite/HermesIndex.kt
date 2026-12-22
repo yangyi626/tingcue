@@ -36,8 +36,22 @@ private const val MAX_SESSIONS = 128
 
 // Recheck the source even for old indexes. The view already binds both manual speakers
 // and their revisions. Gaps or a preceding suggestion disqualify independent evidence.
+// A manual correction can recreate a missing attribution at revision one. Later corrections
+// must not hide the missing capture row. Each recorded correction needs a revision increment;
+// automatic transcript fixes before archival can add increments without a correction event.
 internal const val CLEAN_EXCHANGE =
-    """NOT EXISTS(SELECT 1 FROM turns t WHERE t.meeting=j.doc AND t.role='coach' AND t.n<j.n)
+    """j.revision>1 AND j.prior_revision>1 AND EXISTS(
+        SELECT 1 FROM turns a JOIN turns b ON b.n=j.n AND b.meeting=j.doc
+        WHERE a.n=j.prior AND a.meeting=j.doc
+        AND a.start_sample>=0 AND a.end_sample>a.start_sample
+        AND b.start_sample>=a.end_sample AND b.end_sample>b.start_sample
+        AND NOT EXISTS(SELECT 1 FROM turns x WHERE x.meeting=j.doc AND x.role='room'
+            AND x.n NOT IN (j.prior,j.n) AND x.start_sample<b.end_sample AND x.end_sample>a.start_sample))
+    AND (SELECT count(*) FROM learning_event l WHERE l.source=j.doc AND l.action='corrected')
+        <= (SELECT sum(a.revision-1) FROM turn_attribution a JOIN turns t ON t.n=a.n
+            WHERE t.meeting=j.doc AND t.role='room')
+    AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.meeting=j.doc AND t.role='coach' AND t.n<j.n)
+    AND NOT EXISTS(SELECT 1 FROM recordings rec WHERE rec.meeting=j.doc AND rec.status='interrupted')
     AND NOT EXISTS(SELECT 1 FROM recording_gaps g WHERE g.meeting=j.doc)
     AND NOT EXISTS(SELECT 1 FROM meeting_usage u WHERE u.meeting=j.doc AND u.interrupted=1)"""
 
@@ -53,7 +67,7 @@ internal fun matchesObservation(
 
 private fun Library.projectedSessions(scope: String, epoch: Long): List<ProjectionObject> =
     rows(
-            """SELECT j.id,j.revision,j.signal,j.body,j.goal,j.role,j.fingerprint FROM current_observation j
+            """SELECT j.id,j.revision,j.signal,j.body,j.goal,j.role,j.fingerprint,j.doc,j.n FROM current_observation j
         JOIN review_run r ON j.id=r.job JOIN hermes_session h ON j.doc=h.doc AND j.consent=h.epoch
         WHERE r.scope=? AND j.extractor=2 AND j.stage NOT IN ('invalid','ignored') AND j.consent=? AND $CLEAN_EXCHANGE
         ORDER BY j.id LIMIT ${MAX_SESSIONS + 1}""",
@@ -61,13 +75,14 @@ private fun Library.projectedSessions(scope: String, epoch: Long): List<Projecti
             epoch.toString(),
         ) {
             if (
-                !matchesObservation(
-                    it.getText(2),
-                    it.getText(3),
-                    it.getText(4),
-                    it.getText(5) == "counter",
-                    it.getText(6),
-                )
+                !boundSource(it.getText(0), it.getText(7), it.getLong(8), it.getLong(1), scope) ||
+                    !matchesObservation(
+                        it.getText(2),
+                        it.getText(3),
+                        it.getText(4),
+                        it.getText(5) == "counter",
+                        it.getText(6),
+                    )
             )
                 return@rows null
             ProjectionObject(
@@ -329,8 +344,15 @@ internal class HermesIndex(private val db: Library, private val port: LearningPo
                         ) {
                             val id = it.getText(7)
                             if (
-                                learningKey("session", id, it.getText(6), it.getText(4)) !=
-                                    expected.optString(id)
+                                !db.boundSource(
+                                    id,
+                                    it.getText(0),
+                                    it.getLong(2),
+                                    it.getLong(3),
+                                    scope,
+                                ) ||
+                                    learningKey("session", id, it.getText(6), it.getText(4)) !=
+                                        expected.optString(id)
                             )
                                 return@rows null
                             obj(

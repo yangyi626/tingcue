@@ -66,7 +66,13 @@ internal fun MethodCard.skillText() = goal.skillText(scope.lang, action)
 internal fun MethodCard.activeNow() =
     status == "active" && (expires == 0L || expires > System.currentTimeMillis())
 
-internal fun Library.validProof(job: String, realm: String, preview: Boolean = false): StudyPair? {
+internal fun Library.validProof(
+    job: String,
+    realm: String,
+    preview: Boolean = false,
+    approved: MemoryVersion? = null,
+): StudyPair? {
+    check(!preview || approved == null)
     val states = if (preview) "'observed','queued','authorized','sending'" else "'observed'"
     val mark =
         rows(
@@ -80,8 +86,9 @@ internal fun Library.validProof(job: String, realm: String, preview: Boolean = f
                 List(5) { i -> it.getText(i) }
             }
             .singleOrNull() ?: return null
-    return studyPair(mark[0], mark[1].toLong(), mark[2].toLong())?.takeIf {
-        it.realm == realm &&
+    return studyPair(mark[0], mark[1].toLong(), mark[2].toLong(), approved)?.takeIf {
+        boundSource(job, it) &&
+            it.realm == realm &&
             !it.sample.counter &&
             it.sample.fingerprint() == mark[3] &&
             it.epoch == mark[4].toLong()
@@ -93,7 +100,21 @@ internal fun Library.validSkill(c: MethodCard): Boolean =
         c.action in c.goal.phrasings(c.scope.lang) &&
         c.boundary == deliveryBoundary(c.scope.lang) &&
         validEvidence(c) &&
-        cardJobs(c).all { validProof(it, c.realm) != null } &&
+        cardJobs(c).let { jobs ->
+            // Turning off future capture can retain an explicitly enabled method. This path
+            // verifies just its current version. It must never authorize another learning job.
+            val options = learningOptions()
+            val retained =
+                if (c.consent != options.epoch || !options.keep) {
+                    if (!options.use || !c.activeNow()) return@let false
+                    MemoryVersion(c.id, c.revision)
+                } else null
+            jobs.size == 2 &&
+                jobs
+                    .mapNotNull { validProof(it, c.realm, approved = retained)?.root }
+                    .distinct()
+                    .size == 2
+        } &&
         rows(
                 "SELECT 1 FROM skill_revision WHERE item=? AND revision=? AND digest=? AND owner IN ('agent','user')",
                 c.id,
@@ -183,33 +204,38 @@ internal fun Library.studyPlan(
             hasCounter(p.realm) ||
             rows("SELECT 1 FROM skill_draft WHERE scope=?", p.realm) { true }.isNotEmpty() ||
             (base != null &&
-                (!base.activeNow() || !validSkill(base) || skillOwner(base) != "agent"))
+                (base.consent != p.epoch ||
+                    !base.activeNow() ||
+                    !validSkill(base) ||
+                    skillOwner(base) != "agent"))
     )
         return StudyPlan(p)
-    val peer =
-        approvedPeer
+    val candidates =
+        approvedPeer?.let { listOf(it) }
             ?: rows(
-                    """SELECT j.id FROM current_observation j
+                """SELECT j.id FROM current_observation j
         JOIN review_run r ON j.id=r.job AND r.scope=?
         WHERE j.stage IN ('observed','queued','authorized','sending') AND j.role='support' AND j.extractor=2 AND j.consent=?
-        AND j.doc<>? AND j.fingerprint<>? ORDER BY (j.stage='observed') DESC,j.n DESC LIMIT 1""",
-                    p.realm,
-                    p.epoch.toString(),
-                    s.doc,
-                    s.fingerprint(),
-                ) {
-                    it.getText(0)
-                }
-                .singleOrNull()
-            ?: return StudyPlan(p)
-    val previous = validProof(peer, p.realm, preview = approvedPeer == null) ?: return StudyPlan(p)
-    if (
-        previous.epoch != p.epoch ||
-            previous.sample.doc == s.doc ||
-            previous.sample.fingerprint() == s.fingerprint()
-    )
-        return StudyPlan(p)
-    return StudyPlan(p, peer, previous, base)
+        AND j.doc<>? AND j.fingerprint<>? ORDER BY (j.stage='observed') DESC,j.n DESC""",
+                p.realm,
+                p.epoch.toString(),
+                s.doc,
+                s.fingerprint(),
+            ) {
+                it.getText(0)
+            }
+    for (peer in candidates) {
+        val previous = validProof(peer, p.realm, preview = approvedPeer == null) ?: continue
+        if (
+            previous.epoch != p.epoch ||
+                previous.root == p.root ||
+                previous.sample.doc == s.doc ||
+                previous.sample.fingerprint() == s.fingerprint()
+        )
+            continue
+        return StudyPlan(p, peer, previous, base)
+    }
+    return StudyPlan(p)
 }
 
 internal fun Library.bindPlan(job: String, plan: StudyPlan) {
@@ -222,6 +248,8 @@ internal fun Library.bindPlan(job: String, plan: StudyPlan) {
 }
 
 internal fun Library.boundPlan(job: String, p: StudyPair): StudyPlan? {
+    val s = p.sample
+    if (studyPair(s.doc, s.turn, s.revision) != p) return null
     val auth =
         rows("SELECT coalesce(peer,''),seal FROM review_input WHERE job=?", job) {
                 it.getText(0) to it.getText(1)
@@ -267,6 +295,7 @@ internal fun Library.finishObservation(task: NativeTask, result: JSONObject, raw
     if (
         proposed &&
             (plan.previous == null ||
+                plan.previous.root == p.root ||
                 s.counter ||
                 result.optString("owner") != "agent" ||
                 result.optString("operation") != (if (plan.base == null) "create" else "edit") ||
@@ -280,7 +309,7 @@ internal fun Library.finishObservation(task: NativeTask, result: JSONObject, raw
         return
     }
     setReviewStage(task.job, "observed")
-    exec("UPDATE review_run SET digest=? WHERE job=?", learningKey(raw), task.job)
+    exec("UPDATE review_run SET digest=? WHERE job=?", p.binding() + learningKey(raw), task.job)
     if (!proposed) return
     check(!hasCounter(p.realm) && plan.previous != null)
     val id = UUID.randomUUID().toString()

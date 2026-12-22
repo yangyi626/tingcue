@@ -25,9 +25,9 @@ internal fun TingCue.hermesCall(name: String, args: JSONObject): Any {
             "hermes.options" -> {
                 val o = synchronized(library) { library.learningOptions() }
                 if (
-                    (!o.keep && args.getBoolean("keep")) ||
-                        (!o.reflect && args.getBoolean("reflect")) ||
-                        (!o.use && args.getBoolean("use"))
+                    (!o.keep && args.studyFlag("keep")) ||
+                        (!o.reflect && args.studyFlag("reflect")) ||
+                        (!o.use && args.studyFlag("use"))
                 )
                     check(idle()) { "BUSY" }
                 library.setLearningOptions(args)
@@ -48,8 +48,8 @@ internal fun TingCue.hermesCall(name: String, args: JSONObject): Any {
                     check(available() && library.canStudy()) { "BUSY" }
                     check(library.learningOptions().keep) { "NO_CONSENT" }
                     if (name == "hermes.preview") return library.studyPreview(args)
-                    check(args.getBoolean("allowContext")) { "NO_CONSENT" }
-                    if (args.getBoolean("reflect")) {
+                    check(args.studyFlag("allowContext")) { "NO_CONSENT" }
+                    if (args.studyFlag("reflect")) {
                         check(keys.configured()) { "noKey" }
                         check(library.learningOptions().reflect) { "NO_CONSENT" }
                         check(
@@ -77,7 +77,7 @@ internal fun TingCue.hermesCall(name: String, args: JSONObject): Any {
                 true
             }
             "hermes.mirror" -> {
-                if (args.getBoolean("enabled")) check(idle()) { "BUSY" }
+                if (args.studyFlag("enabled")) check(idle()) { "BUSY" }
                 library.selectMemory(args)
                 true
             }
@@ -100,7 +100,7 @@ internal fun TingCue.hermesCall(name: String, args: JSONObject): Any {
                         library.styleOperation(args) {
                             check(
                                 expected == library.learningOptions().revision &&
-                                    args.getBoolean("confirmed")
+                                    args.studyFlag("confirmed")
                             ) {
                                 "STALE"
                             }

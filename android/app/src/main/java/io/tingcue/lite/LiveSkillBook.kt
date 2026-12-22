@@ -33,6 +33,7 @@ private data class ProjectedSkill(
     val digest: String,
     val profile: String,
     val fingerprint: String,
+    val prior: MethodSource,
 ) {
     // Verify the published native file against both the approval and the closed grammar.
     // Never read unconstrained model text into a live prompt.
@@ -69,14 +70,14 @@ private data class ProjectedSkill(
  * required exchange must still have its exact, manually attributed pair of turns. Neither Python
  * nor a long scan of the meeting archive is needed here.
  */
-internal fun Library.liveSkills(
+private fun Library.verifiedMethods(
     meeting: MeetingScope,
     scene: String,
     lang: String,
     temporaryRole: String,
     version: Long = experienceEpoch.get(),
     authorized: () -> Boolean,
-): LiveSkillBook? {
+): VerifiedMethods? {
     if (
         meeting.pin.isBlank() ||
             meeting.project.isBlank() ||
@@ -106,7 +107,7 @@ internal fun Library.liveSkills(
         readRows(
             """SELECT e.id,e.revision,e.consent,h.epoch,e.goal,e.action,e.boundary,e.expires,
             j.doc,j.version,j.n,j.revision,e.realm,p.locator,p.digest,p.profile,
-            j.signal,j.body,j.fingerprint,j.id,sp.digest
+            j.signal,j.body,j.fingerprint,j.id,sp.digest,j.prior,j.prior_revision
         FROM experience e
         JOIN hermes_projection p ON p.scope=e.realm AND p.kind='skill' AND p.object_id=e.id AND p.revision=e.revision
         JOIN hermes_settings h ON h.epoch=p.consent AND h.profile=p.profile
@@ -163,6 +164,7 @@ internal fun Library.liveSkills(
                 it.getText(14),
                 it.getText(15),
                 fingerprint,
+                MethodSource(it.getText(8), it.getLong(9), it.getLong(21), it.getLong(22)),
             )
         }
     val files = LearningFiles(appContext)
@@ -172,13 +174,134 @@ internal fun Library.liveSkills(
             .filterNotNull()
             .groupBy { it.realm }
             .values
-            .mapNotNull { proofs ->
-                if (proofs.size != 2) return@mapNotNull null
+            .filter { proofs ->
+                if (proofs.size != 2) return@filter false
                 val (a, b) = proofs
-                a.takeIf { a.fingerprint != b.fingerprint && a.hit.source.doc != b.hit.source.doc }
+                a.hit.id == b.hit.id &&
+                    a.hit.revision == b.hit.revision &&
+                    a.fingerprint != b.fingerprint &&
+                    a.hit.source.doc != b.hit.source.doc &&
+                    realms[a.hit.goal] == a.realm &&
+                    synchronized(this) {
+                        currentSkill(a.realm)?.let { card ->
+                            card.id == a.hit.id &&
+                                card.revision == a.hit.revision &&
+                                validSkill(card)
+                        } == true
+                    } &&
+                    a.verified(files, lang)
             }
-            .filter { realms[it.hit.goal] == it.realm && it.verified(files, lang) }
-            .map { it.hit }
     if (!authorized() || version != experienceEpoch.get()) return null
-    return LiveSkillBook(scope, use, hits, experienceEpoch, version, authorized)
+    return VerifiedMethods(scope, use, hits)
+}
+
+private data class VerifiedMethods(
+    val scope: DeliveryScope,
+    val use: Boolean,
+    val proofs: List<List<ProjectedSkill>>,
+)
+
+internal fun Library.liveSkills(
+    meeting: MeetingScope,
+    scene: String,
+    lang: String,
+    temporaryRole: String,
+    version: Long = experienceEpoch.get(),
+    authorized: () -> Boolean,
+): LiveSkillBook? {
+    val methods =
+        verifiedMethods(meeting, scene, lang, temporaryRole, version, authorized) ?: return null
+    return LiveSkillBook(
+        methods.scope,
+        methods.use,
+        methods.proofs.map { it.first().hit },
+        experienceEpoch,
+        version,
+        authorized,
+    )
+}
+
+// Prepare off the live path. The trusted store resolves both exact turns in each exchange.
+// The two epoch readers and session authorization must be in-memory on the live path.
+internal fun Library.methodLookup(
+    bound: ProjectScope,
+    epoch: Long,
+    preparedAtMs: Long,
+    expiresAtMs: Long,
+    policy: MemoryPolicy,
+    currentEpoch: (String) -> Long,
+    resolve: (MethodSource) -> EvidenceRef?,
+    authorized: () -> Boolean,
+): MethodLookup {
+    val empty = MethodLookup { _, _, _ -> null }
+    val version = experienceEpoch.get()
+    fun current() =
+        authorized() && currentEpoch(bound.projectId) == epoch && experienceEpoch.get() == version
+    return runCatching {
+            val pin = bound.pinnedDocId ?: return empty
+            if (
+                bound.use != MemoryUse.LIVE ||
+                    !bound.projectId.matches(Regex("[A-Za-z0-9_-]{1,96}")) ||
+                    epoch < 0 ||
+                    preparedAtMs >= expiresAtMs ||
+                    !current()
+            )
+                return empty
+            val methods =
+                verifiedMethods(
+                    MeetingScope(bound.displayName, pin, bound.displayName),
+                    bound.scene.name.lowercase(),
+                    bound.language.name.lowercase(),
+                    bound.role,
+                    version,
+                    ::current,
+                ) ?: return empty
+            if (!methods.use) return empty
+            // No question/goal in MethodLookup. Never break an ambiguous tie by row order.
+            val proofs = methods.proofs.singleOrNull() ?: return empty
+            val roots = mutableSetOf<String>()
+            for (proof in proofs) {
+                val hit = proof.hit
+                val source = hit.source
+                val root =
+                    synchronized(this) {
+                        studyPair(
+                                source.doc,
+                                source.turn,
+                                source.revision,
+                                MemoryVersion(hit.id, hit.revision),
+                            )
+                            ?.root
+                    } ?: return empty
+                val pair =
+                    listOf(proof.prior, proof.hit.source).map { source ->
+                        val ref = resolve(source) ?: return empty
+                        if (
+                            ref.rootId != root ||
+                                ref.docId != source.doc ||
+                                ref.sourceVersion != source.version ||
+                                ref.turn !=
+                                    MemoryVersion(source.turn.toString(), source.revision) ||
+                                policy.check(bound, ref, epoch, preparedAtMs) !=
+                                    MemoryDecision.Allow
+                        )
+                            return empty
+                        ref.rootId
+                    }
+                if (pair.first() != pair.last() || !roots.add(pair.first())) return empty
+            }
+            val hit = proofs.first().hit
+            val approved = MemoryVersion(hit.id, hit.revision)
+            val deadline = if (hit.expires == 0L) expiresAtMs else minOf(expiresAtMs, hit.expires)
+            if (!current()) return empty
+            MethodLookup { scope, requested, now ->
+                approved.takeIf {
+                    scope == bound &&
+                        requested == epoch &&
+                        now in preparedAtMs until deadline &&
+                        runCatching { current() }.getOrDefault(false)
+                }
+            }
+        }
+        .getOrDefault(empty)
 }

@@ -19,6 +19,9 @@ private val potentialSecret =
         RegexOption.IGNORE_CASE,
     )
 
+// Android JSONObject.getBoolean also coerces strings. A grant must be an explicit boolean.
+internal fun JSONObject.studyFlag(key: String): Boolean = opt(key) as? Boolean ?: error("invalid")
+
 internal val preferenceRealm = learningKey("personal", "style")
 
 internal data class LearningOptions(
@@ -121,11 +124,11 @@ internal fun Library.setLearningOptions(args: JSONObject) =
         transaction {
             styleOperation(args) {
                 val old = learningOptions()
-                val keep = args.getBoolean("keep")
-                val reflect = args.getBoolean("reflect")
-                val use = args.getBoolean("use")
+                val keep = args.studyFlag("keep")
+                val reflect = args.studyFlag("reflect")
+                val use = args.studyFlag("use")
                 check(
-                    args.getBoolean("confirmed") && old.revision == args.getLong("expectedRevision")
+                    args.studyFlag("confirmed") && old.revision == args.getLong("expectedRevision")
                 ) {
                     "STALE"
                 }
@@ -169,8 +172,13 @@ internal fun Library.setLearningOptions(args: JSONObject) =
 internal fun DeliveryScope.learningRealm(anchor: String, role: String, goal: DeliveryCheck) =
     learningKey(anchor, role, project, scene, lang, goal.name)
 
-internal data class StudyPair(val sample: DeliverySample, val realm: String, val epoch: Long) {
-    fun ticket() = learningKey(sample.ticket(), realm, epoch.toString())
+internal data class StudyPair(
+    val sample: DeliverySample,
+    val realm: String,
+    val epoch: Long,
+    val root: String,
+) {
+    fun ticket() = learningKey(sample.ticket(), realm, epoch.toString(), root)
 }
 
 // "No need to ask again" after a completed check is about this delivery, not a
@@ -187,8 +195,8 @@ internal val settledDelivery =
 // speaker may still be quoting a suggestion from outside this meeting.
 private val quotedAdvice =
     Regex(
-        """(?:助手|耳机|提词器|提示语|照念|照提示|按提示|跟读|复述|人工智能)|""" +
-            """\b(?:assistant|earpiece|teleprompter|suggested wording|reading from|read back|AI)\b""",
+        """(?:助手|耳机|提词器|提示|照读|照念|回采|转述|跟读|复述|人工智能)|""" +
+            """\b(?:assistant|earpiece|teleprompter|suggested wording|on[ -]screen prompt|reading from|read back|read aloud|playback|AI)\b""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -205,21 +213,34 @@ internal fun studyTextEligible(
         !((counter || goal.terms.containsMatchIn(signal)) &&
             settledDelivery.containsMatchIn(signal))
 
-internal fun Library.studyPair(doc: String, n: Long, revision: Long): StudyPair? {
+internal fun Library.studyPair(
+    doc: String,
+    n: Long,
+    revision: Long,
+    approved: MemoryVersion? = null,
+): StudyPair? {
     val pair = deliverySample(doc, n, revision) ?: return null
     if (!studyTextEligible(pair.signal, pair.response, pair.check, pair.counter)) return null
     val data =
         rows(
                 """SELECT h.anchor,h.role_key,h.epoch FROM hermes_session h
-        JOIN docs d ON d.id=h.anchor AND d.enabled=1 AND d.project=? WHERE h.doc=?""",
+        JOIN docs d ON d.id=h.anchor AND d.enabled=1 AND d.project=?
+        JOIN (SELECT ? AS doc, CAST(? AS INTEGER) AS prior, CAST(? AS INTEGER) AS n,
+            CAST(? AS INTEGER) AS prior_revision, CAST(? AS INTEGER) AS revision) j ON j.doc=h.doc
+        WHERE $CLEAN_EXCHANGE""",
                 pair.scope.project,
                 doc,
+                pair.before.toString(),
+                pair.turn.toString(),
+                pair.beforeRevision.toString(),
+                pair.revision.toString(),
             ) {
                 Triple(it.getText(0), it.getText(1), it.getLong(2))
             }
             .singleOrNull() ?: return null
     val realm = pair.scope.learningRealm(data.first, data.second, pair.check)
-    return StudyPair(pair, realm, data.third)
+    val root = authorizedRoot(pair, data.first, data.second, data.third, approved) ?: return null
+    return StudyPair(pair, realm, data.third, root)
 }
 
 internal fun Library.studyPreview(args: JSONObject) =
@@ -255,12 +276,12 @@ internal fun Library.queueStudy(args: JSONObject) =
                 if (!claimed) return@transaction false
             }
             val options = learningOptions()
-            val reflect = args.getBoolean("reflect")
+            val reflect = args.studyFlag("reflect")
             check(
                 canStudy() &&
                     options.keep &&
                     (!reflect || options.reflect) &&
-                    args.getBoolean("confirmed")
+                    args.studyFlag("confirmed")
             ) {
                 "STALE"
             }
@@ -276,6 +297,23 @@ internal fun Library.queueStudy(args: JSONObject) =
                 "STALE"
             }
             val s = p.sample
+            // Re-import and re-segmentation may change every visible identifier and phrase.
+            // Do not count another positive observation for an already admitted root.
+            if (
+                !s.counter &&
+                    rows(
+                            """SELECT 1 FROM current_observation j
+                JOIN review_run r ON r.job=j.id
+                WHERE r.scope=? AND j.doc<>? AND j.role='support' AND r.digest LIKE ? LIMIT 1""",
+                            p.realm,
+                            s.doc,
+                            p.rootKey() + ":%",
+                        ) {
+                            true
+                        }
+                        .isNotEmpty()
+            )
+                return@transaction false
             val existing =
                 rows(
                         """SELECT j.id,j.doc,j.n,j.stage FROM current_observation j JOIN review_run r ON r.job=j.id
@@ -292,6 +330,7 @@ internal fun Library.queueStudy(args: JSONObject) =
                 // Explicitly promote a local-only observation, never resend an ambiguous paid run.
                 if (
                     !reflect ||
+                        !boundSource(existing[0], p) ||
                         existing[1] != s.doc ||
                         existing[2] != s.turn.toString() ||
                         existing[3] !in setOf("local", "budget", "offline", "cancelled")
@@ -329,14 +368,15 @@ internal fun Library.queueStudy(args: JSONObject) =
                 if (s.counter) "counter" else "support",
             )
             exec(
-                "INSERT INTO review_run(job,scope,base_revision,stage) VALUES(?,?,?,?)",
+                "INSERT INTO review_run(job,scope,base_revision,stage,digest) VALUES(?,?,?,?,?)",
                 id,
                 p.realm,
                 revision.toString(),
                 state,
+                p.binding(),
             )
-            checkSessionCapacity(p, id)
             if (reflect) bindPlan(id, preview)
+            checkSessionCapacity(p, id)
             blockContradiction(p, id)
             if (s.counter)
                 exec(
@@ -360,10 +400,10 @@ internal fun Library.selectMemory(args: JSONObject) =
     synchronized(this) {
         transaction {
             styleOperation(args) {
-                check(args.getBoolean("confirmed")) { "STALE" }
+                check(args.studyFlag("confirmed")) { "STALE" }
                 val uid = args.getString("id")
                 val revision = args.getLong("expectedRevision").toString()
-                if (args.getBoolean("enabled")) {
+                if (args.studyFlag("enabled")) {
                     check(learningOptions().keep && canStudy()) { "BUSY" }
                     val selected =
                         rows(

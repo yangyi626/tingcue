@@ -67,6 +67,7 @@ def run(runtime, directory, operation, payload, relay):
             except (KeyError, TypeError, ValueError):
                 return json.dumps({"stage": "rejected"})
             result = reviewer.run(home)
+            result.update(sdkAttempts=reviewer.attempts, relayCalls=reviewer.count)
         else:
             raise ValueError("Unsupported operation")
     return json.dumps(result, ensure_ascii=False)
