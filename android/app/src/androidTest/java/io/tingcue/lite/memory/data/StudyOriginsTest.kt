@@ -12,7 +12,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 
-internal class StudyOriginsTest : StudyFixture() {
+internal class StudyOriginsTest : ApprovalFixture() {
     private lateinit var project: String
 
     @Before
@@ -406,5 +406,108 @@ internal class StudyOriginsTest : StudyFixture() {
             }
             marker.delete()
         }
+    }
+
+    private fun DeliverySample.input() = obj("meeting" to doc, "n" to turn, "revision" to revision)
+
+    // Supply local test content to the existing approval path. No model or learning port.
+    private fun proposalFor(a: DeliverySample, b: DeliverySample): SkillDraft {
+        observe(a.input())
+        observe(b.input(), 0)
+        return draft()
+    }
+
+    private fun approved(
+        s: DeliverySample,
+        method: MemoryVersion,
+        epoch: Long,
+        role: String = db.learningRole(""),
+        pin: String = anchor,
+    ) = db.resolveApprovedOrigin(s, pin, role, epoch, method)
+
+    @Test
+    fun approvedUseIsIndependentOfEnrollmentAndCannotRecoverRawSessions() {
+        options(use = true)
+        val a = capture()
+        val b = capture(body = "谁来确认回滚条件？")
+        val unrelated = capture(body = "回滚方案要怎么做？")
+        val original = listOf(resolve(a)!!, resolve(b)!!)
+        val d = proposalFor(a, b)
+        val old = db.learningOptions().epoch
+        assertNull(approved(a, MemoryVersion(d.id, 1), old))
+        val card = confirm(d)
+        val method = MemoryVersion(card.id, card.revision)
+        assertEquals(original[0], approved(a, method, old))
+        assertNull(approved(unrelated, method, old))
+        options(keep = false, reflect = false, use = true)
+        restart()
+        val now = db.learningOptions()
+        assertFalse(now.keep)
+        assertTrue(now.use)
+        assertNotEquals(old, now.epoch)
+        assertEquals(listOf("skill"), db.projectedObjects(card.realm, now).map { it.kind })
+        for ((i, s) in listOf(a, b).withIndex()) {
+            assertEquals(original[i], approved(s, method, old))
+            assertNull(resolve(s, epoch = old))
+            assertNull(resolve(s))
+            assertNull(approved(s, method, now.epoch))
+            assertNull(approved(s, method.copy(revision = method.revision + 1), old))
+            assertNull(approved(s, method.copy(id = "other"), old))
+            assertNull(approved(s.copy(response = "forged"), method, old))
+            assertNull(approved(s, method, old, role = "wrong"))
+            assertNull(approved(s, method, old, pin = unrelated.doc))
+            assertTrue(runCatching { db.studyPreview(s.input()) }.isFailure)
+            assertTrue(
+                runCatching {
+                        db.transaction { db.grantStudyTurn(s.doc, s.turn, 2, Identity.SELF) }
+                    }
+                    .isFailure
+            )
+        }
+        Log.i(
+            "MemoryA",
+            "approved method retained 2/2 epoch=$old current=${now.epoch} keep=0 use=1 session=0",
+        )
+        options(false, false, false)
+        assertNull(approved(a, method, old))
+        options(false, false, true)
+        assertEquals(original[1], approved(b, method, old))
+        db.transaction { db.revokeStudyTurn(b.doc, b.before) }
+        assertNull(approved(a, method, old))
+        assertNull(approved(b, method, old))
+        restart()
+        assertNull(approved(a, method, old))
+    }
+
+    @Test
+    fun approvedMethodRejectsStalePausedOrContaminatedPeer() {
+        options(use = true)
+        val a = capture()
+        val b = capture(body = "谁来确认回滚条件？")
+        val card = confirm(proposalFor(a, b))
+        val epoch = db.learningOptions().epoch
+        val v1 = MemoryVersion(card.id, card.revision)
+        assertNotNull(approved(a, v1, epoch))
+        db.reviewSkill(action(card.id, card.revision, "pause"))
+        assertNull(approved(a, v1, epoch))
+        assertNull(approved(a, MemoryVersion(card.id, 2), epoch))
+        db.reviewSkill(action(card.id, 2, "resume"))
+        val v3 = MemoryVersion(card.id, 3)
+        assertNotNull(approved(a, v3, epoch))
+        options(false, false, true)
+        assertNotNull(approved(b, v3, epoch))
+        db.exec("UPDATE meeting_usage SET interrupted=1 WHERE meeting=?", a.doc)
+        assertNull(approved(b, v3, epoch))
+    }
+
+    @Test
+    fun sameRootNeverQualifiesEvenWithLegacyApproval() {
+        options(use = true)
+        val a = capture()
+        val b = capture(a.doc, 8000, "谁来确认回滚条件？")
+        val card = confirm(proposalFor(a, b))
+        val epoch = db.learningOptions().epoch
+        options(false, false, true)
+        assertNull(approved(a, MemoryVersion(card.id, card.revision), epoch))
     }
 }

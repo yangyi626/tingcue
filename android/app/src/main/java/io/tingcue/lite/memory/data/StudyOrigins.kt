@@ -111,17 +111,21 @@ internal fun Library.createStudyOrigins() {
     }
 }
 
-private const val ENROLLED =
+private const val SESSION =
     """ FROM hermes_session h
-    JOIN hermes_settings o ON o.id=1 AND o.keep=1 AND o.epoch=h.epoch
+    JOIN hermes_settings o ON o.id=1 """
+
+private const val ANCHOR =
+    """
     JOIN meetings m ON m.id=h.doc JOIN meeting_context ctx ON ctx.meeting=m.id
     JOIN docs pin ON pin.id=h.anchor AND pin.enabled=1
     JOIN mc_source a ON a.doc=pin.id AND a.blocked=0 AND a.version=pin.updated
     JOIN mc_project p ON p.id=a.project AND p.ungrouped=0 AND p.label=pin.project """
 
-private const val BOUND =
-    ENROLLED +
-        """
+private const val ENROLLED = SESSION + " AND o.keep=1 AND o.epoch=h.epoch " + ANCHOR
+
+private const val CAPTURE =
+    """
     JOIN mc_study_capture c ON c.doc=h.doc AND c.anchor=h.anchor AND c.anchor_version=pin.updated
         AND c.project=p.id AND c.role_key=h.role_key AND c.profile=o.profile AND c.epoch=h.epoch
         AND c.scene=ctx.scene AND c.lang=m.lang
@@ -133,14 +137,24 @@ private const val BOUND =
     JOIN docs d ON d.id=c.doc AND d.enabled=1 AND d.kind='meeting' AND d.project=pin.project
     JOIN meeting_usage u ON u.meeting=m.id AND u.interrupted=0 AND u.samples>0 """
 
-private const val ARCHIVED =
-    BOUND +
-        """
+private const val BOUND = ENROLLED + CAPTURE
+
+private const val VERIFIED_SOURCE =
+    """
     JOIN mc_source s ON s.doc=c.doc AND s.project=c.project AND s.version=d.updated
         AND s.blocked=0 AND s.reason='verified'
     JOIN mc_root r ON r.id=s.root AND r.origin IS NOT NULL
     WHERE m.state='archived' AND NOT EXISTS(SELECT 1 FROM recording_gaps WHERE meeting=c.doc)
         AND NOT EXISTS(SELECT 1 FROM mc_block WHERE project=c.project AND root=s.root) """
+
+private const val ARCHIVED = BOUND + VERIFIED_SOURCE
+
+// The second path can only be entered after checking the exact active method and its jobs.
+// In both cases CAPTURE requires the original profile, consent epoch, anchor, and role.
+private enum class OriginUse(val binding: String) {
+    LEARN(BOUND),
+    APPROVED_METHOD(SESSION + " AND o.apply_methods=1 " + ANCHOR + CAPTURE),
+}
 
 /** Called by the trusted recorder before its first turn. Imports must supply a verified parent. */
 internal fun Library.beginStudyCapture(doc: String, anchor: String, originalDoc: String? = null) {
@@ -217,13 +231,19 @@ private data class StudyLine(
     val text: String,
 )
 
-private fun Library.studyLine(doc: String, n: Long, revision: Long, granted: Boolean): StudyLine? {
+private fun Library.studyLine(
+    doc: String,
+    n: Long,
+    revision: Long,
+    granted: Boolean,
+    use: OriginUse,
+): StudyLine? {
     if (revision !in 2..MemoryContract.MAX_INTEGER) return null
     return rows(
             """SELECT s.root,s.version,s.imported,s.event,s.zone,t.body,g.start,g.end,b.identity,c.seed,
         g.digest,g.version,g.revision,g.identity
         """ +
-                BOUND +
+                use.binding +
                 """
         JOIN mc_source s ON s.doc=c.doc AND s.project=c.project AND s.version=d.updated AND s.blocked=0 AND s.reason='verified'
         JOIN mc_root r ON r.id=s.root AND r.origin IS NOT NULL
@@ -270,7 +290,7 @@ private fun Library.studyLine(doc: String, n: Long, revision: Long, granted: Boo
 /** Explicit LEARN authorization only, scoped to the current native profile and session. */
 internal fun Library.grantStudyTurn(doc: String, n: Long, revision: Long, identity: Identity) {
     check(canStudy() && identity != Identity.UNKNOWN)
-    val line = checkNotNull(studyLine(doc, n, revision, false))
+    val line = checkNotNull(studyLine(doc, n, revision, false, OriginUse.LEARN))
     check(line.identity == identity)
     exec(
         "UPDATE mc_study_turn SET revision=?,version=?,identity=?,digest=? WHERE doc=? AND n=?",
@@ -296,38 +316,138 @@ internal fun Library.resolveStudyOrigin(
 ): Pair<EvidenceRef, EvidenceRef>? =
     synchronized(this) {
         try {
-            if (!canStudy() || sample != deliverySample(sample.doc, sample.turn, sample.revision))
-                return null
+            if (!canStudy()) return null
+            checkedExchange(sample, anchor, roleKey, epoch, OriginUse.LEARN)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+private fun Library.checkedExchange(
+    sample: DeliverySample,
+    anchor: String,
+    roleKey: String,
+    epoch: Long,
+    use: OriginUse,
+): Pair<EvidenceRef, EvidenceRef>? {
+    if (sample != deliverySample(sample.doc, sample.turn, sample.revision)) return null
+    if (
+        rows(
+                "SELECT 1 " +
+                    use.binding +
+                    VERIFIED_SOURCE +
+                    " AND c.doc=? AND c.anchor=? AND c.role_key=? AND c.epoch=?",
+                sample.doc,
+                anchor,
+                roleKey,
+                epoch.toString(),
+            ) {
+                true
+            }
+            .singleOrNull() != true
+    )
+        return null
+    val before =
+        studyLine(sample.doc, sample.before, sample.beforeRevision, true, use) ?: return null
+    val self = studyLine(sample.doc, sample.turn, sample.revision, true, use) ?: return null
+    if (
+        before.identity != Identity.OTHER ||
+            self.identity != Identity.SELF ||
+            before.end > self.start ||
+            before.text != sample.signal ||
+            self.text != sample.response ||
+            before.ref.sourceVersion != sample.version ||
+            self.ref.sourceVersion != sample.version ||
+            before.ref.rootId != self.ref.rootId
+    )
+        return null
+    return before.ref to self.ref
+}
+
+/**
+ * Only for checking an already approved method. Does not authorize learning, projection of a
+ * session, or general LIVE access. The epoch is the original meeting enrollment, not today's
+ * learning setting. Check both exchanges even when the caller only requests one.
+ */
+internal fun Library.resolveApprovedOrigin(
+    sample: DeliverySample,
+    anchor: String,
+    roleKey: String,
+    epoch: Long,
+    method: MemoryVersion,
+): Pair<EvidenceRef, EvidenceRef>? =
+    synchronized(this) {
+        try {
+            if (!canStudy() || !learningOptions().use) return null
+            val card =
+                cards(
+                        "id=? AND revision=? AND current=1 AND realm<>''",
+                        method.id,
+                        method.revision.toString(),
+                    )
+                    .singleOrNull() ?: return null
             if (
+                !card.activeNow() ||
+                    card.consent != epoch ||
+                    card.scope != sample.scope ||
+                    card.goal != sample.check ||
+                    card.realm != card.scope.learningRealm(anchor, roleKey, card.goal) ||
+                    card.action !in card.goal.phrasings(card.scope.lang) ||
+                    card.boundary != deliveryBoundary(card.scope.lang) ||
+                    hasCounter(card.realm) ||
+                    !validEvidence(card)
+            )
+                return null
+
+            // Use the underlying evidence relations directly. validSkill/validProof call this
+            // resolver from the Hermes adapter and must not be entered recursively.
+            val proofs =
                 rows(
-                        "SELECT 1 " +
-                            ARCHIVED +
-                            " AND c.doc=? AND c.anchor=? AND c.role_key=? AND c.epoch=?",
-                        sample.doc,
-                        anchor,
-                        roleKey,
-                        epoch.toString(),
-                    ) {
-                        true
-                    }
-                    .singleOrNull() != true
-            )
-                return null
-            val before =
-                studyLine(sample.doc, sample.before, sample.beforeRevision, true) ?: return null
-            val self = studyLine(sample.doc, sample.turn, sample.revision, true) ?: return null
-            if (
-                before.identity != Identity.OTHER ||
-                    self.identity != Identity.SELF ||
-                    before.end > self.start ||
-                    before.text != sample.signal ||
-                    self.text != sample.response ||
-                    before.ref.sourceVersion != sample.version ||
-                    self.ref.sourceVersion != sample.version ||
-                    before.ref.rootId != self.ref.rootId
-            )
-                return null
-            before.ref to self.ref
+                    """SELECT j.doc,j.version,j.prior,j.prior_revision,j.signal,j.n,j.revision,j.body,j.fingerprint
+            FROM experience_evidence e
+            JOIN skill_revision k ON k.item=e.item AND k.revision=e.revision
+            JOIN current_observation j ON j.id=e.job
+            JOIN review_run r ON r.job=j.id AND r.stage='observed'
+            WHERE e.item=? AND e.revision=? AND k.digest=? AND k.owner IN ('agent','user')
+            AND (SELECT count(*) FROM experience_evidence all_proofs
+                 WHERE all_proofs.item=e.item AND all_proofs.revision=e.revision)=2
+            AND r.scope=? AND j.consent=? AND j.stage='observed' AND j.extractor=2 AND j.role='support'""",
+                    method.id,
+                    method.revision.toString(),
+                    skillHash(card.skillText()),
+                    card.realm,
+                    epoch.toString(),
+                ) {
+                    DeliverySample(
+                        card.scope,
+                        it.getText(0),
+                        it.getLong(1),
+                        it.getLong(2),
+                        it.getLong(3),
+                        it.getText(4),
+                        it.getLong(5),
+                        it.getLong(6),
+                        it.getText(7),
+                        card.goal,
+                        false,
+                    ) to it.getText(8)
+                }
+            if (proofs.size != 2 || proofs.none { it.first == sample }) return null
+            val roots = mutableSetOf<String>()
+            var result: Pair<EvidenceRef, EvidenceRef>? = null
+            for ((proof, fingerprint) in proofs) {
+                if (
+                    proof.fingerprint() != fingerprint ||
+                        !studyTextEligible(proof.signal, proof.response, proof.check, false)
+                )
+                    return null
+                val pair =
+                    checkedExchange(proof, anchor, roleKey, epoch, OriginUse.APPROVED_METHOD)
+                        ?: return null
+                if (!roots.add(pair.first.rootId)) return null
+                if (proof == sample) result = pair
+            }
+            result
         } catch (_: Exception) {
             null
         }
