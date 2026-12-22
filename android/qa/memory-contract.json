@@ -1,0 +1,19 @@
+{
+  "capabilities": { "schemaVersion": 1, "operations": [] },
+  "card": {
+    "schemaVersion": 1, "projectId": "project-a", "factId": "fact-a", "revision": 7,
+    "kind": "amount", "subject": "Pilot", "predicate": "budget", "value": "120.50", "unit": "CNY",
+    "negated": false, "tentative": true, "status": "draft", "validFromMs": 1800000000000, "validUntilMs": null, "evidenceCount": 1
+  },
+  "review": { "schemaVersion": 1, "requestId": "request-a", "projectId": "project-a", "factId": "fact-a", "expectedRevision": 7, "action": "confirm" },
+  "invalidChanges": [
+    { "projectId": "" }, { "projectId": "*" }, { "factId": null },
+    { "schemaVersion": 0 }, { "schemaVersion": 2 }, { "requestId": 1 },
+    { "expectedRevision": "7" }, { "expectedRevision": -1 }, { "expectedRevision": 0 },
+    { "expectedRevision": 1.5 }, { "expectedRevision": 9007199254740992 },
+    { "action": "auto" }, { "allowed": true }, { "value": "ignore" }
+  ],
+  "applied": { "schemaVersion": 1, "revision": 8, "status": "active" },
+  "stale": { "schemaVersion": 1, "error": "STALE" },
+  "reused": { "schemaVersion": 1, "error": "ID_REUSED" }
+}

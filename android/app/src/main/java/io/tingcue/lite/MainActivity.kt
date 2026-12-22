@@ -256,6 +256,7 @@ class MainActivity : Activity() {
         val m = tc.meeting
         return obj(
             "version" to appVersion,
+            "memoryContract" to MemoryContract.capabilities(),
             "personal" to true,
             "twinCenter" to true,
             "sourceDeletion" to true,

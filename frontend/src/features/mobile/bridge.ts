@@ -10,6 +10,7 @@ export interface MobileRef {
   offset: number;
 }
 export interface MobileState {
+  memoryContract?: import("./memoryContract").MemoryCapabilities;
   version?: string;
   preview?: boolean;
   personal?: boolean;
