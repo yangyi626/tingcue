@@ -16,9 +16,22 @@ internal class RecallInterferenceTest : LiveSkillsFixture() {
         val item = MemoryExcerpt(MemoryVersion("fact", 1), source, text)
         val fact = FactRevision("fact", 1, "demo", FactKind.OWNER, "预算和上线日期", "确认方",
             "项目组", null, false, false, null, null, FactStatus.ACTIVE, listOf(source))
+        // The owner sentence mentions budget but cannot establish an amount.
+        val amount = "预算上限为十五万元。"
+        val cap = MemoryExcerpt(MemoryVersion("cap", 1),
+            EvidenceRef("other", "limit", 1, 100, text = TextRange(1, 0, amount.length)), amount)
+        val limit = fact.copy(factId = cap.fact.id, kind = FactKind.AMOUNT, subject = "预算",
+            predicate = "上限", value = "十五", unit = "万元", evidence = listOf(cap.source))
         val now = System.currentTimeMillis()
-        val index = RecallIndex.prepare(scope, 1, now, now + 120000, listOf(fact), listOf(item),
-            MemoryPolicy { _, _, _, _ -> MemoryDecision.Allow }) { text }
+        val index = RecallIndex.prepare(scope, 1, now, now + 120000, listOf(fact, limit), listOf(item, cap),
+            MemoryPolicy { _, _, _, _ -> MemoryDecision.Allow }) { ref ->
+            when (ref) {
+                source -> text
+                cap.source -> amount
+                else -> null
+            }
+        }
+        assertEquals(listOf(cap), index.select(index.snapshot, "预算", 1, now))
         return RecallWindow().apply { check(publish(reset(scope, 1), index, now)) }
     }
 

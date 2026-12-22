@@ -42,9 +42,9 @@ internal class RecallIndex private constructor(
     val snapshot: MemorySnapshot,
     val reason: MemoryError?,
     private val builtAt: Long,
+    private val tokens: Map<MemoryExcerpt, RecallTerms> = emptyMap(),
 ) : SnapshotLookup {
     private val revoked = AtomicBoolean()
-    private val tokens = snapshot.evidence.associateWith { terms(it.sentence).toSet() }
 
     fun revoke() = revoked.set(true)
 
@@ -64,8 +64,8 @@ internal class RecallIndex private constructor(
         val start = System.nanoTime()
         if (snapshot !== this.snapshot || epoch != snapshot.epoch || !valid(nowMs) ||
             suppressPrior(query)) return emptyList()
-        val words = terms(query).toSet()
-        return snapshot.evidence.map { it to tokens.getValue(it).count(words::contains) }
+        val words = RecallTerms.query(query)
+        return snapshot.evidence.map { it to tokens.getValue(it).score(words) }
             .filter { it.second > 0 }
             .sortedByDescending { it.second }
             .map { it.first }
@@ -163,7 +163,8 @@ internal class RecallIndex private constructor(
                 if (kept.size == MemoryContract.MAX_EVIDENCE) break
             }
             return RecallIndex(MemorySnapshot(scope, epoch, expiry, kept),
-                if (kept.isEmpty()) MemoryError.MISSING else null, nowMs)
+                if (kept.isEmpty()) MemoryError.MISSING else null, nowMs,
+                kept.associateWith { RecallTerms.evidence(it.sentence, allowed.getValue(it.fact).kind) })
         }
     }
 }
