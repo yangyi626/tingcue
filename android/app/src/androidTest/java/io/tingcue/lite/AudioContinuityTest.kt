@@ -95,8 +95,7 @@ class AudioContinuityTest {
         assertEquals(0, send(0, 60))
     }
 
-    @Test
-    fun repeatedQuestionReachesRecorderAndDecoder() = captureAndVerify {}
+    @Test fun repeatedQuestionReachesRecorderAndDecoder() = captureAndVerify {}
 
     internal fun captureAndVerify(onReady: () -> Unit) {
         val ins = InstrumentationRegistry.getInstrumentation()
@@ -255,6 +254,16 @@ class AudioContinuityTest {
                             "decodedSamples" to org.json.JSONArray(decodedSamples),
                             "recoveries" to jsonList(recoveries),
                             "health" to capture.health.metrics(),
+                            "quiet" to
+                                jsonList(
+                                    capture.health.bookmarks(saved).map {
+                                        obj(
+                                            "start" to it.sample,
+                                            "end" to it.end,
+                                            "zero" to it.zero,
+                                        )
+                                    }
+                                ),
                         )
                         .toString()
                 )
@@ -264,7 +273,13 @@ class AudioContinuityTest {
             assertNotNull("Host did not acknowledge the audio stream", injectedAt)
             assertEquals(info, "ready", state)
             assertEquals(info, samples, saved)
-            archive?.verify(state, saved, parts)
+            archive?.verify(
+                state,
+                saved,
+                parts,
+                capture.health.bookmarks(saved),
+                recoveries.map { it.getLong("at") - it.getLong("zeros") },
+            )
             assertTrue(info, decodedMs >= loops * 3200)
             assertEquals(info, loops, voiced.size)
             assertTrue(info, voiced.all { it > 3200 * 16 })
