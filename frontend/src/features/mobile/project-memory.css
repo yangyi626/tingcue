@@ -29,3 +29,17 @@
   background: #eff5ff;
   border-radius: 12px;
 }
+.projectMemory .knowledgeReview label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+}
+.mobileApp .projectMemory .knowledgeReview input[type="checkbox"] {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--blue);
+}

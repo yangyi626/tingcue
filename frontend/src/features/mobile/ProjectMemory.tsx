@@ -18,7 +18,13 @@ interface Board {
   enabled: boolean;
   projectId: string;
   projects: { id: string; name: string }[];
-  sources: { docId: string; version: number; title: string; bound: boolean }[];
+  sources: {
+    docId: string;
+    version: number;
+    title: string;
+    bound: boolean;
+    assigned?: boolean;
+  }[];
   reviews: {
     card: ReviewCard;
     counterpart?: ReviewCard | null;
@@ -131,6 +137,7 @@ function MemoryBoard({
   const [failed, fail] = useState(false);
   const [name, edit] = useState("");
   const [doc, pick] = useState("");
+  const [destination, choose] = useState("");
   useEffect(() => {
     let current = true;
     void native<Board>("memory.board")
@@ -199,12 +206,18 @@ function MemoryBoard({
   const { projectId, projects, sources, reviews } = board;
   const current = projects.find((p) => p.id === projectId)!;
   const project = (name: string) => name || l("未分组", "Ungrouped");
-  const currentLabel = projects.some(
-    (p) => p.id !== projectId && project(p.name) === project(current.name),
-  )
-    ? project(current.name) + " · " + projectId
-    : project(current.name);
-  const available = current.name ? sources : sources.filter((s) => s.bound);
+  const projectLabel = (item: Board["projects"][number]) =>
+    projects.some(
+      (p) => p.id !== item.id && project(p.name) === project(item.name),
+    )
+      ? project(item.name) + " · " + item.id
+      : project(item.name);
+  const currentLabel = projectLabel(current);
+  const targets = projects.filter((p) => p.id !== projectId);
+  const target = targets.find((p) => p.id === destination);
+  const available = current.name
+    ? sources
+    : sources.filter((s) => s.bound || s.assigned === true);
   const source = available.find((s) => s.docId === doc);
   const sourceLabel =
     source && sources.some((s) => s.docId !== doc && s.title === source.title)
@@ -278,10 +291,13 @@ function MemoryBoard({
               " · " +
               s.docId,
           }))}
-          onChange={pick}
+          onChange={(id) => {
+            pick(id);
+            choose("");
+          }}
         />
       )}
-      {source && (
+      {source && (source.bound || !!current.name) && (
         <ConfirmAction
           key={source.docId}
           l={l}
@@ -327,6 +343,56 @@ function MemoryBoard({
             })
           }
         />
+      )}
+      {source?.assigned === true && targets.length > 0 && (
+        <>
+          <Picker
+            label={l("移动到项目", "Move to project")}
+            value={destination}
+            caption={target && projectLabel(target)}
+            l={l}
+            options={targets.map((p) => ({
+              value: p.id,
+              label: project(p.name),
+              hint: p.id,
+            }))}
+            onChange={choose}
+          />
+          {target && (
+            <ConfirmAction
+              key={JSON.stringify([doc, source.version, target.id])}
+              l={l}
+              label={l("移动资料", "Move source")}
+              title={l("移动这份资料？", "Move this source?")}
+              hint={[
+                sourceLabel,
+                currentLabel + " → " + projectLabel(target),
+                l(
+                  "原项目中依赖这份资料的事实将失效，其他同源副本留在原项目。",
+                  "Facts based on this source will no longer apply in the original project. Other copies stay there.",
+                ),
+                target.name
+                  ? l(
+                      "请在目标项目重新授权提炼。",
+                      "Allow extraction again in the destination project.",
+                    )
+                  : l(
+                      "未分组资料需先移入具名项目，才能重新授权提炼。",
+                      "Move this source to a named project before allowing extraction again.",
+                    ),
+              ].join(" ")}
+              confirm={l("确认移动", "Confirm move")}
+              onConfirm={() =>
+                void change("move", {
+                  projectId,
+                  docId: source.docId,
+                  version: source.version,
+                  targetProjectId: target.id,
+                })
+              }
+            />
+          )}
+        </>
       )}
       <div className="memoryHeading">
         <strong>{l("事实与历史", "Facts and history")}</strong>
