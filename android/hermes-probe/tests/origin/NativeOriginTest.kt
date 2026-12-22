@@ -47,7 +47,7 @@ internal open class OriginFixture : ReviewFixture() {
             .sendStatus(2, android.os.Bundle().apply { putString("stream", msg) })
 
     protected fun revoke(t: JSONObject) {
-        db.transaction { db.revokeStudyTurn(t.getString("meeting"), t.getLong("n")) }
+        db.transaction { db.revokeHermesTurn(t.getString("meeting"), t.getLong("n")) }
     }
 
     protected fun review(t: JSONObject, create: Boolean = false) {
@@ -153,6 +153,7 @@ internal class NativeOriginRestartTest : OriginFixture() {
             assertFalse(experiment { error("replay") }.step { true })
             revoke(info.getJSONObject("first"))
             assertNull(db.skillDraft(id))
+            assertTrue(drafts().isEmpty())
             assertTrue(runCatching { accept(id) }.isFailure)
             assertTrue(runCatching { db.studyPreview(copy) }.isFailure)
             assertFalse(db.queueStudy(next))
@@ -164,7 +165,7 @@ internal class NativeOriginRestartTest : OriginFixture() {
             assertEquals(0, db.studyBoard().getJSONArray("drafts").length())
             assertTrue(db.cards("realm<>''").isEmpty())
             report(
-                "ORIGIN_REOPEN pid=$pid jobs=2 requests=3 replay=0 draftsBefore=1 visibleAfter=0 approvals=0 copyAfter=denied"
+                "ORIGIN_REOPEN pid=$pid jobs=2 requests=3 replay=0 draftsBefore=1 persistedAfter=0 visibleAfter=0 approvals=0 copyAfter=denied"
             )
         } finally {
             db.close()
@@ -324,8 +325,28 @@ internal class NativeOriginTest : OriginFixture() {
         val card = db.cards("realm<>''").single()
         val version = MemoryVersion(card.id, card.revision)
         val job = jobs().first()
+        fun published(): java.io.File {
+            val index = HermesIndex(db, api)
+            assertTrue(index.step { true })
+            assertTrue(db.skillReady(card))
+            val token =
+                db.rows("SELECT locator FROM hermes_projection WHERE object_id=?", card.id) {
+                        it.getText(0)
+                    }
+                    .single()
+            return LearningFiles(app).locate(db.learningOptions().profile, card.realm, token).also {
+                check(it.isDirectory)
+            }
+        }
+        val original = published()
         options(keep = false, reflect = false, use = true)
         restart()
+        val retained = published()
+        assertFalse(original.exists())
+        assertEquals(
+            listOf("skill"),
+            db.rows("SELECT kind FROM hermes_projection WHERE scope=?", card.realm) { it.getText(0) },
+        )
         assertTrue(db.validSkill(card))
         assertNull(db.validProof(job, card.realm))
         assertNotNull(db.validProof(job, card.realm, approved = version))
@@ -338,8 +359,13 @@ internal class NativeOriginTest : OriginFixture() {
         )
         assertTrue(runCatching { db.studyPreview(one) }.isFailure)
         options(keep = false, reflect = false, use = false)
+        restart()
+        assertFalse(db.skillReady(card))
         assertFalse(db.validSkill(card))
         options(use = true)
+        restart()
+        val reopened = published()
+        assertFalse(retained.exists())
         assertTrue(db.validSkill(card))
         assertTrue(runCatching { db.studyPreview(one) }.isFailure)
         val fresh = capture("回滚计划准备好了吗？")
@@ -348,6 +374,13 @@ internal class NativeOriginTest : OriginFixture() {
         revoke(two)
         assertFalse(db.validSkill(card))
         assertNull(db.validProof(job, card.realm, approved = version))
-        report("ORIGIN_RETAIN skill=1 session=0 wrongVersion=0 reused=0 useOff=0 withdrawn=0")
+        restart()
+        assertFalse(db.skillReady(card))
+        assertTrue(HermesIndex(db, api).step { true })
+        assertFalse(reopened.exists())
+        assertTrue(db.rows("SELECT 1 FROM hermes_projection WHERE scope=?", card.realm) { true }.isEmpty())
+        report(
+            "ORIGIN_RETAIN skill=1 session=0 wrongVersion=0 reused=0 useOff=0 reopened=1 withdrawn=0 oldDirs=0 projections=0"
+        )
     }
 }
