@@ -13,7 +13,9 @@ internal fun FactRevision.visibleForReview(
     evidence.all { policy.check(scope, it, epoch, nowMs) == MemoryDecision.Allow }
 
 private fun EvidenceRef.overlaps(other: EvidenceRef): Boolean {
-    if (docId != other.docId || sourceVersion != other.sourceVersion) return false
+    // Offsets cannot be compared across exports of one meeting. Fail closed on sibling copies.
+    if (docId != other.docId) return rootId == other.rootId
+    if (sourceVersion != other.sourceVersion) return true // compare verified sentences instead
     val a = text
     val b = other.text
     val x = audio
@@ -25,6 +27,14 @@ private fun EvidenceRef.overlaps(other: EvidenceRef): Boolean {
         return a.page == b.page && a.offset < b.offset + b.length && b.offset < a.offset + a.length
     return true // No reliable separation within this revision.
 }
+
+// A review can advance the same fact without changing its source span. This exemption is
+// per candidate and exact ref, never document-wide and never shared with a different fact.
+private fun FactRevision.promotedTo(head: FactRevision, source: EvidenceRef) =
+    factId == head.factId && revision < head.revision && status == FactStatus.DRAFT &&
+        kind == head.kind && subject == head.subject && predicate == head.predicate &&
+        value == head.value && unit == head.unit && negated == head.negated &&
+        source in evidence && source in head.evidence
 
 /** Frozen in prepare's worker. No store, permission callback or lazy loading survives publication. */
 internal class RecallIndex private constructor(
@@ -83,20 +93,28 @@ internal class RecallIndex private constructor(
                 return empty(MemoryError.WRONG_SCOPE)
             if (expiresAtMs <= nowMs) return empty(MemoryError.EXPIRED)
             val rows = facts.filter { it.projectId == scope.projectId }
-            val applicable = rows.filter {
+            // Revisions are append-only. A disabled/expired head never falls back to a prior
+            // active row, even when that older row still has its original historical status.
+            val chains = rows.groupBy { it.factId }
+            if (chains.values.any { chain -> chain.distinctBy { it.revision }.size != chain.size })
+                return empty(MemoryError.CONFLICT)
+            val heads = chains.values.map { chain -> chain.maxBy { it.revision } }
+            val applicable = heads.filter {
                 (it.validFromMs == null || it.validFromMs <= nowMs) &&
                     (it.validUntilMs == null || nowMs < it.validUntilMs)
             }
             val active = applicable.filter { it.status == FactStatus.ACTIVE && !it.tentative }
             // Even a non-selected competing row prevents a deterministic answer.
             if (applicable.any { it.status == FactStatus.CONFLICT } ||
-                active.distinctBy { it.factId }.size != active.size ||
+                active.mapNotNull { it.predecessor }.any { previous ->
+                    active.any { it.factId == previous.id && it.revision == previous.revision }
+                } ||
                 active.distinctBy { it.subject to it.predicate }.size != active.size)
                 return empty(MemoryError.CONFLICT)
 
             val allowed = active.associateBy { MemoryVersion(it.factId, it.revision) }
-            val excluded = rows.filterNot { it in active }.flatMap { it.evidence }
-            var expiry = rows.mapNotNull { it.validFromMs }.filter { it > nowMs }
+            val excluded = rows.filterNot { it in active }
+            var expiry = heads.mapNotNull { it.validFromMs }.filter { it > nowMs }
                 .minOrNull()?.coerceAtMost(expiresAtMs) ?: expiresAtMs
             val kept = mutableListOf<MemoryExcerpt>()
             var remaining = MemoryContract.MAX_CODE_POINTS
@@ -104,7 +122,16 @@ internal class RecallIndex private constructor(
                 val fact = allowed[item.fact] ?: continue
                 val ref = item.source
                 if (!recallId.matches(fact.factId) || ref !in fact.evidence ||
-                    excluded.any { ref.overlaps(it) } ||
+                    excluded.any { prior ->
+                        prior.evidence.any { span ->
+                            if (ref.docId == span.docId && ref.sourceVersion != span.sourceVersion) {
+                                // A corrected source can move the same retired sentence. Only
+                                // permit a verified replacement if both full spans are available.
+                                val retired = readSentence(span)
+                                retired.isNullOrBlank() || item.sentence.contains(retired)
+                            } else ref.overlaps(span) && !(span == ref && prior.promotedTo(fact, ref))
+                        }
+                    } ||
                     kept.any { it.fact == item.fact || it.source.rootId == ref.rootId }) continue
                 if (policy.check(scope, ref, epoch, nowMs) != MemoryDecision.Allow) continue
                 val text = item.sentence

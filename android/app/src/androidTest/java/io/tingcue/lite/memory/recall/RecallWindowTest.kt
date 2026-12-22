@@ -71,7 +71,7 @@ class RecallWindowTest {
     }
 
     @Test fun failClosedOnConflictUnmappedRangesAndInvalidGrants() {
-        val conflict = prepare(facts = listOf(row(old), row(new)))
+        val conflict = prepare(facts = listOf(row(old), row(new).copy(factId = "another")))
         assertEquals(MemoryError.CONFLICT, conflict.reason)
         assertTrue(conflict.recent(101).isEmpty())
         assertEquals(MemoryError.CONFLICT, prepare(facts = listOf(row(old, FactStatus.CONFLICT))).reason)
@@ -152,6 +152,37 @@ class RecallWindowTest {
         assertFalse(playing.current(104))
         assertEquals(4, notified)
         assertNull(RecallWindow().begin(1004, 104))
+    }
+
+    @Test fun approvedDraftReusesItsVerifiedSentenceButCannotResurrectAnotherFact() {
+        val approved = old.copy(fact = MemoryVersion("f", 2))
+        val draft = row(old, FactStatus.DRAFT)
+        val head = row(approved).copy(predecessor = old.fact)
+        val promoted = prepare(e = approved, facts = listOf(head, draft))
+        assertEquals(listOf(approved), promoted.preparation(101))
+        assertFalse(promoted.quote(old, 101))
+        // A higher, inactive head must also block an older ACTIVE snapshot on a different span.
+        val disabled = row(new, FactStatus.DISABLED)
+        assertTrue(prepare(facts = listOf(disabled, row(old))).recent(101).isEmpty())
+        val retired = row(old, FactStatus.SUPERSEDED).copy(factId = "other")
+        for (blocked in listOf(
+            retired,
+            retired.copy(evidence = listOf(old.source.copy(docId = "md-copy"))),
+            retired.copy(evidence = listOf(old.source.copy(text = TextRange(1, 6, 5)))),
+            retired.copy(evidence = listOf(old.source.copy(text = null, turn = MemoryVersion("t", 1)))),
+            draft.copy(factId = "different"),
+        )) {
+            assertTrue(prepare(e = approved, facts = listOf(draft, head, blocked)).recent(101).isEmpty())
+        }
+        val copied = new.copy(sentence = old.sentence)
+        val repeated = RecallIndex.prepare(scope, 1, 100, 1000,
+            listOf(retired, row(copied)), listOf(copied), allow) { old.sentence }
+        assertTrue(repeated.preparation(101).isEmpty())
+        val adjacent = retired.copy(evidence = listOf(old.source.copy(text = TextRange(1, 7, 4))))
+        assertEquals(listOf(approved),
+            prepare(e = approved, facts = listOf(adjacent, draft, head)).recent(101))
+        assertTrue(prepare(e = approved, facts = listOf(draft, head, head.copy(status = FactStatus.REVOKED)))
+            .preparation(101).isEmpty())
     }
 
     @Test fun oneWinnerAcrossFreshCachedAndPendingSynthesis() {
