@@ -62,6 +62,12 @@ internal class HermesEligibilityTest : StudyFixture() {
         db.exec("DELETE FROM turn_attribution WHERE n=?", missing.getString("n"))
         correct(missing.getString("meeting"), missing.getLong("n"), "SELF", 0)
         reject("no-quality-history", missing)
+        correct(missing.getString("meeting"), missing.getLong("n"), "SELF", 1)
+        reject("repeated-label-no-history", missing.put("revision", 2))
+        val relabel = record(valid = false, pin = makeAnchor())
+        correct(relabel.getString("meeting"), relabel.getLong("n"), "OTHER")
+        correct(relabel.getString("meeting"), relabel.getLong("n"), "SELF", 2)
+        assertTrue(approve(relabel.put("revision", 3), false))
         reject("missing-range", changed("UPDATE turns SET end_sample=NULL WHERE meeting=?"))
         reject(
             "overlap",
@@ -78,7 +84,7 @@ internal class HermesEligibilityTest : StudyFixture() {
                 .single(),
         )
         assertEquals(emptyList<String>(), leaks)
-        assertEquals(1, jobs().size)
+        assertEquals(2, jobs().size)
     }
 
     @Test

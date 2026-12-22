@@ -36,6 +36,9 @@ private const val MAX_SESSIONS = 128
 
 // Recheck the source even for old indexes. The view already binds both manual speakers
 // and their revisions. Gaps or a preceding suggestion disqualify independent evidence.
+// A manual correction can recreate a missing attribution at revision one. Later corrections
+// must not hide the missing capture row. Each recorded correction needs a revision increment;
+// automatic transcript fixes before archival can add increments without a correction event.
 internal const val CLEAN_EXCHANGE =
     """j.revision>1 AND j.prior_revision>1 AND EXISTS(
         SELECT 1 FROM turns a JOIN turns b ON b.n=j.n AND b.meeting=j.doc
@@ -44,6 +47,9 @@ internal const val CLEAN_EXCHANGE =
         AND b.start_sample>=a.end_sample AND b.end_sample>b.start_sample
         AND NOT EXISTS(SELECT 1 FROM turns x WHERE x.meeting=j.doc AND x.role='room'
             AND x.n NOT IN (j.prior,j.n) AND x.start_sample<b.end_sample AND x.end_sample>a.start_sample))
+    AND (SELECT count(*) FROM learning_event l WHERE l.source=j.doc AND l.action='corrected')
+        <= (SELECT sum(a.revision-1) FROM turn_attribution a JOIN turns t ON t.n=a.n
+            WHERE t.meeting=j.doc AND t.role='room')
     AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.meeting=j.doc AND t.role='coach' AND t.n<j.n)
     AND NOT EXISTS(SELECT 1 FROM recordings rec WHERE rec.meeting=j.doc AND rec.status='interrupted')
     AND NOT EXISTS(SELECT 1 FROM recording_gaps g WHERE g.meeting=j.doc)
