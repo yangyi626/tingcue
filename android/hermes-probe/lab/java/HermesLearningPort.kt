@@ -92,7 +92,7 @@ internal class HermesLearningPort(private val app: Context) : LearningPort {
         } finally {
             open.set(false)
             app.unbindService(connection)
-            if (attached.get()) dead.await(2, TimeUnit.SECONDS)
+            if (attached.get()) dead.await(LEARNING_WORKER_EXIT_MS, TimeUnit.MILLISECONDS)
             if (operation == "review") LearningFiles(app).clearTemporary(profile, scope)
         }
     }

@@ -8,8 +8,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 internal const val REVIEW_LIMIT_MS = 45_000L
-// Reserve time for the IPC polling interval, cancellation, cleanup and outcome commit.
-private const val REVIEW_TEARDOWN_MS = 500L
+// The IPC worker can take the full death wait after a cancelled transport. Keep that
+// wait inside the hard cap, plus polling, temporary file cleanup and the outcome commit.
+internal const val LEARNING_WORKER_EXIT_MS = 2_000L
+private const val REVIEW_TEARDOWN_MS = LEARNING_WORKER_EXIT_MS + 500L
 internal const val DAILY_TASKS = 5
 internal const val DAILY_CALLS = 15
 internal const val CALLS_PER_REVIEW = 3
