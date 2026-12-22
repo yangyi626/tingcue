@@ -37,7 +37,15 @@ private const val MAX_SESSIONS = 128
 // Recheck the source even for old indexes. The view already binds both manual speakers
 // and their revisions. Gaps or a preceding suggestion disqualify independent evidence.
 internal const val CLEAN_EXCHANGE =
-    """NOT EXISTS(SELECT 1 FROM turns t WHERE t.meeting=j.doc AND t.role='coach' AND t.n<j.n)
+    """j.revision>1 AND j.prior_revision>1 AND EXISTS(
+        SELECT 1 FROM turns a JOIN turns b ON b.n=j.n AND b.meeting=j.doc
+        WHERE a.n=j.prior AND a.meeting=j.doc
+        AND a.start_sample>=0 AND a.end_sample>a.start_sample
+        AND b.start_sample>=a.end_sample AND b.end_sample>b.start_sample
+        AND NOT EXISTS(SELECT 1 FROM turns x WHERE x.meeting=j.doc AND x.role='room'
+            AND x.n NOT IN (j.prior,j.n) AND x.start_sample<b.end_sample AND x.end_sample>a.start_sample))
+    AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.meeting=j.doc AND t.role='coach' AND t.n<j.n)
+    AND NOT EXISTS(SELECT 1 FROM recordings rec WHERE rec.meeting=j.doc AND rec.status='interrupted')
     AND NOT EXISTS(SELECT 1 FROM recording_gaps g WHERE g.meeting=j.doc)
     AND NOT EXISTS(SELECT 1 FROM meeting_usage u WHERE u.meeting=j.doc AND u.interrupted=1)"""
 

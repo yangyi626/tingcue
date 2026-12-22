@@ -187,8 +187,8 @@ internal val settledDelivery =
 // speaker may still be quoting a suggestion from outside this meeting.
 private val quotedAdvice =
     Regex(
-        """(?:助手|耳机|提词器|提示语|照念|照提示|按提示|跟读|复述|人工智能)|""" +
-            """\b(?:assistant|earpiece|teleprompter|suggested wording|reading from|read back|AI)\b""",
+        """(?:助手|耳机|提词器|提示|照读|照念|回采|转述|跟读|复述|人工智能)|""" +
+            """\b(?:assistant|earpiece|teleprompter|suggested wording|on[ -]screen prompt|reading from|read back|read aloud|playback|AI)\b""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -211,9 +211,16 @@ internal fun Library.studyPair(doc: String, n: Long, revision: Long): StudyPair?
     val data =
         rows(
                 """SELECT h.anchor,h.role_key,h.epoch FROM hermes_session h
-        JOIN docs d ON d.id=h.anchor AND d.enabled=1 AND d.project=? WHERE h.doc=?""",
+        JOIN docs d ON d.id=h.anchor AND d.enabled=1 AND d.project=?
+        JOIN (SELECT ? AS doc, CAST(? AS INTEGER) AS prior, CAST(? AS INTEGER) AS n,
+            CAST(? AS INTEGER) AS prior_revision, CAST(? AS INTEGER) AS revision) j ON j.doc=h.doc
+        WHERE $CLEAN_EXCHANGE""",
                 pair.scope.project,
                 doc,
+                pair.before.toString(),
+                pair.turn.toString(),
+                pair.beforeRevision.toString(),
+                pair.revision.toString(),
             ) {
                 Triple(it.getText(0), it.getText(1), it.getLong(2))
             }
