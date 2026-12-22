@@ -49,6 +49,10 @@ internal object FileInsights {
             }
         }
 
+    internal fun matchesQuote(text: String, offset: Int, quote: String): Boolean =
+        quote.isNotBlank() && text.startsWith(quote, offset) &&
+            !quote.first().isLowSurrogate() && !quote.last().isHighSurrogate()
+
     // Read on demand, outside the live path. Match UTF-16 positions in Kotlin, not SQLite.
     fun graph(db: Library): JSONArray {
         val reviewed =
@@ -62,7 +66,7 @@ internal object FileInsights {
                 ) {
                     val quote = it.getText(7)
                     val local = (it.getLong(6) - it.getLong(11)).toInt()
-                    if (quote.isBlank() || !it.getText(10).startsWith(quote, local))
+                    if (!matchesQuote(it.getText(10), local, quote))
                         return@readRows null
                     obj(
                             "id" to it.getText(0),
