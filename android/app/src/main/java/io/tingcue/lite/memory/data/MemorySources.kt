@@ -132,7 +132,14 @@ internal fun Library.memoryEvidence(
     doc: String,
     range: TextRange,
     history: Boolean = false,
-): EvidenceRef? =
+): EvidenceRef? = memoryQuote(project, doc, range, history)?.first
+
+internal fun Library.memoryQuote(
+    project: String,
+    doc: String,
+    range: TextRange,
+    history: Boolean,
+): Pair<EvidenceRef, String>? =
     rows(
             """SELECT s.root,s.version,s.imported,s.event,s.precision,s.zone,p.start,p.size,d.body
         FROM mc_source s JOIN docs d ON d.id=s.doc JOIN mc_page p ON p.doc=s.doc
@@ -166,7 +173,7 @@ internal fun Library.memoryEvidence(
                 precision = TimePrecision.valueOf(row.getText(4)),
                 timeZone = if (row.isNull(5)) null else row.getText(5),
                 digest = learningKey(quote),
-            )
+            ) to quote
         }
         .singleOrNull()
 
@@ -238,4 +245,5 @@ internal fun Library.migrateMemoryData() {
         """CREATE TRIGGER IF NOT EXISTS mc_invalid BEFORE UPDATE OF version,blocked ON mc_source BEGIN
         UPDATE mc_project SET epoch=epoch+1 WHERE id=old.project; END"""
     )
+    createFactTables()
 }
