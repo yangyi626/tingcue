@@ -63,7 +63,7 @@ internal class RecallIndex private constructor(
     ): List<MemoryExcerpt> {
         val start = System.nanoTime()
         if (snapshot !== this.snapshot || epoch != snapshot.epoch || !valid(nowMs) ||
-            query.length > 2400 || query.isBlank()) return emptyList()
+            suppressPrior(query)) return emptyList()
         val words = terms(query).toSet()
         return snapshot.evidence.map { it to tokens.getValue(it).count(words::contains) }
             .filter { it.second > 0 }
@@ -75,6 +75,17 @@ internal class RecallIndex private constructor(
     }
 
     companion object {
+        // A correction need not be sufficiently unambiguous to *answer* the new date. It can
+        // still veto old evidence. Apply the same veto before previous/pinned/cache fallbacks.
+        private val correction = Regex(
+            """改到|改成|改为|改期|更正为|调整至|调整为|推迟到|延期至|提前到|取消|撤回|""" +
+                """\b(?:moved to|rescheduled (?:for|to)|postponed to|changed to|cancelled|canceled|now due)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        fun suppressPrior(query: String) =
+            query.length > 2400 || query.isBlank() || correction.containsMatchIn(query)
+
         /**
          * Worker only. Supply the complete scoped revision slice (including conflicts and retired
          * spans), and ranked, grounded excerpts from the same transaction. readSentence must

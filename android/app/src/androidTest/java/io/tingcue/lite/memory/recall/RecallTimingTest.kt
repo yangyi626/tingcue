@@ -147,7 +147,7 @@ internal class RecallRoom(private val agent: Agent) : LiveSkillsFixture(), AutoC
         ctx.deleteDatabase(name)
     }
 
-    fun play(row: JSONArray, fault: String = "", lookup: ((String) -> Unit)? = null): JSONObject {
+    fun play(row: JSONArray, fault: String = "", window: RecallWindow? = null): JSONObject {
         n++
         val previous = row.getString(1)
         asr = row.getString(2)
@@ -159,6 +159,9 @@ internal class RecallRoom(private val agent: Agent) : LiveSkillsFixture(), AutoC
         fun elapsed() = SystemClock.elapsedRealtime() - end
         val times = obj("inputMs" to elapsed())
         val metric = TurnMetrics(end)
+        val turn = window?.begin(end, System.currentTimeMillis())
+        var hits = 0
+        var lookupUs: Long? = null
         var actual: TurnAction? = null
         var accepted = ""
         pipe.appendRoom("", pcm, null, { words ->
@@ -183,7 +186,12 @@ internal class RecallRoom(private val agent: Agent) : LiveSkillsFixture(), AutoC
         var problem: String? = null
         if (action == TurnAction.REPLY && elapsed() <= 2000) {
             metric.mark(TurnStep.SEARCH_START)
-            lookup?.invoke(accepted)
+            val start = System.nanoTime()
+            if (turn != null && ChangedWeekday.current(accepted) == null) {
+                val snapshot = turn.index.snapshot
+                hits = turn.index.select(snapshot, accepted, snapshot.epoch, System.currentTimeMillis()).size
+            }
+            lookupUs = (System.nanoTime() - start) / 1000
             metric.mark(TurnStep.RETRIEVED)
             // No model or recording. Measure only the local parsing and delivery path.
             val parsed = checkNotNull(LiveDecision.parse("REPLY|先核实具体条件。", accepted))
@@ -196,7 +204,9 @@ internal class RecallRoom(private val agent: Agent) : LiveSkillsFixture(), AutoC
                     starts.incrementAndGet()
                     times.put("ttsStartMs", elapsed())
                 }, onAudioReady = { _, ready -> times.put("audioReadyMs", ready - end) },
-                    metrics = metric, expiresAt = end + 2001, authorized = { fault != "route" }) {
+                    metrics = metric, expiresAt = end + 2001, authorized = {
+                        fault != "route" && (hits == 0 || turn?.current(System.currentTimeMillis()) == true)
+                    }) {
                     problem = it
                     times.put("ttsFinishedMs", elapsed())
                     done.countDown()
@@ -207,6 +217,7 @@ internal class RecallRoom(private val agent: Agent) : LiveSkillsFixture(), AutoC
         // Exercise the actual persistence grant even after a rejected room decision.
         pipe.coach(n, answer)
         return metric.appendTo(obj("id" to row.getString(0), "decision" to action.name,
+            "hits" to hits, "lookupUs" to lookupUs,
             "starts" to starts.get(), "timings" to times, "playError" to problem))
     }
 }
