@@ -19,6 +19,9 @@ private val potentialSecret =
         RegexOption.IGNORE_CASE,
     )
 
+// Android JSONObject.getBoolean also coerces strings. A grant must be an explicit boolean.
+internal fun JSONObject.studyFlag(key: String): Boolean = opt(key) as? Boolean ?: error("invalid")
+
 internal val preferenceRealm = learningKey("personal", "style")
 
 internal data class LearningOptions(
@@ -121,11 +124,11 @@ internal fun Library.setLearningOptions(args: JSONObject) =
         transaction {
             styleOperation(args) {
                 val old = learningOptions()
-                val keep = args.getBoolean("keep")
-                val reflect = args.getBoolean("reflect")
-                val use = args.getBoolean("use")
+                val keep = args.studyFlag("keep")
+                val reflect = args.studyFlag("reflect")
+                val use = args.studyFlag("use")
                 check(
-                    args.getBoolean("confirmed") && old.revision == args.getLong("expectedRevision")
+                    args.studyFlag("confirmed") && old.revision == args.getLong("expectedRevision")
                 ) {
                     "STALE"
                 }
@@ -262,12 +265,12 @@ internal fun Library.queueStudy(args: JSONObject) =
                 if (!claimed) return@transaction false
             }
             val options = learningOptions()
-            val reflect = args.getBoolean("reflect")
+            val reflect = args.studyFlag("reflect")
             check(
                 canStudy() &&
                     options.keep &&
                     (!reflect || options.reflect) &&
-                    args.getBoolean("confirmed")
+                    args.studyFlag("confirmed")
             ) {
                 "STALE"
             }
@@ -367,10 +370,10 @@ internal fun Library.selectMemory(args: JSONObject) =
     synchronized(this) {
         transaction {
             styleOperation(args) {
-                check(args.getBoolean("confirmed")) { "STALE" }
+                check(args.studyFlag("confirmed")) { "STALE" }
                 val uid = args.getString("id")
                 val revision = args.getLong("expectedRevision").toString()
-                if (args.getBoolean("enabled")) {
+                if (args.studyFlag("enabled")) {
                     check(learningOptions().keep && canStudy()) { "BUSY" }
                     val selected =
                         rows(

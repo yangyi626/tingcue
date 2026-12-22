@@ -93,4 +93,27 @@ internal class HermesEligibilityTest : StudyFixture() {
         assertTrue(db.projectedObjects(realm, db.learningOptions()).isEmpty())
         assertTrue(runCatching { approve(row) }.isFailure)
     }
+
+    @Test
+    fun stringsCannotGrantPermissionsOrPromoteAnObservation() {
+        val initial = db.learningOptions()
+        for (field in listOf("keep", "reflect", "use", "confirmed")) {
+            val command =
+                operation(initial.revision)
+                    .put("keep", true)
+                    .put("reflect", true)
+                    .put("use", true)
+                    .put(field, "true")
+            assertTrue(field, runCatching { db.setLearningOptions(command) }.isFailure)
+            assertEquals(initial, db.learningOptions())
+        }
+        options()
+        val turn = record()
+        assertTrue(approve(turn, false))
+        for (field in listOf("reflect", "confirmed")) {
+            val command = JSONObject(turn.toString()).put("reflect", true).put(field, "true")
+            assertTrue(field, runCatching { db.queueStudy(command) }.isFailure)
+            assertNull(db.reviewWake())
+        }
+    }
 }

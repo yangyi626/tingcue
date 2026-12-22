@@ -141,7 +141,7 @@ internal fun Library.reviewSkill(args: JSONObject) =
             styleOperation(args) {
                 val action = args.getString("action")
                 val expected = args.getLong("expectedRevision")
-                check(args.getBoolean("confirmed")) { "STALE" }
+                check(args.studyFlag("confirmed")) { "STALE" }
                 if (action == "approve" || action == "ignore") {
                     acceptDraft(args, expected, action == "ignore")
                     return@styleOperation

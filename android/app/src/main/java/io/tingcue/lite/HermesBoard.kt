@@ -207,7 +207,7 @@ internal fun Library.withdrawStudy(args: JSONObject) =
     synchronized(this) {
         transaction {
             styleOperation(args) {
-                check(args.getBoolean("confirmed")) { "STALE" }
+                check(args.studyFlag("confirmed")) { "STALE" }
                 exec(
                     """DELETE FROM learning_job WHERE id=? AND revision=? AND stage=? AND extractor=2
                 AND NOT EXISTS(SELECT 1 FROM experience_evidence e WHERE e.job=learning_job.id)""",
