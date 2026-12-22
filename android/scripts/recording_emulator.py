@@ -325,7 +325,9 @@ def run(device, args, case):
     folder.mkdir()
     private = ["run-as", PACKAGE]
     device.shell(*private, "rm", "-f", "cache/qa-locations.json")
-    start = device.shell("date", "+%m-%d_%H:%M:%S.000").replace("_", " ")
+    # Keep millisecond precision when the next case begins within a second
+    # of the preceding archive verification. Logcat -T is inclusive.
+    start = device.shell("date", "+%m-%d_%H:%M:%S.%N").replace("_", " ")[:-6]
     hal = args.output / f"{case}-hal.log"
     with hal.open("x") as out:
         logs = subprocess.Popen(device.adb + ["logcat", "-v", "threadtime", "-T", start, "-s",
