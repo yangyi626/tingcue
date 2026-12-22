@@ -47,6 +47,8 @@ class RecordingChecks(unittest.TestCase):
         self.assertNotIn("webcam", config)
         self.assertNotIn("unrelated", config)
         self.assertIn("hw.cpu.ncore=4", config)
+        self.assertIn("hw.lcd.width=540", config)
+        self.assertIn("hw.lcd.height=1200", config)
 
     def test_lock_requires_screen_off_and_wake(self):
         self.assertEqual(self.errors(), [])

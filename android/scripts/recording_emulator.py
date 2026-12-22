@@ -22,10 +22,12 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 from recording_acceptance import SCENARIOS, check
 from recording_slots import audit
@@ -52,7 +54,9 @@ def avd_config(template):
                 continue
             fields[key] = value
     require(fields.get("abi.type") == "arm64-v8a", "use an ARM64 template")
+    # Quarter the pixel count at unchanged logical size for the Pixel 6 template.
     fields.update({"image.sysdir.1": IMAGE, "hw.cpu.ncore": "4", "hw.camera.front": "none",
+                   "hw.lcd.width": "540", "hw.lcd.height": "1200", "hw.lcd.density": "210",
                    "hw.camera.back": "emulated", "hw.audioInput": "yes", "hw.audioOutput": "yes"})
     return "".join(f"{key}={value}\n" for key, value in fields.items())
 
@@ -100,7 +104,9 @@ class Device:
         require("swiftshader" not in gles.lower() and "llvmpipe" not in gles.lower()
                 and cpus == "0-3" and "virtio" in card, "check GPU, vCPUs and audio device")
         question = DRIVER.parents[1] / "app/src/androidTest/assets/budget-question.pcm"
-        config = dict(gles=gles, card=card, cpus=cpus, serial=self.serial, rpc=self.rpc,
+        size = self.shell("wm", "size")
+        require("540x1200" in size, "unexpected guest display")
+        config = dict(gles=gles, card=card, cpus=cpus, serial=self.serial, rpc=self.rpc, size=size,
                       sourceSha256=hashlib.sha256(question.read_bytes()).hexdigest())
         for name in ("debug/app-debug.apk", "androidTest/debug/app-debug-androidTest.apk"):
             apk = project / "app/build/outputs/apk" / name
@@ -132,7 +138,9 @@ def emulator(device, args):
         env = dict(os.environ, TMPDIR=tmp, ANDROID_AVD_HOME=tmp, ANDROID_SERIAL=device.serial)
         # Keep rendering off the vCPUs that must service the 16 ms audio reader.
         # -no-audio isolates host hardware. gRPC still feeds the guest virtio card.
-        command = ["nice", "-n", "5", device.sdk / "emulator/emulator", "-avd", device.name,
+        # Inherit the launcher's normal priority. Lowering it can starve input
+        # along with rendering when other host work runs.
+        command = [device.sdk / "emulator/emulator", "-avd", device.name,
                    "-read-only", "-no-snapshot", "-no-window", "-no-boot-anim", "-no-metrics",
                    "-gpu", "host", "-cores", "4", "-memory", "2048", "-no-audio",
                    "-port", str(console), "-grpc", str(device.rpc), "-grpc-use-token"]
@@ -217,6 +225,54 @@ class RecordingCommands:
         return result
 
 
+def sample_clocks(device):
+    # A round trip bounds the guest/host offset at the time of measurement.
+    samples = []
+    for _ in range(4):
+        start = time.time_ns()
+        guest = int(device.shell("date", "+%s%N"))
+        end = time.time_ns()
+        samples.append(dict(hostStartNs=start, hostEndNs=end, guestNs=guest))
+    return samples
+
+
+def observe_host(stop):
+    # A delayed Python wake is evidence of local timing jitter, not proof of
+    # which host or guest thread stalled. Keep measurement off the packet loop.
+    previous = time.monotonic_ns()
+    worst = 0
+    gaps = []
+    while not stop.wait(0.01):
+        now = time.monotonic_ns()
+        interval = now - previous
+        worst = max(worst, interval)
+        if interval > 20_000_000:
+            gaps.append([time.time_ns(), interval])
+        previous = now
+    return dict(maxIntervalNs=worst, gapsOver20msNs=gaps)
+
+
+def instrument_rpc(grpc, port, timestamps, digest):
+    # Observe the driver's actual unmodified packets at the local RPC handoff.
+    # Keep these host timestamps separate from the driver's pacing metadata.
+    class Trace(grpc.StreamUnaryClientInterceptor):
+        def intercept_stream_unary(self, continuation, details, requests):
+            def packets():
+                for packet in requests:
+                    timestamps.append(time.time_ns())
+                    digest.update(packet.audio)
+                    yield packet
+
+            return continuation(details, packets())
+
+    def channel(target):
+        require(target == f"127.0.0.1:{port}", "wrong injection endpoint")
+        return grpc.intercept_channel(grpc.insecure_channel(target), Trace())
+
+    return SimpleNamespace(insecure_channel=channel, RpcError=grpc.RpcError,
+                           FutureTimeoutError=grpc.FutureTimeoutError)
+
+
 def inject(device, args, case, folder):
     # Reuse the driver's source, absolute 20 ms deadlines, instrumentation and
     # original ingress.compare_repetitions. Never rewrite driver source or scores.
@@ -228,10 +284,16 @@ def inject(device, args, case, folder):
             "--hermes-probe-build", str(args.hermes_probe_build)]
     if args.preempt_review:
         argv.append("--preempt-review")
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    timing = dict(before=sample_clocks(device), packetHostNs=[])
+    digest = hashlib.sha256()
+    driver.grpc = instrument_rpc(driver.grpc, device.rpc, timing["packetHostNs"], digest)
+    with ThreadPoolExecutor(max_workers=2) as pool:
         events = []
+        stop = threading.Event()
+        monitor = pool.submit(observe_host, stop)
 
         def ready():
+            timing["readyHostNs"] = time.time_ns()
             if case != "soak":
                 events.append(pool.submit(interrupt, device, case, folder.with_suffix(".meta")))
 
@@ -247,6 +309,11 @@ def inject(device, args, case, folder):
                 print(error, file=sys.stderr)
         finally:
             sys.argv = previous
+            stop.set()
+            timing.update(monitor.result(), streamSha256=digest.hexdigest())
+            timing["after"] = sample_clocks(device)
+            (folder / "clocks.json").write_text(json.dumps(timing, indent=2))
+        require(len(timing["packetHostNs"]) == 75 + 250 * SCENARIOS[case], "RPC packet count")
         require(len(events) == int(case != "soak"), "microphone readiness")
         for event in events:
             event.result()
