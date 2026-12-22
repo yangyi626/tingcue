@@ -180,8 +180,20 @@ internal class StudyOriginsTest : ApprovalFixture() {
         assertNull(resolve(b, anchor))
         assertTrue(runCatching { capture(parent = a.doc, pin = second) }.isFailure)
         assertTrue(runCatching { capture(parent = "not-a-capture") }.isFailure)
-        val unbound = record()
-        val missing = db.deliverySample(unbound.getString("meeting"), unbound.getLong("n"), 2)!!
+        // The common record() fixture now signs both turns. Instead, archive an enrolled
+        // meeting without native capture registration and try to backfill it afterward.
+        val doc = UUID.randomUUID().toString()
+        db.startSession("Review", "zh", doc, anchor, "discussion", null, "")
+        val before = db.roomLine(doc, "周五上线。", 0L..15999L)
+        val own = db.roomLine(doc, "谁负责回滚？", 16000L..31999L, Identity.SELF)
+        db.checkpoint(doc, 32000L)
+        db.finish(doc)
+        db.saveArchive(db.pending().single { it.id == doc }, "QA", "QA")
+        correct(doc, before, "OTHER")
+        correct(doc, own, "SELF")
+        assertTrue(db.rows("SELECT 1 FROM hermes_session WHERE doc=?", doc) { true }.single())
+        assertTrue(db.rows("SELECT 1 FROM mc_study_capture WHERE doc=?", doc) { true }.isEmpty())
+        val missing = db.deliverySample(doc, own, 2)!!
         assertNull(resolve(missing))
         assertTrue(
             runCatching { db.transaction { db.beginStudyCapture(missing.doc, anchor) } }.isFailure
@@ -514,11 +526,37 @@ internal class StudyOriginsTest : ApprovalFixture() {
     fun sameRootNeverQualifiesEvenWithLegacyApproval() {
         options(use = true)
         val a = capture()
-        val b = capture(a.doc, 8000, "谁来确认回滚条件？")
-        val card = confirm(proposalFor(a, b))
+        val copy = capture(a.doc, 8000, "回滚方案要怎么做？")
+        observe(a.input())
+        assertEquals(resolve(a)!!.first.rootId, resolve(copy)!!.first.rootId)
+        assertFalse(approve(copy.input()))
+        assertEquals(1, jobs().size)
+        assertTrue(db.rows("SELECT 1 FROM skill_draft") { true }.isEmpty())
+
+        val b = capture(body = "谁来确认回滚条件？")
+        observe(b.input(), 0)
+        val card = confirm(draft())
+        val method = MemoryVersion(card.id, card.revision)
         val epoch = db.learningOptions().epoch
+        val root = approved(a, method, epoch)!!.first.rootId
+        assertNotEquals(root, approved(b, method, epoch)!!.first.rootId)
+
+        // Simulate discovering that the second approved archive was a split of the first.
+        // Both individual pairs must still resolve. Only independence has been lost.
+        db.transaction {
+            db.exec(
+                """UPDATE mc_study_capture SET (original,seed,event,zone)=
+                (SELECT original,seed,event,zone FROM mc_study_capture WHERE doc=?) WHERE doc=?""",
+                a.doc, b.doc,
+            )
+            db.exec("UPDATE mc_source SET root=? WHERE doc=?", root, b.doc)
+        }
+        assertEquals(root, resolve(a)!!.first.rootId)
+        assertEquals(root, resolve(b)!!.first.rootId)
+        assertNull(approved(a, method, epoch))
         options(false, false, true)
-        assertNull(approved(a, MemoryVersion(card.id, card.revision), epoch))
+        assertNull(approved(a, method, epoch))
+        assertNull(approved(b, method, epoch))
     }
 
     @Test
