@@ -185,6 +185,47 @@ class RecallWindowTest {
             .preparation(101).isEmpty())
     }
 
+    @Test fun neverReadDeniedOrRevokedTextEvenForHistoricalComparison() {
+        val reads = mutableListOf<EvidenceRef>()
+        fun lookup(prior: FactRevision, policy: MemoryPolicy, head: FactRevision = row(new)): RecallIndex {
+            reads.clear()
+            return RecallIndex.prepare(scope, 2, 100, 1000, listOf(prior, head), listOf(new), policy) {
+                reads.add(it)
+                if (it == new.source) new.sentence else old.sentence
+            }
+        }
+        val prior = row(old, FactStatus.SUPERSEDED)
+        val oldOnly = MemoryPolicy { _, ref, _, _ ->
+            if (ref == old.source) MemoryDecision.Allow else MemoryDecision.Deny(MemoryError.DENIED)
+        }
+        val newOnly = MemoryPolicy { _, ref, _, _ ->
+            if (ref == new.source) MemoryDecision.Allow else MemoryDecision.Deny(MemoryError.DENIED)
+        }
+        for (policy in listOf(oldOnly, newOnly, deny)) {
+            assertTrue(lookup(prior, policy).recent(101).isEmpty())
+            assertTrue(reads.toString(), reads.isEmpty())
+        }
+        for (status in listOf(FactStatus.REVOKED, FactStatus.REJECTED, FactStatus.DISABLED)) {
+            assertTrue(lookup(prior.copy(status = status), allow).recent(101).isEmpty())
+            assertTrue(reads.isEmpty())
+        }
+        assertTrue(lookup(prior, allow, row(new).copy(projectId = "other")).recent(101).isEmpty())
+        assertTrue(reads.isEmpty())
+        assertEquals(listOf(new), lookup(prior.copy(projectId = "other"), allow).recent(101))
+        assertEquals(listOf(new.source), reads)
+    }
+
+    @Test fun mergedActiveHeadKeepsOriginalEvidenceWithoutOpeningOldRevision() {
+        val merged = old.copy(fact = MemoryVersion("f", 2))
+        val added = old.source.copy(docId = "extra", rootId = "independent")
+        val head = row(merged).copy(predecessor = old.fact, evidence = listOf(old.source, added))
+        val result = prepare(e = merged, facts = listOf(row(old), head))
+        assertEquals(listOf(merged), result.recent(101))
+        assertFalse(result.quote(old, 101))
+        val changed = head.copy(value = "周三")
+        assertTrue(prepare(e = merged, facts = listOf(row(old), changed)).recent(101).isEmpty())
+    }
+
     @Test fun oneWinnerAcrossFreshCachedAndPendingSynthesis() {
         val turn = start()
         val release = CountDownLatch(1)
