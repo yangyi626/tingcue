@@ -24,21 +24,22 @@ internal class ListeningHealth {
     private var policy: InputPolicy? = null
     @Volatile private var longestPolicy: InputPolicy? = null
 
-    // Called after capture. Limit bookmarks to the longest runs in the actual
-    // saved samples. A long quiet room is not proof of lost recording.
+    // Keep each sustained digital flatline, including shorter ones during the restart
+    // cooldown. One interval per >=3 s, never PCM. Faint room noise is diagnostic only.
+    private val zeros = mutableListOf<QuietSpan>()
+
+    // After joining the reader, intersect with the prefix actually saved by the writer.
     fun bookmarks(saved: Long): List<QuietSpan> {
         val spans = mutableListOf<QuietSpan>()
-        fun add(start: Long, length: Long, zero: Boolean) {
-            val end = minOf(saved, start + length)
-            if (end - start >= 3L * recordingRate) spans.add(QuietSpan(start, end, zero))
+        fun add(start: Long, end: Long, zero: Boolean) {
+            val stop = minOf(saved, end)
+            if (stop - start >= 3L * recordingRate) spans.add(QuietSpan(start, stop, zero))
         }
-        add(longestStart, longestZero, true)
-        if (
-            spans.isEmpty() ||
-                faintStart + longestFaint <= longestStart ||
-                faintStart >= longestStart + longestZero
-        )
-            add(faintStart, longestFaint, false)
+        for (span in zeros) add(span.sample, span.end, true)
+        if (zeroRun > 0) add(received - zeroRun, received, true)
+        val faintEnd = minOf(saved, faintStart + longestFaint)
+        if (spans.none { it.sample < faintEnd && faintStart < it.end })
+            add(faintStart, faintEnd, false)
         return spans.sortedBy { it.sample }
     }
 
@@ -125,6 +126,8 @@ internal class ListeningHealth {
                 longestReadAt = received
             }
         }
+        if (zeroRun >= 3L * recordingRate && silent == 0L)
+            zeros.add(QuietSpan(received - zeroRun, received, true))
         received = total
         maxDecoderLag = maxOf(maxDecoderLag, total - decoded)
         if (zeroRun < 3L * recordingRate && silent >= 3L * recordingRate) zeroRuns++
