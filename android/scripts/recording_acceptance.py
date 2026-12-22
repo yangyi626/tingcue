@@ -54,12 +54,31 @@ def check(folder, scenario, lab):
                 0 <= hal.find("Going to sleep") < hal.find("Waking up from Asleep"), "keyguard and wake")
 
     quiet = [q for q in summary["quiet"] if q["zero"]]
+    privacy = []
+    flinger_while_muted = []
     if scenario == "fault":
+        # Logcat has a wall clock. The app reports reopens on the sample
+        # clock. Keep these separate: thread readiness isn't the decision time.
+        extra = folder.with_name(folder.name + "-privacy.log")
+        events = hal if "MicrophonePrivacyHandle:" in hal or not extra.exists() else extra.read_text()
+        for line in events.splitlines():
+            match = re.search(r"MicrophonePrivacyHandle: Microphone disabled setting: (true|false)", line)
+            if match:
+                muted = match[1] == "true"
+                if not privacy or muted != privacy[-1]["muted"]:
+                    privacy.append(dict(time=line[:18], muted=muted))
+            if (privacy and privacy[-1]["muted"] and "AudioFlinger:" in line
+                    and "ready to run" in line):
+                flinger_while_muted.append(line[:18])
+        require([e["muted"] for e in privacy] == [True, False, True, False],
+                "two system privacy cycles")
+        require(not flinger_while_muted, "new audio thread during privacy block")
         # The normal continuity test MUST still fail. Check the resulting cuts separately.
         require("FAILURES!!!" in report and "java.lang.AssertionError: decodedMs=" in report
                 and "Failures: 1" in report, "expected continuity failure")
         require(len(quiet) == 2, "two digital silence intervals")
         positions = load("qa-locations.json")
+        require(positions and positions[-1]["located"], "missing post-fault playback")
         for q, (lo, hi) in zip(quiet, ((8, 15), (26, 31))):
             require(q["start"] <= lo * 16000 and q["end"] >= hi * 16000,
                     f"missing mute interval at {lo}s")
@@ -76,7 +95,8 @@ def check(folder, scenario, lab):
             require(summary[stage]["passed"] == summary[stage]["measured"] == count, stage)
 
     return dict(scenario=scenario, lab=lab, slots=count, halErrors=io_errors,
-                lateReads=hal.count("pcm_readi was late"), errors=errors)
+                lateReads=hal.count("pcm_readi was late"), recoveries=summary["recoveries"],
+                privacy=privacy, flingerWhileMuted=flinger_while_muted, errors=errors)
 
 
 if __name__ == "__main__":

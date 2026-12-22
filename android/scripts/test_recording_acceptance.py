@@ -86,10 +86,14 @@ class RecordingChecks(unittest.TestCase):
             self.summary[stage].update(passed=6, failed=[2, 3, 6, 7])
         self.summary["quiet"] = [dict(start=a * 16000, end=b * 16000, zero=True)
                                  for a, b in ((7, 15), (25, 31))]
+        toggle = "MicrophonePrivacyHandle: Microphone disabled setting: "
+        self.hal += "".join("\n" + toggle + state for state in ("true", "true", "false", "true", "false"))
         positions = self.folder / "qa-locations.json"
         positions.write_text('[{"from":0,"until":112000,"located":true}]')
         self.assertEqual(self.errors("fault"), [])
         positions.write_text('[{"from":0,"until":112001,"located":true}]')
         self.assertIn("playback crosses mute at 8s", self.errors("fault"))
+        self.hal = self.hal.replace(toggle + "true", toggle + "true\nAudioFlinger: ready to run", 1)
+        self.assertIn("new audio thread during privacy block", self.errors("fault"))
         self.summary["quiet"].pop()
         self.assertIn("two digital silence intervals", self.errors("fault"))

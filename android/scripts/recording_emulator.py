@@ -263,7 +263,8 @@ def run(device, args, case):
     with hal.open("x") as out:
         logs = subprocess.Popen(device.adb + ["logcat", "-v", "threadtime", "-T", start, "-s",
                                 "android.hardware.audio@7.1-impl.ranchu:D", "AudioRecord:I",
-                                "AudioFlinger:I", "CueContinuity:I", "PowerManagerService:I"], stdout=out)
+                                "AudioFlinger:I", "CueContinuity:I", "PowerManagerService:I",
+                                "MicrophonePrivacyHandle:I"], stdout=out)
         try:
             inject(device, args, case, folder)
             require(logs.poll() is None, "device logging stopped")
