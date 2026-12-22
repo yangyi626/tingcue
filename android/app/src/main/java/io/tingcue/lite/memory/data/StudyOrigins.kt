@@ -323,12 +323,37 @@ internal fun Library.resolveStudyOrigin(
         }
     }
 
+/** Read-only pre-consent check for the local review sheet. No permission to learn, send
+ * or recall. A removed turn has no row and can never be reconstructed from transcript text. */
+internal fun Library.originalReviewRoot(
+    sample: DeliverySample,
+    anchor: String,
+    roleKey: String,
+    epoch: Long,
+): String? {
+    if (!canStudy()) return null
+    val original =
+        rows(
+                """SELECT 1 FROM mc_study_capture c JOIN mc_study_turn g ON g.doc=c.doc
+                WHERE c.doc=? AND c.original=c.doc AND g.n IN (?,?) AND g.revision IS NULL
+                GROUP BY c.doc HAVING count(*)=2""",
+                sample.doc,
+                sample.before.toString(),
+                sample.turn.toString(),
+            ) { true }
+            .singleOrNull()
+    if (original != true) return null
+    return checkedExchange(sample, anchor, roleKey, epoch, OriginUse.LEARN, granted = false)
+        ?.first?.rootId
+}
+
 private fun Library.checkedExchange(
     sample: DeliverySample,
     anchor: String,
     roleKey: String,
     epoch: Long,
     use: OriginUse,
+    granted: Boolean = true,
 ): Pair<EvidenceRef, EvidenceRef>? {
     if (sample != deliverySample(sample.doc, sample.turn, sample.revision)) return null
     if (
@@ -348,8 +373,8 @@ private fun Library.checkedExchange(
     )
         return null
     val before =
-        studyLine(sample.doc, sample.before, sample.beforeRevision, true, use) ?: return null
-    val self = studyLine(sample.doc, sample.turn, sample.revision, true, use) ?: return null
+        studyLine(sample.doc, sample.before, sample.beforeRevision, granted, use) ?: return null
+    val self = studyLine(sample.doc, sample.turn, sample.revision, granted, use) ?: return null
     if (
         before.identity != Identity.OTHER ||
             self.identity != Identity.SELF ||

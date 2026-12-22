@@ -75,6 +75,7 @@ internal class HermesStorageTest : DeliveryFixture() {
         try {
             db.exec("VACUUM INTO ?", path)
             val old = BundledSQLiteDriver().open(path)
+            old.removeMemorySchemaForLegacyFixture()
             fun sql(q: String) = old.prepare(q).use { it.step() }
             for (trigger in
                 listOf(

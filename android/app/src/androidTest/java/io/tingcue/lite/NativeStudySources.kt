@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package io.tingcue.lite
 
-/** Installed only in the joint instrumentation source set alongside A's unmodified Kotlin. */
+/** Persist real source provenance in the instrumentation database. */
 internal class NativeStudySources : StudySources {
     override fun begin(db: Library, doc: String, pin: String) {
         db.transaction {

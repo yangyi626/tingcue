@@ -12,24 +12,9 @@ internal interface HermesOriginAuthority {
     ): Pair<EvidenceRef, EvidenceRef>?
 }
 
-// The joint source set supplies this one signed, stateless binding. Standalone builds have
-// no authority. Only load from the application class loader, never a downloaded or test class.
+// Use the app implementation in every build. Grant and experiment checks stay independent.
 internal object HermesOrigins {
-    val authority: HermesOriginAuthority? =
-        try {
-            Class.forName(
-                    "io.tingcue.lite.HermesOriginBinding",
-                    true,
-                    Library::class.java.classLoader,
-                )
-                .asSubclass(HermesOriginAuthority::class.java)
-                .getDeclaredConstructor()
-                .newInstance()
-        } catch (_: ReflectiveOperationException) {
-            null
-        } catch (_: LinkageError) {
-            null
-        }
+    val authority: HermesOriginAuthority = HermesOriginBinding()
 }
 
 internal fun Library.authorizedRoot(
@@ -39,7 +24,7 @@ internal fun Library.authorizedRoot(
     epoch: Long,
     approved: MemoryVersion?,
 ): String? {
-    val authority = HermesOrigins.authority ?: return null
+    val authority = HermesOrigins.authority
     val (prior, own) =
         try {
             authority.resolve(this, s, anchor, role, epoch, approved) ?: return null

@@ -9,7 +9,7 @@ internal class ExperienceMigrationTest : DeliveryFixture() {
     @Test
     fun emptyAndReopen() {
         repeat(3) {
-            assertEquals(2L, db.rows("PRAGMA user_version") { it.getLong(0) }.single())
+            assertEquals(DATABASE_SCHEMA, db.rows("PRAGMA user_version") { it.getLong(0) }.single())
             assertTrue(db.rows("PRAGMA foreign_key_check") { true }.isEmpty())
             assertTrue(db.rows("SELECT * FROM learning_job") { true }.isEmpty())
             restart()
@@ -32,6 +32,7 @@ internal class ExperienceMigrationTest : DeliveryFixture() {
             db.exec("VACUUM INTO ?", path)
             run {
                 val old = BundledSQLiteDriver().open(path)
+                old.removeMemorySchemaForLegacyFixture()
                 fun exec(sql: String) = old.prepare(sql).use { it.step() }
                 // Restore the v0 table layout, including removal of dependent v2 objects.
                 for (trigger in
@@ -115,6 +116,21 @@ internal class ExperienceMigrationTest : DeliveryFixture() {
             }
         } finally {
             app.deleteDatabase(copy)
+        }
+    }
+}
+
+// A legacy copy predates both the Hermes schema and its dependent memory triggers.
+internal fun androidx.sqlite.SQLiteConnection.removeMemorySchemaForLegacyFixture() {
+    prepare("PRAGMA foreign_keys=OFF").use { it.step() }
+    for (type in listOf("trigger", "view", "table")) {
+        val names =
+            prepare("SELECT name FROM sqlite_master WHERE type='$type' AND name GLOB 'mc_*'").use { s ->
+                buildList { while (s.step()) add(s.getText(0)) }
+            }
+        for (name in names) {
+            require(name.matches(Regex("mc_[a-zA-Z0-9_]+")))
+            prepare("DROP $type $name").use { it.step() }
         }
     }
 }

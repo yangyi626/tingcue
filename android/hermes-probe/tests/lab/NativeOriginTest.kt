@@ -6,7 +6,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Optional integration source set. Compile alongside A's verified memory/data sources. */
+/** Lab-only native worker tests using the same origin tables as the app. */
 internal open class OriginFixture : ReviewFixture() {
     protected fun setupOrigins() {
         db.transaction { db.migrateMemoryData() }

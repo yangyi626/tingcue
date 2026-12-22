@@ -218,6 +218,14 @@ internal fun Library.studyPair(
     n: Long,
     revision: Long,
     approved: MemoryVersion? = null,
+): StudyPair? = checkedStudyPair(doc, n, revision, approved, false)
+
+private fun Library.checkedStudyPair(
+    doc: String,
+    n: Long,
+    revision: Long,
+    approved: MemoryVersion?,
+    localReview: Boolean,
 ): StudyPair? {
     val pair = deliverySample(doc, n, revision) ?: return null
     if (!studyTextEligible(pair.signal, pair.response, pair.check, pair.counter)) return null
@@ -239,16 +247,22 @@ internal fun Library.studyPair(
             }
             .singleOrNull() ?: return null
     val realm = pair.scope.learningRealm(data.first, data.second, pair.check)
-    val root = authorizedRoot(pair, data.first, data.second, data.third, approved) ?: return null
+    val root =
+        authorizedRoot(pair, data.first, data.second, data.third, approved)
+            ?: if (localReview && approved == null)
+                originalReviewRoot(pair, data.first, data.second, data.third) ?: return null
+            else return null
     return StudyPair(pair, realm, data.third, root)
 }
 
-internal fun Library.studyPreview(args: JSONObject) =
+internal fun Library.studyPreview(args: JSONObject, localReview: Boolean = false) =
     synchronized(this) {
         val options = learningOptions()
         check(options.keep && canStudy()) { "BUSY" }
         val pair =
-            studyPair(args.getString("meeting"), args.getLong("n"), args.getLong("revision"))
+            checkedStudyPair(
+                args.getString("meeting"), args.getLong("n"), args.getLong("revision"), null, localReview
+            )
                 ?: error("SOURCE_GONE")
         check(pair.epoch == options.epoch) { "SOURCE_GONE" }
         val plan = studyPlan(pair, options.reflect)
@@ -265,7 +279,7 @@ internal fun Library.studyPreview(args: JSONObject) =
             .put("epoch", options.epoch)
     }
 
-internal fun Library.queueStudy(args: JSONObject) =
+internal fun Library.queueStudy(args: JSONObject, localReview: Boolean = false) =
     synchronized(this) {
         transaction {
             // Claim the request in the same transaction as the job. Withdrawal may delete
@@ -285,9 +299,11 @@ internal fun Library.queueStudy(args: JSONObject) =
             ) {
                 "STALE"
             }
+            if (localReview) check(args.studyFlag("allowContext")) { "NO_CONSENT" }
             val p =
-                studyPair(args.getString("meeting"), args.getLong("n"), args.getLong("revision"))
-                    ?: error("SOURCE_GONE")
+                checkedStudyPair(
+                    args.getString("meeting"), args.getLong("n"), args.getLong("revision"), null, localReview
+                ) ?: error("SOURCE_GONE")
             val preview = studyPlan(p, options.reflect)
             check(
                 p.epoch == options.epoch &&
@@ -349,6 +365,8 @@ internal fun Library.queueStudy(args: JSONObject) =
                 bindPlan(existing[0], preview)
                 return@transaction true
             }
+            if (localReview && studyPair(s.doc, s.turn, s.revision) == null)
+                approveOriginalExchange(p)
             val id = UUID.randomUUID().toString()
             val state = if (reflect) "queued" else "local"
             exec(

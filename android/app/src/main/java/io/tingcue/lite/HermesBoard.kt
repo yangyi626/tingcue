@@ -203,11 +203,21 @@ internal fun Library.studyBoard() =
         )
     }
 
-internal fun Library.withdrawStudy(args: JSONObject) =
+internal fun Library.withdrawStudy(args: JSONObject, revokeTurns: Boolean = false) =
     synchronized(this) {
         transaction {
             styleOperation(args) {
                 check(args.studyFlag("confirmed")) { "STALE" }
+                if (revokeTurns) {
+                    val (doc, prior, own) =
+                        rows(
+                                "SELECT doc,prior,n FROM learning_job WHERE id=? AND extractor=2",
+                                args.getString("id"),
+                            ) { Triple(it.getText(0), it.getLong(1), it.getLong(2)) }
+                            .singleOrNull() ?: error("STALE")
+                    revokeHermesTurn(doc, prior)
+                    revokeHermesTurn(doc, own)
+                }
                 exec(
                     """DELETE FROM learning_job WHERE id=? AND revision=? AND stage=? AND extractor=2
                 AND NOT EXISTS(SELECT 1 FROM experience_evidence e WHERE e.job=learning_job.id)""",

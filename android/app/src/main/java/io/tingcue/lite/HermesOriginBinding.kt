@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package io.tingcue.lite
 
-/** Optional main source set with memory/data. Resolution never creates a grant or capture. */
+/** Compiled against the built-in origin tables. Resolution never creates a grant or capture. */
 internal class HermesOriginBinding : HermesOriginAuthority {
     override fun resolve(
         db: Library,

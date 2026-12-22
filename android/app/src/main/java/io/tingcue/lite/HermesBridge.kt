@@ -47,7 +47,7 @@ internal fun TingCue.hermesCall(name: String, args: JSONObject): Any {
                 synchronized(library) {
                     check(available() && library.canStudy()) { "BUSY" }
                     check(library.learningOptions().keep) { "NO_CONSENT" }
-                    if (name == "hermes.preview") return library.studyPreview(args)
+                    if (name == "hermes.preview") return library.studyPreview(args, localReview = true)
                     check(args.studyFlag("allowContext")) { "NO_CONSENT" }
                     if (args.studyFlag("reflect")) {
                         check(keys.configured()) { "noKey" }
@@ -67,7 +67,7 @@ internal fun TingCue.hermesCall(name: String, args: JSONObject): Any {
                             "BUDGET"
                         }
                     }
-                    library.queueStudy(args)
+                    library.epochs.aroundCommit { library.queueStudy(args, localReview = true) }
                 }
             }
             "hermes.review" -> {
@@ -83,7 +83,7 @@ internal fun TingCue.hermesCall(name: String, args: JSONObject): Any {
             }
             "hermes.feedback" -> library.rateSkillCue(args)
             "hermes.withdraw" -> {
-                library.withdrawStudy(args)
+                library.epochs.aroundCommit { library.withdrawStudy(args, revokeTurns = true) }
                 true
             }
             "hermes.rebuild" -> {
