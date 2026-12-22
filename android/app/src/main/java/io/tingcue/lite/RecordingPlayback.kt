@@ -30,6 +30,7 @@ internal class RecordingPlayback(private val error: () -> Unit) {
 
     fun stop() {
         player?.release()
+        valid = { true }
         player = null
         ready = false
         id = null
@@ -37,16 +38,45 @@ internal class RecordingPlayback(private val error: () -> Unit) {
         segments = emptyList()
     }
 
-    fun play(meeting: String, parts: List<AudioPart>, ms: Long) {
+    private var until = Long.MAX_VALUE
+    private var valid: () -> Boolean = { true }
+
+    fun play(
+        meeting: String,
+        parts: List<AudioPart>,
+        ms: Long,
+        endMs: Long = Long.MAX_VALUE,
+        authorized: () -> Boolean = { true },
+    ) {
         stop()
         val i = parts.indexOfFirst { ms * 16 < it.start + it.count }
         require(ms >= 0 && i >= 0) { "recordingFailed" }
+        if (ms >= endMs || !authorized()) return
+        until = endMs
+        valid = authorized
         id = meeting
         segments = parts
         open(i, ms)
     }
 
+    private fun begin(p: MediaPlayer) {
+        val offset = segments[index].start / 16
+        if (!valid() || offset + p.currentPosition >= until) return stop()
+        ready = true
+        p.start()
+        if (until == Long.MAX_VALUE) return
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        fun checkRange() {
+            if (player !== p) return
+            val left = until - offset - p.currentPosition
+            if (left <= 0 || !valid()) stop()
+            else main.postDelayed({ checkRange() }, minOf(20L, left))
+        }
+        checkRange()
+    }
+
     private fun open(i: Int, time: Long) {
+        if (time >= until || !valid()) return stop()
         player?.release()
         ready = false
         index = i
@@ -79,14 +109,12 @@ internal class RecordingPlayback(private val error: () -> Unit) {
                     if (offset > 0) {
                         p.setOnSeekCompleteListener {
                             if (player === p) {
-                                ready = true
-                                p.start()
+                                begin(p)
                             }
                         }
                         p.seekTo(offset, MediaPlayer.SEEK_CLOSEST)
                     } else {
-                        ready = true
-                        p.start()
+                        begin(p)
                     }
                 }
             }

@@ -281,7 +281,7 @@ internal class RecordingReview(private val db: Library) {
                 pages.add("[" + stamp(line.getLong("ms")) + "] " + line.getString("text"))
             }
             val doc = "rec-" + id
-            db.transaction {
+            db.sourceTransaction {
                 check(valid(id, ticket) == "review") { "STALE" }
                 val scope =
                     db.rows(
@@ -300,6 +300,7 @@ internal class RecordingReview(private val db: Library) {
                     doc,
                 )
                 db.exec("INSERT INTO recording_notes VALUES(?,?)", id, doc)
+                db.memory.archive(id, doc, pages)
                 // Editing text or removing rows is allowed. Moving a result to
                 // another passage or duplicating a source slot is not.
                 fun checkedRows(field: String): JSONArray {

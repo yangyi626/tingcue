@@ -56,7 +56,10 @@ internal class EraseJournal(private val db: Library) {
         val plan = steps(job.scope)
         for (i in plan.indexOf(job.step)..plan.lastIndex) {
             val step = plan[i]
-            if (step == Step.PROFILE) db.eraseUserProfile()
+            if (step == Step.PROFILE) {
+                db.memory.erase()
+                db.eraseUserProfile()
+            }
             else if (step == Step.SPEAKER_HISTORY) db.eraseSpeakerHistory()
             else if (step == Step.RECORDINGS) db.eraseRecordings()
             else effect(job.copy(step = step))

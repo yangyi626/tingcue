@@ -318,7 +318,7 @@ internal object FileInsights {
 
     // Update only the search terms. Citation offsets and page numbers always address the original.
     fun save(db: Library, id: String, version: Long, items: JSONArray) =
-        synchronized(db) { db.transaction { saveReviewed(db, id, version, items) } }
+        synchronized(db) { db.sourceTransaction { saveReviewed(db, id, version, items) } }
 
     internal fun saveReviewed(
         db: Library,

@@ -72,6 +72,8 @@ internal data class StyleTask(
     val retries: Long,
 )
 
+internal const val DATABASE_SCHEMA = 3L
+
 class Library(context: Context, name: String = "tingcue.db") {
     internal val appContext = context.applicationContext
     private val audioRoot =
@@ -85,6 +87,16 @@ class Library(context: Context, name: String = "tingcue.db") {
     }
     internal val experienceEpoch = java.util.concurrent.atomic.AtomicLong()
     private val readLock = Any()
+    internal val live = LiveMemory(this)
+    internal val memory = ProjectMemory(this)
+    internal val epochs = MemoryEpochs(this) { id, _ ->
+        live.invalidate(id)
+        experienceEpoch.incrementAndGet()
+        memory.changed()
+    }
+
+    internal fun <T> sourceTransaction(block: () -> T): T =
+        epochs.write(block).also { memory.cleanup() }
 
     private fun bind(s: SQLiteStatement, params: Array<out String>) {
         params.forEachIndexed { i, v -> s.bindText(i + 1, v) }
@@ -142,10 +154,16 @@ class Library(context: Context, name: String = "tingcue.db") {
         }
     }
 
+    internal fun installProjectSchema() {
+        migrateMemoryData()
+        memory.install()
+        exec("PRAGMA user_version=$DATABASE_SCHEMA")
+    }
+
     private fun openDatabase() {
         val schema = rows("PRAGMA user_version") { it.getLong(0) }.single()
-        check(schema in 0L..LEARNING_SCHEMA) { "DATABASE" }
-        val upgrading = schema < LEARNING_SCHEMA ||
+        check(schema in 0L..DATABASE_SCHEMA) { "DATABASE" }
+        val upgrading = schema < DATABASE_SCHEMA ||
             rows(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('docs','personal_profile')"
             ) {
@@ -265,12 +283,14 @@ class Library(context: Context, name: String = "tingcue.db") {
             createMemoryTables()
             createExperienceTables(schema)
             createHermesSchema(schema)
+            if (schema < DATABASE_SCHEMA) installProjectSchema()
             exec("UPDATE meetings SET state='pending' WHERE state='active'")
             if (upgrading)
                 check(rows("PRAGMA quick_check") { it.getText(0) } == listOf("ok")) { "DATABASE" }
         }
         recoverRecordings()
         retryAudioRemovals()
+        memory.start()
     }
 
     internal fun audioDir(id: String): File {
@@ -408,11 +428,14 @@ class Library(context: Context, name: String = "tingcue.db") {
         if (status == "deleted") return
         check(status != "writing") { "recordingFailed" }
         exec("DELETE FROM recording_jobs WHERE meeting=?", id)
+        memory.changed()
         recordingStatus(id, "deleting")
         val directory = audioDir(id)
         check(!directory.exists() || directory.deleteRecursively()) { "recordingFailed" }
         transaction {
             exec("DELETE FROM recording_segments WHERE meeting=?", id)
+            preserveStudyQuality(id)
+            exec("DELETE FROM mc_audio WHERE doc=?",id)
             exec("DELETE FROM recording_gaps WHERE meeting=?", id)
             exec("DELETE FROM recording_quiet WHERE meeting=?", id)
             exec("DELETE FROM recording_inputs WHERE meeting=?", id)
@@ -422,6 +445,7 @@ class Library(context: Context, name: String = "tingcue.db") {
     }
 
     internal fun pinnedQuotes(id: String, lang: String): List<PreparedVoice.Quote> {
+        if (live.managed) return live.quotes(id, lang)
         if (id.isBlank()) return emptyList()
         return readRows(
                 "SELECT d.id,d.title,c.body,c.page,c.offset,d.project,d.updated FROM chunks c JOIN docs d ON d.id=c.doc WHERE d.id=? AND d.enabled=1 AND c.offset=0 AND c.page=1 LIMIT 1",
@@ -647,7 +671,7 @@ class Library(context: Context, name: String = "tingcue.db") {
     }
 
     @Synchronized
-    fun renameMeeting(id: String, newTitle: String) = transaction {
+    fun renameMeeting(id: String, newTitle: String) = sourceTransaction {
         val title = newTitle.trim()
         require(title.length in 1..180 && !title.contains('\n') && !title.contains('\r')) {
             "invalid"
@@ -776,9 +800,9 @@ class Library(context: Context, name: String = "tingcue.db") {
     // Publish the document, search index and archive state together. Only a
     // newly committed version can start a preference proposal.
     @Synchronized
-    fun saveArchive(p: Pending, title: String, note: String): Long? = transaction {
+    fun saveArchive(p: Pending, title: String, note: String): Long? = sourceTransaction {
         if (rows("SELECT 1 FROM meetings WHERE id=? AND state='pending'", p.id) { true }.isEmpty())
-            return@transaction null
+            return@sourceTransaction null
         // A recording can be renamed while the summary is still being generated.
         val custom =
             rows(
@@ -838,6 +862,12 @@ class Library(context: Context, name: String = "tingcue.db") {
         }
         commitmentDrafts(p.id)
         archived(p.id)
+        if (version != null) {
+            archiveMemoryAudio(p.id, version)
+            val projectId = memory.captured(p.id)
+            if (!finishNativeStudy(p.id, listOf(note), projectId))
+                memory.archive(p.id, p.id, listOf(note))
+        }
         version
     }
 
@@ -886,6 +916,7 @@ class Library(context: Context, name: String = "tingcue.db") {
     }
 
     private fun indexPages(id: String, title: String, pages: List<String>) {
+        memory.layout(id, pages)
         var pageOffset = 0
         pages.forEachIndexed { page, text ->
             var start = 0
@@ -928,7 +959,7 @@ class Library(context: Context, name: String = "tingcue.db") {
         enabled: Boolean,
         text: String?,
         imageTitle: String? = null,
-    ) = transaction {
+    ) = sourceTransaction {
         val old =
             rows("SELECT kind,body,updated FROM docs WHERE id=?", id) {
                     Triple(it.getText(0), it.getText(1), it.getLong(2))
@@ -992,6 +1023,7 @@ class Library(context: Context, name: String = "tingcue.db") {
         browse: Boolean = false,
         meetingScope: MeetingScope? = null,
     ): List<Source> {
+        if (live.managed && !browse) return live.search(question, pinned)
         val ignored =
             setOf(
                 "什么",
@@ -1130,7 +1162,7 @@ class Library(context: Context, name: String = "tingcue.db") {
     }
 
     fun recent(): List<Source> =
-        readRows(
+        if (live.managed) live.recent() else readRows(
             referenceColumns +
                 "FROM docs d JOIN chunks c ON c.n=coalesce((SELECT chunk FROM file_insights WHERE doc=d.id AND position=0),(SELECT min(n) FROM chunks WHERE doc=d.id)) WHERE d.enabled=1 AND d.project='' ORDER BY d.updated DESC LIMIT 3"
         ) { s ->
@@ -1178,7 +1210,7 @@ class Library(context: Context, name: String = "tingcue.db") {
 
     @Synchronized
     fun delete(id: String): Boolean {
-        transaction {
+        sourceTransaction {
             check(
                 rows("SELECT 1 FROM meetings WHERE id=? AND state='active'", id) { true }.isEmpty()
             ) {
@@ -1617,6 +1649,7 @@ class Library(context: Context, name: String = "tingcue.db") {
         scene: String,
         styleConsent: Long?,
         learningRole: String? = null,
+        nativeStudy: Boolean = false,
     ): MeetingScope = transaction {
         // Freeze both reads in the same transaction as the archive's project assignment.
         val pinProject =
@@ -1663,6 +1696,8 @@ class Library(context: Context, name: String = "tingcue.db") {
         }
         if (learningRole != null && !pinProject.isNullOrBlank() && scene in setOf("discussion","briefing","speech"))
             enrollLearningMeeting(id,pinned,learningRole)
+        val projectId = memory.capture(id, pinned)
+        if (nativeStudy && learningRole != null) startNativeStudy(id, pinned, projectId)
         MeetingScope(project, pinned, pinProject)
     }
 
@@ -1702,7 +1737,7 @@ class Library(context: Context, name: String = "tingcue.db") {
     }
 
     @Synchronized
-    fun correct(id: String, row: Long, text: String) = transaction {
+    fun correct(id: String, row: Long, text: String) = sourceTransaction {
         exec(
             """UPDATE turns SET body=? WHERE meeting=? AND n=? AND role='room' AND body<>?
                 AND NOT EXISTS(SELECT 1 FROM turn_attribution WHERE n=turns.n AND origin='manual')""",
@@ -1711,7 +1746,7 @@ class Library(context: Context, name: String = "tingcue.db") {
             row.toString(),
             text,
         )
-        if (rows("SELECT changes()") { it.getLong(0) }.single() == 0L) return@transaction
+        if (rows("SELECT changes()") { it.getLong(0) }.single() == 0L) return@sourceTransaction
         exec(
             "UPDATE turn_attribution SET identity='UNKNOWN',origin='unassigned',revision=revision+1 WHERE n=?",
             row.toString(),
@@ -1729,7 +1764,7 @@ class Library(context: Context, name: String = "tingcue.db") {
     fun finish(id: String, interrupted: Boolean = false) = transaction {
         exec("UPDATE meetings SET state='pending' WHERE id=? AND state='active'", id)
         if (interrupted && rows("SELECT changes()") { it.getLong(0) }.single() == 1L)
-            exec("UPDATE meeting_usage SET interrupted=1 WHERE meeting=?", id)
+            markStudyInterrupted(id)
     }
 
     @Synchronized

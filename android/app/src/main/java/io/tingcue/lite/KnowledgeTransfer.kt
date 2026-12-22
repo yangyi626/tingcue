@@ -103,7 +103,7 @@ internal object KnowledgeTransfer {
                 snapshot.schema == 1 &&
                     snapshot.sources.distinctBy { it.id }.size == snapshot.sources.size
             )
-            db.transaction {
+            db.sourceTransaction {
                 var count = 0
                 for (saved in snapshot.sources) {
                     val local = source(db, saved.id)

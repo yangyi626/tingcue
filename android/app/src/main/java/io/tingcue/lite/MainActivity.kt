@@ -256,7 +256,10 @@ class MainActivity : Activity() {
         val m = tc.meeting
         return obj(
             "version" to appVersion,
-            "memoryContract" to MemoryContract.capabilities(),
+            "memoryContract" to obj("schemaVersion" to MemoryContract.VERSION,
+                "operations" to jsonList(if (tc.library.memory.enabled)
+                    listOf("memory.manage","memory.review") else listOf("memory.manage"))),
+            "memoryEpoch" to tc.library.memory.generation.get(),
             "personal" to true,
             "twinCenter" to true,
             "sourceDeletion" to true,
@@ -341,6 +344,53 @@ class MainActivity : Activity() {
             }
         }
         if (wholeMeeting) editContext(id, job = remove) else background(id, remove)
+    }
+
+    private fun evidence(id: Int, args: JSONObject) {
+        val memory = tc.library.memory
+        fun current(c: ProjectMemory.Citation) = !isDestroyed && !isFinishing &&
+            !tc.erasing && c.generation == memory.generation.get()
+        tc.io.execute {
+            val c = runCatching { memory.citation(args) }.getOrNull()
+            tc.main.post {
+                if (c == null || !current(c)) {
+                    reply(id,false)
+                    return@post
+                }
+                val en = tc.settings.getString("ui","zh") == "en"
+                val dialog = android.app.AlertDialog.Builder(this)
+                    .setTitle(if (en) "Source excerpt" else "原文依据")
+                    .setMessage(c.quote)
+                    .setPositiveButton(if (en) "OK" else "确定") { _, _ ->
+                        background(id) { memory.shown(c) }
+                    }
+                    .setOnCancelListener { reply(id,false) }
+                if (c.audio != null) dialog.setNeutralButton(if (en) "Listen" else "回听") { _, _ ->
+                    tc.io.execute {
+                        val checked = runCatching { memory.citation(args) }.getOrNull()
+                        val range = c.audio
+                        val parts = if (checked == c) runCatching {
+                            tc.library.parts(range.recordingId)
+                        }.getOrNull() else null
+                        tc.main.post {
+                            if (parts.isNullOrEmpty() || !current(c) || tc.meeting.phase != "idle" ||
+                                tc.startingMeeting || range.recordingId in tc.removingAudio) reply(id,false)
+                            else {
+                                playback.play(range.recordingId,parts,(range.startSample+15)/16,
+                                    range.endSample/16) { current(c) && range.recordingId !in tc.removingAudio }
+                                background(id) { memory.shown(c) }
+                            }
+                        }
+                    }
+                }
+                val opened = dialog.show()
+                fun watch() {
+                    if (!opened.isShowing) return
+                    if (!current(c)) opened.cancel() else tc.main.postDelayed({ watch() },100)
+                }
+                watch()
+            }
+        }
     }
 
     private fun background(id: Int, job: () -> Any?) {
@@ -493,6 +543,28 @@ class MainActivity : Activity() {
                         "experience.trail", "experience.choices", "experience.feedback",
                         "experience.review", "experience.cancel" ->
                             background(id) { tc.experienceCall(method, args) }
+                        "memory.board" -> {
+                            val memory = tc.library.memory
+                            tc.io.execute {
+                                val gen = memory.generation.get()
+                                val board = runCatching { memory.board() }.getOrNull()
+                                tc.main.post {
+                                    if (board == null || gen != memory.generation.get() || tc.erasing)
+                                        reply(id, error = "STALE")
+                                    else reply(id, board)
+                                }
+                            }
+                        }
+                        "memory.evidence" -> evidence(id,args)
+                        "memory.create", "memory.rename", "memory.enable", "memory.select",
+                        "memory.review", "memory.extract", "memory.revoke", "memory.move" -> {
+                            check(!tc.startingMeeting && tc.meeting.phase == "idle" ||
+                                method == "memory.revoke" ||
+                                method == "memory.enable" && args.opt("enabled") == false ||
+                                method == "memory.review" && args.opt("action") in setOf("disable","revoke")) { "BUSY" }
+                            playback.stop()
+                            editContext(id) { tc.library.memory.command(method,args) }
+                        }
                         "memory.list" -> background(id) { tc.library.memories() }
                         "memory.apply" ->
                             editContext(id) {

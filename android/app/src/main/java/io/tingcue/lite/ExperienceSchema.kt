@@ -63,7 +63,6 @@ internal fun Library.createExperienceTables(version: Long) {
             JOIN turn_attribution b ON b.n=s.n AND b.revision=j.prior_revision AND b.identity='OTHER'
                 AND b.origin='manual' AND b.quality='clear'"""
         )
-        exec("PRAGMA user_version=1")
     }
     // A crash after transport authorization is indistinguishable from a paid request.
     exec("UPDATE learning_job SET stage='unknown' WHERE stage='sending'")

@@ -61,7 +61,7 @@ class MemoryBaselineTest {
                 val reopened = Library(ctx, name)
                 try {
                     fun number(query: String) = reopened.rows(query) { it.getLong(0) }.single()
-                    assertEquals(LEARNING_SCHEMA, number("PRAGMA user_version"))
+                    assertEquals(DATABASE_SCHEMA, number("PRAGMA user_version"))
                     val count = if (populated) 1L else 0L
                     assertEquals(count, number("SELECT COUNT(*) FROM docs"))
                     assertEquals(

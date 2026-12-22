@@ -119,7 +119,6 @@ internal fun Library.createHermesSchema(version: Long) {
             DELETE FROM hermes_session WHERE anchor=OLD.id OR doc=OLD.id;
             END"""
         )
-        exec("PRAGMA user_version=$LEARNING_SCHEMA")
     }
     exec(
         """CREATE TABLE IF NOT EXISTS hermes_preference(

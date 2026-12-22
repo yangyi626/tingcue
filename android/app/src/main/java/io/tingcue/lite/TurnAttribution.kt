@@ -136,9 +136,9 @@ internal fun Library.correctSpeaker(args: JSONObject): Boolean =
         val n = args.getLong("n").toString()
         val op = UUID.fromString(args.getString("opId")).toString()
         val identity = Identity.valueOf(args.getString("identity"))
-        transaction {
+        sourceTransaction {
             if (rows("SELECT 1 FROM personal_operation WHERE id=?", op) { true }.isNotEmpty())
-                return@transaction true
+                return@sourceTransaction true
             val old =
                 rows(
                         """SELECT coalesce(a.revision,0) FROM turns t JOIN meetings m ON m.id=t.meeting
@@ -163,7 +163,7 @@ internal fun Library.correctSpeaker(args: JSONObject): Boolean =
             exec("DELETE FROM hermes_feedback WHERE turn IN (SELECT turn FROM hermes_cue WHERE question=?)", n)
             invalidatePersonalSource(meeting, keepCommitments = true)
             exec(
-                """INSERT INTO turn_attribution VALUES(?,?,'manual',?,'clear')
+                """INSERT INTO turn_attribution VALUES(?,?,'manual',?,'uncertain')
               ON CONFLICT(n) DO UPDATE SET identity=excluded.identity,origin='manual',revision=excluded.revision""",
                 n,
                 identity.name,
@@ -284,7 +284,7 @@ internal fun Library.learningSummary(consent: Long) =
 /** Keep notes, accepted tasks and manual rules. No history may silently acquire identity again. */
 internal fun Library.eraseSpeakerHistory() =
     synchronized(this) {
-        transaction {
+        sourceTransaction {
             eraseExperiences()
             exec(
                 "DELETE FROM followups WHERE status='draft' AND id IN (SELECT task FROM commitment)"

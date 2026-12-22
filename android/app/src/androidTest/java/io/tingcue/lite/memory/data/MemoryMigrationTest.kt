@@ -40,7 +40,29 @@ class MemoryMigrationTest {
 
     private fun Library.count(sql: String) = rows(sql) { it.getLong(0) }.single()
 
-    private fun Library.install() = transaction { migrateMemoryData() }
+    private fun Library.install() = transaction {
+        if (count("PRAGMA user_version") == LEARNING_SCHEMA) installProjectSchema()
+        else migrateMemoryData()
+    }
+
+    // Only the isolated test copy. Reproduce a pre-upgrade database, including its actual
+    // disk footprint. A second installation on an already migrated DB cannot run out of space.
+    private fun Library.legacy() {
+        exec("PRAGMA foreign_keys=OFF")
+        for (type in listOf("trigger", "view", "table")) {
+            val names =
+                rows("SELECT name FROM sqlite_master WHERE type=? AND name GLOB 'mc_*'", type) {
+                    it.getText(0)
+                }
+            for (name in names) {
+                require(name.matches(Regex("mc_[a-zA-Z0-9_]+")))
+                exec("DROP $type $name")
+            }
+        }
+        exec("PRAGMA user_version=$LEARNING_SCHEMA")
+        exec("PRAGMA foreign_keys=ON")
+        exec("VACUUM")
+    }
 
     @Test
     fun freshAndRestart() = exercise { db, _ ->
@@ -53,16 +75,18 @@ class MemoryMigrationTest {
     fun rollbackThenRetry() = exercise { db, n ->
         if (n == 0) {
             db.addDocument("old", "old", "file", listOf("text"), "Shared")
+            db.legacy()
             val error =
                 runCatching {
                         db.transaction {
-                            db.migrateMemoryData()
+                            db.installProjectSchema()
                             error("interrupt")
                         }
                     }
                     .exceptionOrNull()
             assertEquals("interrupt", error?.message)
             Log.i("MemoryA", "rollback $error")
+            assertEquals(LEARNING_SCHEMA, db.count("PRAGMA user_version"))
             assertEquals(0L, db.count("SELECT count(*) FROM sqlite_master WHERE name LIKE 'mc_%'"))
         }
         db.install()
@@ -73,11 +97,13 @@ class MemoryMigrationTest {
     fun fullThenRetry() = exercise { db, n ->
         if (n == 0) {
             db.addDocument("old", "old", "file", listOf("text"))
+            db.legacy()
             val pages = db.count("PRAGMA page_count")
             assertEquals(pages, db.count("PRAGMA max_page_count=$pages"))
             val error = runCatching { db.install() }.exceptionOrNull()
             Log.i("MemoryA", "capacity $pages $error")
             assertTrue(error.toString().contains("full", true))
+            assertEquals(LEARNING_SCHEMA, db.count("PRAGMA user_version"))
             assertEquals(0L, db.count("SELECT count(*) FROM sqlite_master WHERE name LIKE 'mc_%'"))
             assertEquals("text", db.document("old")!!.getString("text"))
             db.exec("PRAGMA max_page_count=1000000")
@@ -97,7 +123,7 @@ class MemoryMigrationTest {
             var state: List<String>? = null
             exercise(File(base, kind)) { db, n ->
                 fun verify() {
-                    assertEquals(LEARNING_SCHEMA, db.count("PRAGMA user_version"))
+                    assertEquals(DATABASE_SCHEMA, db.count("PRAGMA user_version"))
                     for (table in rows.keys()) {
                         require(table.matches(Regex("[a-z_]+")))
                         assertEquals(
