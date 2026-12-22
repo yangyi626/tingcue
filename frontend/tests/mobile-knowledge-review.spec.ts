@@ -48,10 +48,21 @@ for (const en of [false, true]) {
     cap: unknown = enabled,
     counterpart?: unknown,
     denied?: string,
+    standalone = !counterpart,
+    verifiedAlias = false,
   ) {
     await page.evaluate(
       (args) => Reflect.get(window, "render")(...args),
-      [{ ...data.card, ...patch }, cap, en, replies, counterpart, denied],
+      [
+        { ...data.card, ...patch },
+        cap,
+        en,
+        replies,
+        counterpart,
+        denied,
+        standalone,
+        verifiedAlias,
+      ],
     );
   }
   test(
@@ -116,6 +127,73 @@ for (const en of [false, true]) {
         ...first,
         { ...data.review, expectedRevision: 9, requestId: "id-2" },
       ]);
+    },
+  );
+  test(
+    l("取代须同时核对新旧排期", "Review both dates before replacement"),
+    async ({ page }) => {
+      const next = {
+        status: "draft",
+        subject: "星河",
+        kind: "date",
+        predicate: "上线日期",
+        value: "下周一",
+        unit: null,
+        tentative: false,
+      };
+      const previous = {
+        ...data.card,
+        ...next,
+        factId: "monday",
+        status: "active",
+        value: "周五",
+        revision: 3,
+      };
+      await mount(page, next, [data.applied], enabled, previous);
+      await expect(page.getByText("周五", { exact: true })).toBeVisible();
+      await expect(page.getByText("下周一", { exact: true })).toBeVisible();
+      const confirm = page.getByRole("button", {
+        name: l("确认此候选", "Confirm this candidate"),
+      });
+      await expect(confirm).toHaveCount(0);
+      await page.getByText(view).first().click();
+      await expect(page.getByRole("checkbox")).toBeDisabled();
+      await page.getByText(view).last().click();
+      await page.getByRole("checkbox").check();
+      await confirm.click();
+      expect(await events(page)).toEqual([
+        ["project-a", "fact-a", 7, 0],
+        ["project-a", "monday", 3, 0],
+        { ...data.review, requestId: "id-1" },
+      ]);
+    },
+  );
+  test(
+    l(
+      "缺前次记录、可信改名与同名隔离",
+      "Missing predecessor, verified rename and scope isolation",
+    ),
+    async ({ page }) => {
+      const draft = { tentative: false };
+      const renamed = { ...other, subject: "Original" };
+      for (const [prior, alias] of [
+        [undefined, false],
+        [renamed, false],
+        [{ ...renamed, projectId: "foreign" }, true],
+        [{ ...renamed, predicate: "limit" }, true],
+      ] as const) {
+        await mount(page, draft, [], enabled, prior, undefined, false, alias);
+        await expect(
+          page.getByRole("button", { name: l("刷新", "Refresh") }),
+        ).toBeVisible();
+        await expect(page.getByRole("button")).toHaveCount(1);
+        await expect(page.getByText("102.00 CNY")).toHaveCount(0);
+      }
+      await mount(page, draft, [], enabled, renamed, undefined, false, true);
+      await expect(page.getByText("Original", { exact: true })).toBeVisible();
+      await expect(page.getByText("102.00 CNY")).toBeVisible();
+      await expect(page.getByRole("checkbox")).toBeDisabled();
+      expect(await events(page)).toEqual([]);
     },
   );
   const other = {

@@ -16,6 +16,8 @@ function render(
   replies: unknown[],
   counterpart?: ReviewCard,
   denied?: string,
+  standalone?: boolean,
+  verifiedAlias?: boolean,
 ) {
   root.render(
     <KnowledgeReview
@@ -28,6 +30,8 @@ function render(
         return replies.shift();
       }}
       counterpart={counterpart}
+      standalone={standalone}
+      verifiedAlias={verifiedAlias}
       evidence={async (project, fact, revision, index) => {
         events.push([project, fact, revision, index]);
         return fact !== denied;

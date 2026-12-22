@@ -27,6 +27,9 @@ interface Props {
     index: number,
   ) => Promise<boolean>;
   counterpart?: ReviewCard;
+  // Local host context from native reviewSides. Never infer either flag from a missing card or a name.
+  standalone?: boolean;
+  verifiedAlias?: boolean;
   refresh: () => void;
 }
 
@@ -34,13 +37,14 @@ export function KnowledgeReview(props: Props) {
   const { card, counterpart: other } = props;
   if (!isReviewCard(card)) return null;
   const counterpart =
-    card.status === "conflict" &&
+    (card.status === "conflict" || card.status === "draft") &&
     canReviewMemory(props.capabilities) &&
     isReviewCard(other) &&
     other.projectId === card.projectId &&
     (other.factId !== card.factId || other.revision !== card.revision) &&
     other.kind === card.kind &&
-    other.subject.trim() === card.subject.trim() &&
+    (other.subject.trim() === card.subject.trim() ||
+      props.verifiedAlias === true) &&
     other.predicate.trim() === card.predicate.trim() &&
     (other.status === "active" || other.status === "conflict")
       ? other
@@ -50,9 +54,11 @@ export function KnowledgeReview(props: Props) {
     <Revision
       {...props}
       counterpart={counterpart}
+      standalone={props.standalone === true && other === undefined}
       key={JSON.stringify([
         card,
         counterpart,
+        props.standalone === true && other === undefined,
         canReviewMemory(props.capabilities),
       ])}
     />
@@ -120,6 +126,7 @@ function Revision({
   review,
   evidence,
   counterpart,
+  standalone,
   refresh,
 }: Props) {
   const [seen, mark] = useState(new Set<string>());
@@ -127,9 +134,10 @@ function Revision({
   const [blocked, block] = useState(false);
   const [opening, show] = useState(false);
   const conflict = card.status === "conflict";
+  const paired = conflict || (card.status === "draft" && !standalone);
   const compared =
     counterpart && seen.size === card.evidenceCount + counterpart.evidenceCount;
-  const unavailable = blocked || (conflict && !counterpart);
+  const unavailable = blocked || (paired && !counterpart);
   async function open(side: ReviewCard, index: number) {
     if (opening || unavailable || !enabled || pending || result || retry)
       return;
@@ -170,10 +178,10 @@ function Revision({
     expired: l("已过期", "Expired"),
   };
   const actions = {
-    confirm: conflict
+    confirm: paired
       ? l("确认此候选", "Confirm this candidate")
       : l("确认", "Confirm"),
-    reject: conflict
+    reject: paired
       ? l("否决此候选", "Reject this candidate")
       : l("否决", "Reject"),
     disable: l("停用", "Disable"),
@@ -182,7 +190,7 @@ function Revision({
   const options: MemoryReview["action"][] =
     status === "active"
       ? ["disable", "revoke"]
-      : status === "draft" || (conflict && compared && checked)
+      : (status === "draft" && !paired) || (paired && compared && checked)
         ? card.tentative
           ? ["reject"]
           : ["confirm", "reject"]
@@ -260,7 +268,7 @@ function Revision({
       </header>
       <div>{card.predicate}</div>
 
-      {conflict && <b>{l("此候选", "Candidate")}</b>}
+      {paired && <b>{l("此候选", "Candidate")}</b>}
       <Basis
         card={card}
         l={l}
@@ -269,7 +277,12 @@ function Revision({
       />
       {counterpart && !blocked && !result && (
         <>
-          <b>{l("另一方", "Other record")}</b>
+          <b>
+            {conflict
+              ? l("另一方", "Other record")
+              : l("前次结论", "Previous record")}
+          </b>
+          <div>{counterpart.subject}</div>
           <Basis
             card={counterpart}
             l={l}
@@ -288,12 +301,14 @@ function Revision({
               "I checked all sources and revisions for both records",
             )}
           </label>
-          <p>
-            {l(
-              "否决此候选后，仍无已确认的现值。",
-              "Rejecting this candidate leaves no confirmed value.",
-            )}
-          </p>
+          {conflict && (
+            <p>
+              {l(
+                "否决此候选后，仍无已确认的现值。",
+                "Rejecting this candidate leaves no confirmed value.",
+              )}
+            </p>
+          )}
         </>
       )}
       {!result && card.tentative && (
@@ -346,10 +361,7 @@ function Revision({
                       {actions[action]}
                     </button>
                   ))}
-                {(result ||
-                  unavailable ||
-                  status === "expired" ||
-                  conflict) && (
+                {(result || unavailable || status === "expired" || paired) && (
                   <button
                     type="button"
                     disabled={pending || opening}
