@@ -95,7 +95,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     private var previewId = 0
     private var previewFocus: AudioFocusRequest? = null
 
-    private class CueRequest(val question: String, val epoch: Long) {
+    private class CueRequest(val question: String, val epoch: Long, val memory: LiveTurn) {
         val token = Generation()
         var failed = false
         var unsupported = false
@@ -166,6 +166,62 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
     private var skipProfile = false
     private var roleOverride = ""
 
+    private var liveProject: String? = null
+    private var liveSession = 0L
+    private var liveIndex: RecallIndex? = null
+
+    private fun closeMemory() {
+        liveSession++
+        liveIndex = null
+        app.library.live.frame.window.stop()
+    }
+
+    private fun prepareMemory() {
+        closeMemory()
+        val live = app.library.live
+        val frame = live.frame
+        if (!frame.managed || liveProject == null || frame.scope?.projectId != liveProject ||
+            app.contextFence.blocked || skipProfile) return
+        val revision = liveSession
+        val scope = sessionScope ?: return
+        val session = id
+        val scene = app.scene
+        val lang = app.lang
+        val pinned = app.pinned
+        val role = roleOverride
+        retrieval.execute {
+            val attached = runCatching {
+                scope.get()
+                app.library.memory.captured(session)
+            }.getOrNull() ?: return@execute
+            if (attached != frame.scope?.projectId || !frame.current()) return@execute
+            val index = live.prepare(frame, pinned, scene, lang, role) ?: return@execute
+            app.main.post {
+                if (revision == liveSession && !app.contextFence.blocked &&
+                    (phase == "active" || phase == "connecting") &&
+                    live.publish(frame, index)) liveIndex = index
+            }
+        }
+    }
+
+    internal fun memoryChanged() {
+        if (recordOnly) return
+        sourceEpoch++
+        sessionRefs = emptyList()
+        latestRefs = emptyList()
+        cue = ""
+        delay = null
+        clearMethodCues()
+        lines.removeAll { it.optString("role") == "coach" }
+        if (phase == "active" || phase == "connecting") {
+            interruptPlayback()
+            invalidateRequests()
+            resetVoice()
+            prepareMemory()
+        }
+        app.update()
+    }
+
     internal fun reloadPreferences() {
         clearMethodCues()
         dropShadow()
@@ -178,8 +234,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         val scope = sessionScope ?: return
         val skip = skipProfile
         val role = roleOverride
+        prepareMemory()
         profile =
-            if (app.contextFence.blocked) null
+            if (app.contextFence.blocked || app.library.live.managed) null
             else
                 retrieval.submit<PersonalContext> {
                     app.library.personalContext(scene, lang, topic, pinned, skip, role, scope.get())
@@ -704,6 +761,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         recordingSamples = 0
         val pinAtStart = app.pinned
         val sceneAtStart = app.scene
+        liveProject = app.library.live.frame.scope?.projectId
         val epoch = app.contextFence.version
         val consent = app.styleConsent.takeIf { app.styleOptIn && !app.contextFence.blocked }
         val initialized =
@@ -723,6 +781,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                         pinAtStart,
                         sceneAtStart,
                         validConsent,
+                        nativeStudy = true,
                         learningRole = temporaryRole.takeIf {
                             app.learningPort != null && !skipPersonal && app.contextFence.current(epoch) &&
                                 !app.contextFence.blocked
@@ -798,7 +857,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         playbackWindow = PlaybackWindow()
         sessionRefs = emptyList()
         val sourceAtStart = sourceEpoch
-        if (topic.isNotBlank() || pinAtStart.isNotBlank()) {
+        if (!app.library.live.managed && (topic.isNotBlank() || pinAtStart.isNotBlank())) {
             retrieval.execute {
                 val scope = runCatching { initialized.get() }.getOrNull() ?: return@execute
                 val remembered = app.library.search(topic, topic, pinAtStart, meetingScope = scope)
@@ -833,6 +892,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                 override fun onReceive(context: Context, intent: Intent) {
                     if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY &&
                         id == session && phase == "active") {
+                        closeMemory()
                         floor.routeLost(turn)
                         app.message("routeLost")
                     }
@@ -902,6 +962,11 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                     }
 
                     override fun decoderGap(start: Long, count: Long) {
+                        interrupted = true
+                        persistence.execute {
+                            runCatching { app.library.markStudyInterrupted(session) }
+                                .onFailure { app.message("usageFailed") }
+                        }
                         ui {
                             log.decoderGap(start, count)
                             app.message("decoderGap")
@@ -1043,7 +1108,8 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                     }
                             // Snapshot on the main thread. A later correction or profile change
                             // invalidates the combined answer, never the accepted transcript.
-                            val contextAtEnd = CueContext()
+                            val memory = LiveTurn(app.library.live.frame, end, liveIndex)
+                            val contextAtEnd = CueContext(memory)
                             var joint: CueRequest? = null
                             fun combine(text: String) =
                                 canPrompt &&
@@ -1108,6 +1174,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                                 trace.metrics,
                                                 offered,
                                                 method,
+                                                memory,
                                             )
                                         if (!contextAtEnd.authorized())
                                             return vector to TurnAction.PARTIAL
@@ -1123,7 +1190,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                             if (checked != null) {
                                                 method?.checked(checked)
                                                 joint =
-                                                    CueRequest(candidate, contextAtEnd.consent)
+                                                    CueRequest(candidate, contextAtEnd.consent, memory)
                                                         .apply {
                                                             sentence = checked
                                                             this.method = method
@@ -1202,7 +1269,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                                 !combine(candidate) &&
                                                 !ReplyReview.hasVeto(candidate)
                                         )
-                                            requestFor(finishedTurn, candidate).endedAt = end
+                                            requestFor(finishedTurn, candidate, memory).endedAt = end
                                         app.update()
                                     }
                                     val (vector, decision) = screen(candidate)
@@ -1344,7 +1411,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                                                             it.question == accepted
                                                     }
                                                     ?.also { requests[finishedTurn] = it }
-                                                    ?: requestFor(finishedTurn, accepted)
+                                                    ?: requestFor(finishedTurn, accepted, memory)
                                             request.selfAtApproval = {
                                                 OwnerPolicy.live &&
                                                     app.owner.matcher.identify(
@@ -1455,10 +1522,10 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         request.token.cancel()
     }
 
-    private fun requestFor(turnId: Int, text: String): CueRequest {
+    private fun requestFor(turnId: Int, text: String, memory: LiveTurn): CueRequest {
         val existing = requests[turnId]
-        return if (existing != null && sameWording(existing.question, text)) existing
-        else begin(turnId, text)
+        return if (existing?.memory === memory && sameWording(existing.question, text)) existing
+        else begin(turnId, text, memory)
     }
 
     private fun recall(
@@ -1478,7 +1545,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         return initial
     }
 
-    private inner class CueContext {
+    private inner class CueContext(private val memory: LiveTurn) {
         private val previous =
             history.takeLast(8).joinToString("\n") { it.optString("text") }.takeLast(4500)
         private val priorTurn = history.lastOrNull()
@@ -1494,7 +1561,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         private val revision = sourceEpoch
         val consent = app.contextFence.version
 
-        fun authorized() = app.contextFence.current(consent)
+        fun authorized() = app.contextFence.current(consent) && memory.canSubmit()
 
         fun current() =
             authorized() &&
@@ -1507,7 +1574,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             val currentDay = ChangedWeekday.current(text)
             // No conflicting pinned quote or old audio option for an explicit new date.
             val refs =
-                if (currentDay == null && scope?.isDone == true)
+                if (currentDay != null || RecallIndex.suppressPrior(text)) emptyList()
+                else if (memory.managed) memory.search(text)
+                else if (scope?.isDone == true)
                     recall(
                         text,
                         previousTurn,
@@ -1521,7 +1590,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             metrics?.mark(TurnStep.RETRIEVED, foundAt)
             val snapshot =
                 if (
-                    authorized() &&
+                    authorized() && !memory.managed &&
                         !app.contextFence.blocked &&
                         confirmedProfile?.isDone == true &&
                         confirmedProfile === profile
@@ -1533,8 +1602,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                 text,
                 scene,
                 topic,
-                previous,
-                if (currentDay == null && authorized()) priorCue else "",
+                if (RecallIndex.suppressPrior(text)) "" else previous,
+                if (!memory.managed && currentDay == null && !RecallIndex.suppressPrior(text) &&
+                    authorized()) priorCue else "",
                 refs,
                 foundAt,
                 snapshot ?: PersonalContext(),
@@ -1543,11 +1613,11 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         }
     }
 
-    private fun begin(turnId: Int, text: String, retry: Boolean = false): CueRequest {
+    private fun begin(turnId: Int, text: String, memory: LiveTurn, retry: Boolean = false): CueRequest {
         val prior = requests.remove(turnId)
         prior?.token?.cancel()
-        val context = CueContext()
-        val request = CueRequest(text, context.consent).also { it.retry = retry }
+        val context = CueContext(memory)
+        val request = CueRequest(text, context.consent, memory).also { it.retry = retry }
         requests[turnId] = request
         val token = request.token
         val lang = app.lang
@@ -1603,17 +1673,21 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                 if (token.cancelled || !context.authorized()) return@execute
                 val rawAnswer =
                     app.contextFence.request(context.consent, token) {
-                        agent.generate(
-                            "cue",
-                            input,
-                            lang,
-                            token,
-                            metrics,
-                            onReference = { referenceIndex = it },
-                        )
+                        memory.frame.send(token) {
+                            if (!memory.canSubmit()) return@send null
+                            agent.generate(
+                                "cue",
+                                input,
+                                lang,
+                                token,
+                                metrics,
+                                onReference = { referenceIndex = it },
+                            )
+                        }
                         // A complete-looking prefix can still end in a correction, an
                         // invalid reference or a broken stream. Publish only the final cue.
                     } ?: return@execute
+                if (!memory.canSubmit()) return@execute
                 val answer = PreparedVoice.resolve(rawAnswer, candidates)
                 if (answer != "[WAIT]" && answer.isNotBlank()) {
                     val chosen =
@@ -1645,7 +1719,8 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
 
     private fun deliver(turnId: Int, request: CueRequest) {
         if (request.approvedAt == 0L || phase != "active") return
-        if (!app.contextFence.current(request.epoch) || request.method?.current() == false ||
+        if (!request.memory.canSubmit() || !app.contextFence.current(request.epoch) ||
+            request.method?.current() == false ||
             request.selfAtApproval()) {
             diagnostics?.get(turnId)?.interrupt("REPLACED")
             cancelRequest(turnId)
@@ -1676,7 +1751,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             // approved questions. Replacement and stop still cancel the token.
             if (ReplyReview.retryAfterWait(request.question, request.retry)) {
                 diagnostics?.get(turnId)?.retry()
-                val next = begin(turnId, request.question, retry = true)
+                val next = begin(turnId, request.question, request.memory, retry = true)
                 next.selfAtApproval = request.selfAtApproval
                 next.sessionOnly = request.sessionOnly
                 next.endedAt = request.endedAt
@@ -1692,8 +1767,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         requests.remove(turnId)
         val endTime = request.endedAt
         val changed = ChangedWeekday.current(request.question)
-        val approved = changed?.answer(app.lang) ?: request.sentence
-        val offers = if (changed == null) request.prepared else emptyList()
+        val clarify = request.memory.clarification(request.question, app.lang)
+        val approved = changed?.answer(app.lang) ?: clarify ?: request.sentence
+        val offers = if (changed == null && clarify == null) request.prepared else emptyList()
         val metrics = diagnostics?.get(turnId)?.metrics
         val clip = app.preparedVoice.match(approved, offers)
         val offer = clip?.line ?: offers.firstOrNull { it.answer == approved }
@@ -1715,8 +1791,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         timings.put("shownMs", SystemClock.elapsedRealtime() - endTime)
         // This is the common approval point for joint, streamed, retried and prepared answers.
         // The change can supply the date only after a fresh decision to speak.
+        if (!request.memory.canSubmit()) return
         visibleTurn = turnId
-        val method = request.method
+        val method = request.method.takeIf { clarify == null }
         privateCue = method != null
         cue = approved
         if (changed != null) diagnostics?.get(turnId)?.metrics?.mark(TurnStep.CORRECTED_DAY)
@@ -1727,7 +1804,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             }
         }
         latestRefs = request.refs
-        latestCitation = if (changed == null) request.citation else null
+        latestCitation = if (changed == null && clarify == null) request.citation else null
         delay = null
         val advice = obj("role" to "coach", "text" to cue, "turn" to turnId)
         if (privateCue) methodLines.add(advice)
@@ -1735,7 +1812,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         if (!request.sessionOnly) {
             val evidence =
                 request.personalInputs + request.refs.map { InputSource("doc", it.id, it.updated) }
-            transcript.coach(turnId, cue, evidence, latestCitation, method)
+            transcript.coach(turnId, cue, evidence, latestCitation, method, request.memory::current)
         }
         // A brief onset alone leaves a confirmed cue intact. Sustained speech, a
         // replacement cue, a revoked context or session end can take ownership away.
@@ -1748,7 +1825,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         // Only volatile state and the original grants may be read from the audio thread.
         fun authorized() =
             playbackId == token && phase == "active" && app.contextFence.current(epoch) &&
-                method?.current() != false && offer?.validFor(metrics) != false
+                request.memory.current() && method?.current() != false && offer?.validFor(metrics) != false
         fun ownsPlayback() = authorized()
         val cueEnd = endTime
         timings.put("ttsSubmitMs", SystemClock.elapsedRealtime() - endTime)
@@ -1772,8 +1849,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                 }
             },
             metrics = metrics,
-            expiresAt = cueEnd + staleAfterMs,
+            expiresAt = cueEnd + (if (request.memory.managed) 2001L else staleAfterMs),
             authorized = ::authorized,
+            claimPlayback = request.memory::claim,
             pickup =
                 if (clip == null && offers.any { it.answer == approved }) {
                     { generation, until ->
@@ -1788,7 +1866,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
                 } else null,
             prepared = clip,
             offer = offer,
-            session = method?.voice ?: sessionVoice,
+            session = if (request.memory.managed) null else method?.voice ?: sessionVoice,
             replyAudio = if (method == null) replyAudio else null,
             onAudioReady = { submitted, ready ->
                 app.main.post {
@@ -1828,6 +1906,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
             app.update()
             return
         }
+        closeMemory()
         resetVoice()
         app.preparedVoice.clear()
         diagnostics?.let {
@@ -1859,6 +1938,7 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         dropShadow()
         cancelWarmup()
         phase = "ending"
+        closeMemory()
         resetVoice()
         app.preparedVoice.clear()
         profile = null

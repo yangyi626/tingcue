@@ -391,6 +391,7 @@ internal class CloudTranscript(
         sources: List<InputSource> = emptyList(),
         citation: Citation? = null,
         method: SkillChoice? = null,
+        approved: () -> Boolean = { true },
     ) {
         if (closed || !coachGrants.remove(turn)) return
         val save = Runnable {
@@ -400,7 +401,10 @@ internal class CloudTranscript(
                 persisted.entries.firstOrNull { it.value == turn }?.key
             } ?: return@Runnable
             try {
-                store.recordInputs(meeting, turn, sources, text, citation, method, question)
+                synchronized(store) {
+                    if (approved())
+                        store.recordInputs(meeting, turn, sources, text, citation, method, question)
+                }
             } catch (_: Exception) {
                 writeFailed = true
             }

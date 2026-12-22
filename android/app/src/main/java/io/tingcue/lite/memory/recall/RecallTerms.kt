@@ -84,6 +84,8 @@ internal class RecallTerms private constructor(
             return RecallTerms(keywords(text), topic)
         }
 
+        fun factQuery(query: String) = RecallTopic.intent(query.lowercase()) != null
+
         fun query(query: String): RecallTerms {
             val text = query.lowercase().replace('’', '\'')
             return RecallTerms(keywords(text), RecallTopic.intent(text))

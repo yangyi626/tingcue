@@ -336,12 +336,19 @@ internal fun ContextFence.decide(
     metrics: TurnMetrics,
     offered: List<PreparedVoice.Line>,
     method: SkillChoice? = null,
+    memory: LiveTurn? = null,
 ): LiveDecision? {
     val result =
         request(epoch) { token ->
             if (method != null && !method.attach(input))
                 return@request LiveDecision(TurnAction.NOTE, settled = true)
-            LiveDecision.attempt(metrics) { agent.decide(input, language, metrics, offered, token) }
+            fun decide() = LiveDecision.attempt(metrics) {
+                agent.decide(input, language, metrics, offered, token)
+            }
+            if (memory == null) decide()
+            else memory.frame.send(token) {
+                if (memory.canSubmit()) decide() else LiveDecision(TurnAction.PARTIAL)
+            }
         }
     if (!current(epoch)) return LiveDecision(TurnAction.PARTIAL)
     if (method != null && !method.current()) {

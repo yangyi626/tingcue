@@ -86,12 +86,22 @@ internal class RecallIndex private constructor(
     val reason: MemoryError?,
     private val builtAt: Long,
     private val tokens: Map<MemoryExcerpt, RecallTerms> = emptyMap(),
+    private val lifetime: AtomicBoolean? = null,
 ) : SnapshotLookup {
     private val revoked = AtomicBoolean()
 
     fun revoke() = revoked.set(true)
 
-    fun valid(nowMs: Long) = !revoked.get() && nowMs >= builtAt && nowMs < snapshot.expiresAtMs
+    // Pre-meeting projections also expire on a write, even if never published to a turn.
+    fun within(alive: AtomicBoolean): RecallIndex {
+        check(lifetime == null && !revoked.get())
+        return RecallIndex(snapshot, reason, builtAt, tokens, alive)
+    }
+
+    fun belongsTo(alive: AtomicBoolean) = lifetime === alive
+
+    fun valid(nowMs: Long) = !revoked.get() && lifetime?.get() != false &&
+        nowMs >= builtAt && nowMs < snapshot.expiresAtMs
 
     fun preparation(nowMs: Long) = if (valid(nowMs)) snapshot.evidence else emptyList()
 

@@ -163,6 +163,7 @@ internal class DeepSeekSpeech(
         pickup: ((Generation, Long) -> PreparedVoice.Clip?)? = null,
         authorized: () -> Boolean = { true },
         offer: PreparedVoice.Line? = prepared?.line,
+        claimPlayback: () -> Boolean = { true },
         finished: (String?) -> Unit,
     ) {
         // A second delivery of this exact turn is not a new speaking opportunity.
@@ -338,6 +339,9 @@ internal class DeepSeekSpeech(
                 synchronized(this) {
                     if (!active()) return@execute
                     checkPending()
+                    // Shared by fresh, prepared and pending renders. Polling active() must
+                    // never consume this single-use permission.
+                    check(claimPlayback() && active()) { "expired" }
                     // Prime only with the PCM already in hand. Keep Android's normal start
                     // threshold. A short write is resumed at its exact sample offset below.
                     frames =

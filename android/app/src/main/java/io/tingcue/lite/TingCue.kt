@@ -186,7 +186,17 @@ open class TingCue : Application() {
     }
 
     internal val reviews by lazy { ReviewRunner(this) }
-    val library by lazy { Library(this) }
+    val library by lazy {
+        Library(this).also { db ->
+            db.live.onChange = {
+                preparedVoice.clear()
+                val frame = db.live.frame
+                main.post {
+                    if (frame.current()) meeting.memoryChanged()
+                }
+            }
+        }
+    }
     internal val contextFence = ContextFence()
     internal val owner by lazy { EnrollmentController(this) }
     internal val eraseJournal by lazy { EraseJournal(library) }
@@ -375,24 +385,42 @@ open class TingCue : Application() {
         val pinned = this.pinned
         val scene = this.scene
         val lang = this.lang
+        val frame = library.live.frame
+        val index = if (frame.managed) library.live.prepare(frame, pinned, scene, lang) else null
+        fun current() = frame.current() &&
+            (!frame.managed || index?.valid(System.currentTimeMillis()) == true)
         val refs =
-            if (topic.isBlank() && pinned.isBlank()) library.recent()
+            if (frame.managed) {
+                val live = index ?: error("stale")
+                val now = System.currentTimeMillis()
+                val items = when {
+                    pinned.isNotBlank() -> live.pinned(now)
+                    topic.isBlank() -> live.recent(now)
+                    else -> live.preparation(now)
+                }
+                live.sources(items).ifEmpty { error("stale") }
+            } else if (topic.isBlank() && pinned.isBlank()) library.recent()
             else library.search(topic, topic, pinned)
         val preferences =
-            library.personalContext(scene, lang, topic, pinned, skip = skipPersonal).styles
+            if (frame.managed) emptyList()
+            else library.personalContext(scene, lang, topic, pinned, skip = skipPersonal).styles
         val draft =
             contextFence.request(revision) { token ->
-                agent.preparation(
-                    topic,
-                    scene,
-                    lang,
-                    refs,
-                    if (!contextFence.blocked) preferences else emptyList(),
-                    token,
-                )
+                frame.send(token) {
+                    check(current()) { "stale" }
+                    agent.preparation(
+                        topic,
+                        scene,
+                        lang,
+                        refs,
+                        if (!contextFence.blocked) preferences else emptyList(),
+                        token,
+                    )
+                }
             } ?: error("stale")
         return preparedVoice.register(
-            ticket, draft, refs, personalized = preferences.isNotEmpty(), language = lang, scene = scene
+            ticket, draft, refs, personalized = preferences.isNotEmpty(), language = lang,
+            scene = scene, allowed = ::current
         )
     }
 }

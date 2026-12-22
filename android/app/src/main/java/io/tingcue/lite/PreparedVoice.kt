@@ -52,9 +52,10 @@ internal class PreparedVoice {
 
     // A one-meeting consent refers to one exact sentence, source revision and language.
     // The caller cannot substitute arbitrary text in a bridge payload.
-    data class Quote(val ticket: String, val line: Line)
+    data class Quote(val ticket: String, val line: Line, val allowed: () -> Boolean = { true })
 
     private var epoch = 0L
+    private var current: () -> Boolean = { true }
     private var draftId = ""
     private var usedPreferences = false
     private var lines = emptyList<Line>()
@@ -84,6 +85,7 @@ internal class PreparedVoice {
         epoch++
         draftId = ""
         usedPreferences = false
+        current = { true }
         lines.forEach { it.withdraw() }
         lines = emptyList()
         clips = emptyList()
@@ -102,8 +104,10 @@ internal class PreparedVoice {
         personalized: Boolean = false,
         language: String = "",
         scene: String = "",
+        allowed: () -> Boolean = { true },
     ): JSONObject {
-        check(epoch == ticket && draftId.isEmpty()) { "stale" }
+        check(epoch == ticket && draftId.isEmpty() && allowed()) { "stale" }
+        current = allowed
         val questions = draft.getJSONArray("questions")
         require(questions.length() == 2) { "provider" }
         lines =
@@ -138,7 +142,7 @@ internal class PreparedVoice {
         val token = Generation()
         val items =
             synchronized(this) {
-                check(id.isNotEmpty() && id == draftId && pending == null && clips.isEmpty()) {
+                check(current() && id.isNotEmpty() && id == draftId && pending == null && clips.isEmpty()) {
                     "stale"
                 }
                 pending = token
@@ -148,7 +152,7 @@ internal class PreparedVoice {
             val rendered = mutableMapOf<String, ByteArray>()
             val ready =
                 items.map { line ->
-                    check(!token.cancelled) { "stale" }
+                    check(synchronized(this) { token === pending && current() } && !token.cancelled) { "stale" }
                     val pcm =
                         rendered.getOrPut(line.answer) {
                             render(line.answer, token).also(::validate)
@@ -156,7 +160,7 @@ internal class PreparedVoice {
                     Clip(line, pcm)
                 }
             synchronized(this) {
-                check(token === pending && !token.cancelled && id == draftId) { "stale" }
+                check(current() && token === pending && !token.cancelled && id == draftId) { "stale" }
                 clips = ready
             }
         } finally {
@@ -180,10 +184,11 @@ internal class PreparedVoice {
         render: (String, Generation) -> ByteArray,
     ): Int {
         if (consent.size !in 1..2 || consent.distinct().size != consent.size) return 0
-        val jobs =
-            consent.map { ticket ->
-                Render(available.singleOrNull { it.ticket == ticket }?.line?.copy() ?: return 0)
-            }
+        val selected = consent.map { ticket ->
+            available.singleOrNull { it.ticket == ticket } ?: return 0
+        }
+        fun authorized() = selected.all { it.allowed() }
+        val jobs = selected.map { Render(it.line.copy()) }
         if (
             jobs.map { it.line.source }.distinct().size != 1 ||
                 jobs.map { it.line.answer }.distinct().size != jobs.size
@@ -191,13 +196,14 @@ internal class PreparedVoice {
             return 0
         synchronized(this) {
             if (
-                reservation != epoch ||
+                !authorized() || reservation != epoch ||
                     pending != null ||
                     rendering.isNotEmpty() ||
                     clips.isNotEmpty() ||
                     draftId.isNotEmpty()
             )
                 return 0
+            current = ::authorized
             lines = jobs.map { it.line }
             rendering = jobs
             epoch++
@@ -211,7 +217,7 @@ internal class PreparedVoice {
             }
             val clip =
                 try {
-                    if (job.token.cancelled) return
+                    if (job.token.cancelled || !authorized()) return
                     Clip(job.line, render(job.line.answer, job.token).also { validate(it) })
                 } catch (_: Exception) {
                     null
@@ -219,7 +225,7 @@ internal class PreparedVoice {
             synchronized(this) {
                 if (rendering !== jobs) return
                 job.finished = true
-                job.clip = clip
+                job.clip = clip.takeIf { authorized() }
                 clips = jobs.mapNotNull { it.clip }
                 job.done.countDown()
                 publish()
@@ -252,19 +258,19 @@ internal class PreparedVoice {
         }
     }
 
-    @Synchronized fun currentId() = draftId.takeIf { it.isNotBlank() }
+    @Synchronized fun currentId() = draftId.takeIf { current() && it.isNotBlank() }
 
-    @Synchronized fun readyId() = draftId.takeIf { it.isNotEmpty() && clips.isNotEmpty() }
+    @Synchronized fun readyId() = draftId.takeIf { current() && it.isNotEmpty() && clips.isNotEmpty() }
 
     @Synchronized
     fun startSession(skipPersonal: Boolean = false) {
         // An unfinished download must never join a meeting in progress.
-        if (clips.isEmpty() || (skipPersonal && usedPreferences)) clear()
+        if (!current() || clips.isEmpty() || (skipPersonal && usedPreferences)) clear()
     }
 
     @Synchronized
     fun eligible(refs: List<Source>, question: String): List<Line> =
-        if (BudgetCheck.unknown in question) emptyList()
+        if (!current() || BudgetCheck.unknown in question) emptyList()
         else clips.map { it.line }.filter { it.source in refs }
 
     // The network can finish rendering while the model screens the question.
@@ -279,6 +285,7 @@ internal class PreparedVoice {
         val question = input.getString("question")
         val (available, inFlight) =
             synchronized(this) {
+                if (!current()) return emptyList()
                 if (rendering.isEmpty()) eligible(refs, question) to emptyList()
                 else {
                     val active = rendering.filter { it.started && it.line.source in refs }
@@ -304,6 +311,7 @@ internal class PreparedVoice {
     // Do not strip negations, units or punctuation to increase the hit rate.
     @Synchronized
     fun match(text: String, offered: List<Line>): Clip? {
+        if (!current()) return null
         val line = offered.firstOrNull { it.answer == text && !it.withdrawn } ?: return null
         return clips.firstOrNull { line.uses(it.line) }?.copy(line = line)
     }
@@ -321,7 +329,7 @@ internal class PreparedVoice {
         val line = offered.firstOrNull { it.answer == text } ?: return null
         val (job, version) =
             synchronized(this) {
-                if (!line.validFor(metrics)) {
+                if (!current() || !line.validFor(metrics)) {
                     request.cancel()
                     return null
                 }
@@ -344,7 +352,7 @@ internal class PreparedVoice {
                 if (left <= 0 || job.done.await(minOf(left, 8L), TimeUnit.MILLISECONDS)) break
             }
             return synchronized(this) {
-                if (epoch != version || job.token.cancelled || !line.validFor(metrics))
+                if (!current() || epoch != version || job.token.cancelled || !line.validFor(metrics))
                     request.cancel()
                 if (request.cancelled) null
                 else clips.firstOrNull { it === job.clip }?.copy(line = line)

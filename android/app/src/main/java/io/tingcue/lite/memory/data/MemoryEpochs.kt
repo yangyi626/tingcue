@@ -30,6 +30,7 @@ internal class MemoryEpochs(
     fun refresh(): Boolean =
         synchronized(db) {
             check(!writing)
+            if (db.epochs === this) db.live.pause()
             writing = true
             published = emptyMap()
             try {
@@ -43,6 +44,7 @@ internal class MemoryEpochs(
     fun <T> aroundCommit(operation: () -> T): T =
         synchronized(db) {
             check(!writing)
+            if (db.epochs === this) db.live.pause()
             writing = true
             val previous = published
             published = emptyMap()
