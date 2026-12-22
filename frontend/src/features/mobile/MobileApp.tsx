@@ -1648,6 +1648,9 @@ export function MobileApp() {
               </Suspense>
             )}
             <MobileLibrary
+              memoryContract={s.memoryContract}
+              memoryEpoch={s.memoryEpoch}
+              revision={s.revision}
               jobs={reviews}
               sourceDeletion={!!s.sourceDeletion}
               hub={!!s.knowledgeHub}

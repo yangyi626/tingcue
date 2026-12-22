@@ -1,0 +1,31 @@
+.mobileApp .projectMemory .sheetBody > * {
+  flex-shrink: 0;
+}
+.projectMemory summary {
+  color: #174294;
+  padding-block: 10px;
+  cursor: pointer;
+}
+.projectMemory details {
+  border-block: 1px solid var(--line);
+  padding-block: 3px;
+}
+.projectMemory .memoryActions,
+.projectMemory .memoryHeading {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.projectMemory .memoryActions {
+  margin: 12px 0;
+}
+.mobileApp .projectMemory .memoryHeading button,
+.mobileApp .projectMemory .memoryActions button {
+  min-height: 44px;
+  padding: 8px 12px;
+  color: #174294;
+  background: #eff5ff;
+  border-radius: 12px;
+}

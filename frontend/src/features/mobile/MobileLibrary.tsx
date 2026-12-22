@@ -1,3 +1,4 @@
+import { ProjectMemory } from "./ProjectMemory";
 import { KnowledgeMap, ImportLink, sourceType } from "./KnowledgeHub";
 import type { PassageLink } from "./TipSources";
 import { useState, useEffect, useMemo } from "react";
@@ -32,6 +33,9 @@ function dateLabel(d: Doc, l: PickText) {
 }
 import { ReviewCenter, type ReviewJob } from "./RecordingReview";
 export function MobileLibrary({
+  memoryContract,
+  memoryEpoch,
+  revision,
   jobs,
   hub,
   imageImport,
@@ -50,6 +54,9 @@ export function MobileLibrary({
   select,
   idle,
 }: {
+  memoryContract?: MobileState["memoryContract"];
+  memoryEpoch?: number;
+  revision: number;
   jobs?: ReviewJob[];
   hub: boolean;
   imageImport: boolean;
@@ -205,6 +212,14 @@ export function MobileLibrary({
           </button>
         )}
       </div>
+      {idle && (
+        <ProjectMemory
+          capabilities={memoryContract}
+          epoch={memoryEpoch}
+          revision={revision}
+          l={l}
+        />
+      )}
       {graph ? (
         <KnowledgeMap
           docs={graphDocs}

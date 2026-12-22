@@ -10,6 +10,7 @@ export interface MobileRef {
   offset: number;
 }
 export interface MobileState {
+  memoryEpoch?: number;
   memoryContract?: import("./memoryContract").MemoryCapabilities;
   version?: string;
   preview?: boolean;
@@ -139,6 +140,7 @@ export async function mobileState(): Promise<MobileState> {
   return {
     ...state,
     preview: true,
+    memoryContract: undefined,
     key: false,
     owner: false,
     personal: false,
