@@ -1,0 +1,40 @@
+.knowledgeReview {
+  padding: 1rem;
+  border: 1px solid #d5deed;
+  border-radius: 16px;
+  background: white;
+  color: #223957;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.knowledgeReview header,
+.knowledgeReview .factValue,
+.knowledgeReview .reviewActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}
+.knowledgeReview header {
+  justify-content: space-between;
+}
+.knowledgeReview .factValue strong {
+  font-size: 1.25em;
+}
+.knowledgeReview .factValue b {
+  color: #8a4300;
+}
+.knowledgeReview button {
+  min-height: 44px;
+  padding: 0.5rem 0.8rem;
+  border-radius: 10px;
+  border: 1px solid #c4d5eb;
+  font: inherit;
+  background: #eff5ff;
+  color: #174294;
+}
+.knowledgeReview button:disabled {
+  color: #61718a;
+  background: #f6f7fa;
+}
