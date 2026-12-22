@@ -47,8 +47,10 @@ def build(project, commit, lab):
         main.mkdir()
         tests.mkdir()
         print("Origin source commit", commit, flush=True)
-        for row in git("ls-tree", commit + ":" + DATA).decode().splitlines():
+        tree = git("ls-tree", "-r", commit, "--", DATA).decode().splitlines()
+        for row in tree:
             fields, filename = row.split("\t", 1)
+            filename = filename.removeprefix(DATA + "/")
             mode, kind, oid = fields.split()
             if not filename.endswith(".kt"):
                 continue

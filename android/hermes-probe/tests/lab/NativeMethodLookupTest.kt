@@ -23,6 +23,24 @@ internal class NativeMethodLookupTest : ApprovalFixture() {
                     anchor,
                 )
             val now = System.currentTimeMillis()
+            val refs =
+                db.cardJobs(card).flatMap { job ->
+                    val pair = checkNotNull(db.validProof(job, card.realm))
+                    checkNotNull(
+                            checkNotNull(HermesOrigins.authority)
+                                .resolve(
+                                    db,
+                                    pair.sample,
+                                    anchor,
+                                    db.learningRole(""),
+                                    pair.epoch,
+                                    MemoryVersion(card.id, card.revision),
+                                )
+                        )
+                        .toList()
+                }
+            assertEquals(4, refs.size)
+            assertEquals(2, refs.map { it.rootId }.distinct().size)
             var generation = 7L
             var allowed = true
             var checked = 0
@@ -45,11 +63,12 @@ internal class NativeMethodLookupTest : ApprovalFixture() {
                     },
                     { generation },
                     { source ->
-                        EvidenceRef(
-                            if (shared) "same" else source.doc,
-                            source.doc,
-                            source.version,
-                            now,
+                        val ref =
+                            refs.single {
+                                it.docId == source.doc && it.turn?.id == source.turn.toString()
+                            }
+                        ref.copy(
+                            rootId = if (shared) "same" else ref.rootId,
                             turn =
                                 MemoryVersion(
                                     source.turn.toString(),

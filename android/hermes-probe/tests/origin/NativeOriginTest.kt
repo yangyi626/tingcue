@@ -312,4 +312,42 @@ internal class NativeOriginTest : OriginFixture() {
         assertTrue(db.rows("SELECT 1 FROM review_budget") { true }.isEmpty())
         report("ORIGIN_CURRENT priorRevoked=1 ticket=denied plan=denied sends=0")
     }
+
+    @Test
+    fun retainedVersionNeverBecomesNewLearningPermission() {
+        setupOrigins()
+        val one = capture("谁负责回滚？")
+        val two = capture("谁来确认回滚预案？")
+        review(one)
+        review(two, true)
+        accept(drafts().single())
+        val card = db.cards("realm<>''").single()
+        val version = MemoryVersion(card.id, card.revision)
+        val job = jobs().first()
+        options(keep = false, reflect = false, use = true)
+        restart()
+        assertTrue(db.validSkill(card))
+        assertNull(db.validProof(job, card.realm))
+        assertNotNull(db.validProof(job, card.realm, approved = version))
+        assertNull(
+            db.validProof(job, card.realm, approved = version.copy(revision = version.revision + 1))
+        )
+        assertEquals(
+            listOf("skill"),
+            db.projectedObjects(card.realm, db.learningOptions()).map { it.kind },
+        )
+        assertTrue(runCatching { db.studyPreview(one) }.isFailure)
+        options(keep = false, reflect = false, use = false)
+        assertFalse(db.validSkill(card))
+        options(use = true)
+        assertTrue(db.validSkill(card))
+        assertTrue(runCatching { db.studyPreview(one) }.isFailure)
+        val fresh = capture("回滚计划准备好了吗？")
+        val preview = db.studyPreview(fresh)
+        assertFalse(preview.has("peer") || preview.has("method"))
+        revoke(two)
+        assertFalse(db.validSkill(card))
+        assertNull(db.validProof(job, card.realm, approved = version))
+        report("ORIGIN_RETAIN skill=1 session=0 wrongVersion=0 reused=0 useOff=0 withdrawn=0")
+    }
 }
