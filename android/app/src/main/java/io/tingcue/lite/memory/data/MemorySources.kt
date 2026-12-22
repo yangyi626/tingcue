@@ -74,7 +74,24 @@ private fun Library.origin(
     if (existing != null && key == null) return existing
     if (key != null) {
         require(key.isNotBlank())
-        val id = learningKey("origin", key)
+        // Exports and crash recovery can still refer to a meeting by its native handle.
+        // Prefer its recorded lineage (including a disabled root) over hashing the copy ID.
+        val id =
+            if (key.startsWith("meeting:")) {
+                val meeting = key.removePrefix("meeting:")
+                rows(
+                        "SELECT s.root FROM mc_source s JOIN mc_root r ON r.id=s.root WHERE s.doc=? AND r.origin IS NOT NULL",
+                        meeting,
+                    ) {
+                        it.getText(0)
+                    }
+                    .singleOrNull()
+                    ?: rows("SELECT seed FROM mc_study_capture WHERE doc=?", meeting) {
+                            learningKey("origin", it.getText(0))
+                        }
+                        .singleOrNull()
+                    ?: learningKey("origin", key)
+            } else learningKey("origin", key)
         exec("INSERT OR IGNORE INTO mc_root(id,origin) VALUES(?,?)", id, id)
         require(existing == null || existing.rootId == id)
         return MemoryOrigin(id, "verified")
@@ -245,6 +262,7 @@ internal fun Library.migrateMemoryData() {
         """CREATE TABLE IF NOT EXISTS mc_page(doc TEXT NOT NULL REFERENCES mc_source(doc) ON DELETE CASCADE,
         page INTEGER NOT NULL,start INTEGER NOT NULL,size INTEGER NOT NULL,PRIMARY KEY(doc,page))"""
     )
+    createStudyOrigins()
     // A legacy label (including an empty one) proves neither membership nor consent.
     while (true) {
         val batch =
@@ -289,5 +307,4 @@ internal fun Library.migrateMemoryData() {
     )
     createFactTables()
     createMemoryCleanup()
-    createStudyOrigins()
 }

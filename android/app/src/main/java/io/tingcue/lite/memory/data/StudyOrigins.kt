@@ -21,6 +21,38 @@ internal fun Library.createStudyOrigins() {
         start INTEGER NOT NULL,end INTEGER NOT NULL,revision INTEGER,version INTEGER,identity TEXT,digest TEXT)"""
     )
     exec("CREATE INDEX IF NOT EXISTS mc_study_doc ON mc_study_turn(doc)")
+    // A split cannot prove which new turn an original withdrawal applies to.
+    // Retain other original turns, but stop subsequent derivations in this lineage.
+    exec(
+        """CREATE TABLE IF NOT EXISTS mc_study_stop(
+        doc TEXT PRIMARY KEY REFERENCES mc_study_capture(doc) ON DELETE CASCADE)"""
+    )
+    for ((name, change, condition) in
+        listOf(
+            Triple("revoke", "DELETE", "old.revision IS NOT NULL"),
+            Triple(
+                "relabel",
+                "UPDATE OF revision",
+                "old.revision IS NOT NULL AND new.revision IS NULL",
+            ),
+        )) {
+        exec(
+            """CREATE TRIGGER IF NOT EXISTS mc_study_$name BEFORE $change ON mc_study_turn
+            WHEN $condition BEGIN
+            INSERT OR IGNORE INTO mc_study_stop SELECT doc FROM mc_study_capture
+                WHERE doc=old.doc AND original=doc;
+            DELETE FROM mc_study_capture WHERE original=old.doc AND doc<>old.doc
+                AND project=(SELECT project FROM mc_study_capture WHERE doc=old.doc);
+            END"""
+        )
+    }
+    exec(
+        """CREATE TRIGGER IF NOT EXISTS mc_study_lost_original AFTER DELETE ON mc_study_capture
+        WHEN old.doc=old.original BEGIN
+        DELETE FROM mc_study_capture WHERE original=old.doc AND project=old.project
+            AND seed=old.seed AND doc<>old.doc;
+        END"""
+    )
     // Manual relabeling may not manufacture an initially clear, timed observation.
     exec(
         """CREATE TRIGGER IF NOT EXISTS mc_study_initial AFTER INSERT ON turn_attribution
@@ -93,6 +125,11 @@ private const val BOUND =
     JOIN mc_study_capture c ON c.doc=h.doc AND c.anchor=h.anchor AND c.anchor_version=pin.updated
         AND c.project=p.id AND c.role_key=h.role_key AND c.profile=o.profile AND c.epoch=h.epoch
         AND c.scene=ctx.scene AND c.lang=m.lang
+    JOIN mc_study_capture parent ON parent.doc=c.original AND parent.doc=parent.original
+        AND parent.seed=c.seed AND parent.project=c.project AND parent.anchor=c.anchor
+        AND parent.profile=c.profile AND parent.epoch=c.epoch AND parent.role_key=c.role_key
+        AND parent.scene=c.scene AND parent.lang=c.lang
+        AND (c.doc=c.original OR NOT EXISTS(SELECT 1 FROM mc_study_stop WHERE doc=parent.doc))
     JOIN docs d ON d.id=c.doc AND d.enabled=1 AND d.kind='meeting' AND d.project=pin.project
     JOIN meeting_usage u ON u.meeting=m.id AND u.interrupted=0 AND u.samples>0 """
 
@@ -112,13 +149,13 @@ internal fun Library.beginStudyCapture(doc: String, anchor: String, originalDoc:
         if (originalDoc == null) null
         else
             rows(
-                    "SELECT c.original,c.seed,c.event,c.zone,c.project,s.root " +
+                    "SELECT c.original,c.seed,c.event,c.zone,c.project,s.root,c.role_key,c.scene,c.lang " +
                         ARCHIVED +
-                        " AND c.doc=? AND c.anchor=?",
+                        " AND c.doc=? AND c.anchor=? AND NOT EXISTS(SELECT 1 FROM mc_study_stop WHERE doc=c.original)",
                     originalDoc,
                     anchor,
                 ) { r ->
-                    List(6) { r.getText(it) }
+                    List(9) { r.getText(it) }
                 }
                 .single()
     if (source != null) check(learningKey("origin", source[1]) == source[5])
@@ -132,7 +169,7 @@ internal fun Library.beginStudyCapture(doc: String, anchor: String, originalDoc:
         WHERE h.doc=? AND h.anchor=? AND m.state='active' AND m.started>0 AND m.project=pin.project
         AND NOT EXISTS(SELECT 1 FROM turns WHERE meeting=h.doc)
         AND NOT EXISTS(SELECT 1 FROM recording_gaps WHERE meeting=h.doc)
-        AND (?='' OR p.id=?)""",
+        AND (?='' OR (p.id=? AND h.role_key=? AND ctx.scene=? AND m.lang=?))""",
         source?.get(0) ?: doc,
         seed,
         source?.get(2).orEmpty(),
@@ -141,6 +178,9 @@ internal fun Library.beginStudyCapture(doc: String, anchor: String, originalDoc:
         anchor,
         source?.get(4).orEmpty(),
         source?.get(4).orEmpty(),
+        source?.get(6).orEmpty(),
+        source?.get(7).orEmpty(),
+        source?.get(8).orEmpty(),
     )
     check(rows("SELECT changes()") { it.getLong(0) }.single() == 1L)
 }

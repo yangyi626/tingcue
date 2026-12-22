@@ -29,6 +29,7 @@ internal class StudyOriginsTest : StudyFixture() {
         body: String = "谁负责回滚？",
         pin: String = anchor,
         grant: Boolean = true,
+        crashBeforeBind: Boolean = false,
     ): DeliverySample {
         val doc = UUID.randomUUID().toString()
         db.startSession("Review", "zh", doc, pin, "discussion", null, "")
@@ -38,6 +39,10 @@ internal class StudyOriginsTest : StudyFixture() {
         db.checkpoint(doc, offset + 32000)
         db.finish(doc)
         db.saveArchive(db.pending().single { it.id == doc }, "QA", "QA")
+        if (crashBeforeBind) {
+            restart()
+            db.transaction { db.migrateMemoryData() }
+        }
         db.transaction { db.bindStudyArchive(doc, listOf("QA")) }
         correct(doc, first, "OTHER")
         correct(doc, last, "SELF")
@@ -113,5 +118,203 @@ internal class StudyOriginsTest : StudyFixture() {
         assertNull(resolve(s))
         restart()
         assertNull(resolve(s))
+    }
+
+    @Test
+    fun recoveryBetweenArchiveAndBindingDoesNotInventANewOrigin() {
+        val first = capture()
+        val split = capture(first.doc, 3000, "谁来确认回滚条件？", crashBeforeBind = true)
+        assertEquals(resolve(first)!!.first.rootId, resolve(split)!!.first.rootId)
+        assertEquals(1, db.independentRoots(project))
+    }
+
+    @Test
+    fun exportedNotesAndReimportsStayOnTheSameRoot() {
+        val first = capture()
+        val copy = capture(first.doc)
+        for (s in listOf(first, copy)) {
+            val key = "meeting:" + s.doc
+            val doc =
+                db.addDocument(
+                    UUID.randomUUID().toString(),
+                    "Note",
+                    "note",
+                    listOf("summary"),
+                    "QA",
+                )
+            val mapped =
+                db.transaction { db.bindMemorySource(doc, project, listOf("summary"), key) }
+            assertEquals(resolve(s)!!.first.rootId, mapped.rootId)
+        }
+        assertEquals(1, db.independentRoots(project))
+    }
+
+    @Test
+    fun sameNameAndNonEnrollmentNeverExpandScope() {
+        val a = capture()
+        val second = makeAnchor()
+        val secondProject =
+            db.transaction {
+                val id = db.newMemoryProject("QA")
+                db.bindMemorySource(second, id, listOf("QA"))
+                id
+            }
+        val b = capture(pin = second)
+        assertNotNull(resolve(b, second))
+        assertNull(resolve(a, second))
+        assertNull(resolve(b, anchor))
+        assertTrue(runCatching { capture(parent = a.doc, pin = second) }.isFailure)
+        assertTrue(runCatching { capture(parent = "not-a-capture") }.isFailure)
+        val unbound = record()
+        val missing = db.deliverySample(unbound.getString("meeting"), unbound.getLong("n"), 2)!!
+        assertNull(resolve(missing))
+        assertTrue(
+            runCatching { db.transaction { db.beginStudyCapture(missing.doc, anchor) } }.isFailure
+        )
+        db.transaction { db.bindMemorySource(a.doc, secondProject, listOf("QA")) }
+        assertNull(resolve(a))
+        assertNotNull(resolve(b, second))
+    }
+
+    @Test
+    fun fourLinksCheckedIndependentlyAndAuthorizationRollback() {
+        for (index in 0..3) {
+            val sessions = listOf(capture(), capture(body = "回滚方案要怎么做？"))
+            val s = sessions[index / 2]
+            val row = if (index % 2 == 0) s.before else s.turn
+            val before = db.memoryEpoch(project)
+            assertTrue(
+                runCatching {
+                        db.transaction {
+                            db.revokeStudyTurn(s.doc, row)
+                            assertNull(resolve(s))
+                            error("abort")
+                        }
+                    }
+                    .isFailure
+            )
+            assertEquals(before, db.memoryEpoch(project))
+            assertTrue(sessions.all { resolve(it) != null })
+            db.transaction { db.revokeStudyTurn(s.doc, row) }
+            assertNull(resolve(s))
+            assertNotNull(resolve(sessions[1 - index / 2]))
+            Log.i("MemoryA", "turn revoked index=$index denied=1 other_session=valid")
+        }
+    }
+
+    @Test
+    fun staleSpeakerIntervalAndInterruptRemainInvalid() {
+        val speaker = capture()
+        correct(speaker.doc, speaker.turn, "SELF", 2)
+        assertNull(resolve(speaker))
+        val changed = db.deliverySample(speaker.doc, speaker.turn, 3)!!
+        assertNull(resolve(changed))
+        db.transaction { db.grantStudyTurn(changed.doc, changed.turn, 3, Identity.SELF) }
+        assertNotNull(resolve(changed))
+        val interval = capture()
+        db.exec("UPDATE turns SET end_sample=end_sample+1 WHERE n=?", interval.before.toString())
+        db.exec("UPDATE turns SET end_sample=end_sample-1 WHERE n=?", interval.before.toString())
+        assertNull(resolve(interval))
+        val gap = capture()
+        db.exec("UPDATE meeting_usage SET interrupted=1 WHERE meeting=?", gap.doc)
+        db.exec("UPDATE meeting_usage SET interrupted=0 WHERE meeting=?", gap.doc)
+        restart()
+        assertNull(resolve(gap))
+        assertNull(resolve(interval))
+        assertNotNull(resolve(changed))
+        options(false, false, false)
+        options()
+        assertNull(resolve(changed))
+    }
+
+    @Test
+    fun archiveAndAnchorVersionsAndLearningJobReplay() {
+        val s = capture()
+        val args = obj("meeting" to s.doc, "n" to s.turn, "revision" to s.revision)
+        assertNotNull(resolve(s))
+        assertTrue(approve(args, false))
+        val jobs = jobs()
+        assertEquals(1, jobs.size)
+        restart()
+        assertNotNull(resolve(s))
+        assertFalse(approve(args, false))
+        assertEquals(jobs, jobs())
+        Log.i("MemoryA", "native local jobs after restart and approved-task replay=${jobs.size}")
+        val other = capture()
+        db.exec("UPDATE docs SET updated=updated+1 WHERE id=?", other.doc)
+        assertNull(resolve(other))
+        assertNotNull(resolve(s))
+        db.exec("UPDATE docs SET updated=updated+1 WHERE id=?", anchor)
+        assertNull(resolve(s))
+        assertTrue(db.rows("PRAGMA foreign_key_check") { true }.isEmpty())
+    }
+
+    @Test
+    fun losingOriginalInvalidatesCopiesButNotAnotherProject() {
+        val second = makeAnchor()
+        db.transaction { db.bindMemorySource(second, db.newMemoryProject("QA"), listOf("QA")) }
+        val safe = capture(pin = second)
+        for (change in
+            listOf("session", "turn", "revision", "delete", "role", "disable", "correct", "gap")) {
+            val first = capture()
+            val copy = capture(first.doc, 1000)
+            val other = capture()
+            assertNotNull(resolve(copy))
+            when (change) {
+                "session" -> db.exec("DELETE FROM hermes_session WHERE doc=?", first.doc)
+                "turn" -> db.transaction { db.revokeStudyTurn(first.doc, first.turn) }
+                "revision" -> correct(first.doc, first.before, "OTHER", 2)
+                "delete" -> db.delete(first.doc)
+                "role" -> db.exec("UPDATE docs SET project='different' WHERE id=?", first.doc)
+                "disable" -> db.transaction { db.blockMemorySource(project, first.doc, false) }
+                "correct" -> db.revise(first.doc, first.version, "QA", true, "edited")
+                "gap" -> {
+                    db.exec("INSERT INTO recordings VALUES(?,'ready')", first.doc)
+                    db.exec("INSERT INTO recording_gaps VALUES(?,1,'test')", first.doc)
+                    db.exec("DELETE FROM recording_gaps WHERE meeting=?", first.doc)
+                }
+            }
+            restart()
+            assertNull(change, resolve(first))
+            assertNull(change, resolve(copy))
+            assertNotNull(change, resolve(other))
+            assertNotNull(change, resolve(safe, second))
+            assertTrue(change, runCatching { capture(first.doc) }.isFailure)
+            assertTrue(change, runCatching { capture(copy.doc) }.isFailure)
+            assertTrue(db.rows("PRAGMA foreign_key_check") { true }.isEmpty())
+            Log.i(
+                "MemoryA",
+                "original invalidation=$change denied=2 reimportDenied=2 independent=2",
+            )
+        }
+    }
+
+    @Test
+    fun revokeBeforeDerivedArchiveAndPermissionExpiry() {
+        val first = capture()
+        val doc = UUID.randomUUID().toString()
+        db.startSession("Review", "zh", doc, anchor, "discussion", null, "")
+        db.transaction { db.beginStudyCapture(doc, anchor, first.doc) }
+        db.roomLine(doc, "周五上线。", 0L..15999L)
+        db.roomLine(doc, "谁负责回滚？", 16000L..31999L, Identity.SELF)
+        db.checkpoint(doc, 32000)
+        db.exec("DELETE FROM hermes_session WHERE doc=?", first.doc)
+        db.finish(doc)
+        db.saveArchive(db.pending().single { it.id == doc }, "QA", "QA")
+        assertTrue(
+            runCatching { db.transaction { db.bindStudyArchive(doc, listOf("QA")) } }.isFailure
+        )
+        val next = capture()
+        val copy = capture(next.doc)
+        val epoch = db.learningOptions().epoch
+        options(false, false, false)
+        options()
+        restart()
+        for (s in listOf(next, copy)) {
+            assertNull(resolve(s, epoch = epoch))
+            assertNull(resolve(s))
+            assertTrue(runCatching { capture(s.doc) }.isFailure)
+        }
+        assertNotNull(resolve(capture()))
     }
 }
