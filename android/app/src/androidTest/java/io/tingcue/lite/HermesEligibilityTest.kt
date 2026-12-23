@@ -12,17 +12,34 @@ internal class HermesEligibilityTest : StudyFixture() {
     fun independentSpeechOnly() {
         val old = record()
         options()
+        // Watch committed inserts and updates, even when a later delete hides the row.
+        // These observers exist only on this fixture's SQLite connection.
+        db.exec("CREATE TEMP TABLE study_writes(target TEXT)")
+        for (table in listOf(
+            "learning_job", "experience", "experience_evidence", "experience_event",
+            "review_input", "review_run", "review_budget", "skill_draft", "skill_proof",
+            "skill_revision", "hermes_projection",
+        )) {
+            for (event in listOf("INSERT", "UPDATE")) {
+                db.exec(
+                    """CREATE TEMP TRIGGER watch_${table}_$event AFTER $event ON main.$table
+                       BEGIN INSERT INTO study_writes VALUES('$table'); END"""
+                )
+            }
+        }
+        fun writes() = db.rows("SELECT target FROM study_writes") { it.getText(0) }
         val leaks = mutableListOf<String>()
         fun reject(label: String, row: JSONObject) {
             val before = jobs()
+            db.exec("DELETE FROM study_writes")
             val accepted = runCatching { approve(row) }.getOrDefault(false)
-            val written = jobs().size - before.size
+            val written = writes().size
             InstrumentationRegistry.getInstrumentation()
                 .sendStatus(
                     2,
                     Bundle().apply { putString("eligibility", "$label writes=$written") },
                 )
-            if (accepted || written != 0) leaks.add(label)
+            if (accepted || written != 0 || jobs() != before) leaks.add("$label ${writes()}")
         }
         fun changed(sql: String) =
             record(pin = makeAnchor()).also { db.exec(sql, it.getString("meeting")) }
@@ -85,7 +102,9 @@ internal class HermesEligibilityTest : StudyFixture() {
         )
         reject("invalid-range", changed("UPDATE turns SET end_sample=start_sample WHERE meeting=?"))
         val clean = record(pin = makeAnchor())
+        db.exec("DELETE FROM study_writes")
         assertTrue(approve(clean))
+        assertTrue("observer missed accepted job", "learning_job" in writes())
         assertEquals(
             "queued",
             db.rows("SELECT stage FROM learning_job WHERE doc=?", clean.getString("meeting")) {

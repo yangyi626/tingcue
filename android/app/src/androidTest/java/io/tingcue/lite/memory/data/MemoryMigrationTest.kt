@@ -112,6 +112,47 @@ class MemoryMigrationTest {
         assertEquals(1L, db.count("SELECT count(*) FROM mc_source"))
     }
 
+    // Compare the original columns, including NULLs, embedded NULs, BLOBs and duplicate rows.
+    // A row count alone would miss a destructive UPDATE or a swapped recording association.
+    private fun verifyLegacyValues(db: Library, input: File, kind: String) {
+        val copy = File.createTempFile("legacy-", ".db", ctx.cacheDir)
+        try {
+            input.copyTo(copy, overwrite = true)
+            db.exec("ATTACH DATABASE ? AS legacy", copy.path)
+            try {
+                val tables = db.rows("SELECT name FROM legacy.sqlite_master WHERE type='table'") {
+                    it.getText(0)
+                }
+                assertTrue(tables.containsAll(listOf("docs", "chunks", "meetings", "recordings")))
+                for (table in tables) {
+                    require(table.matches(Regex("[a-z_]+")))
+                    val columns = db.rows("PRAGMA legacy.table_info($table)") { it.getText(1) }
+                    require(columns.isNotEmpty())
+                    fun values(schema: String): List<String> {
+                        val fields = columns.joinToString(" || '|' || ") { column ->
+                            require(column.matches(Regex("[a-zA-Z_][a-zA-Z_0-9]*")))
+                            // Recovery deliberately pauses a pending transcript on the first open.
+                            val value = if (schema == "legacy" && kind == "interrupted" &&
+                                table == "recording_jobs" && column == "phase")
+                                "CASE WHEN phase='speech' THEN 'paused' ELSE phase END"
+                            else "[$column]"
+                            "typeof($value) || ':' || CASE WHEN typeof($value)='real' " +
+                                "THEN printf('%!.26g',$value) ELSE hex($value) END"
+                        }
+                        return db.rows("SELECT $fields FROM $schema.$table ORDER BY 1") {
+                            it.getText(0)
+                        }
+                    }
+                    assertTrue("$kind changed legacy data in $table", values("legacy") == values("main"))
+                }
+            } finally {
+                db.exec("DETACH DATABASE legacy")
+            }
+        } finally {
+            copy.delete()
+        }
+    }
+
     @Test
     fun copiedSyntheticDatabases() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("aFixtures") == "yes")
@@ -123,6 +164,7 @@ class MemoryMigrationTest {
             var state: List<String>? = null
             exercise(File(base, kind)) { db, n ->
                 fun verify() {
+                    verifyLegacyValues(db, File(base, "$kind/library.db"), kind)
                     assertEquals(DATABASE_SCHEMA, db.count("PRAGMA user_version"))
                     for (table in rows.keys()) {
                         require(table.matches(Regex("[a-z_]+")))
