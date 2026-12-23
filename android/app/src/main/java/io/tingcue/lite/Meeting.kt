@@ -1767,7 +1767,9 @@ class Meeting(private val app: TingCue, private val agent: Agent = app.agent) {
         requests.remove(turnId)
         val endTime = request.endedAt
         val changed = ChangedWeekday.current(request.question)
-        val clarify = request.memory.clarification(request.question, app.lang)
+        val clarify = request.memory.clarification(
+            request.question, app.lang, request.citation, request.refs, request.sentence,
+        )
         val approved = changed?.answer(app.lang) ?: clarify ?: request.sentence
         val offers = if (changed == null && clarify == null) request.prepared else emptyList()
         val metrics = diagnostics?.get(turnId)?.metrics

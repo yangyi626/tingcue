@@ -6,6 +6,17 @@ import org.junit.Test
 
 class AnswerGuardTest {
     @Test
+    fun ownerHandlesNeedTheWholeAssignmentAndTheExactIdentifier() {
+        for (name in listOf("Mira Lin", "Ops-12-小林", "ops_13")) {
+            val source = Source("doc", "sample", "负责人为$name。", 1, 0, updated = 1)
+            val input = obj("question" to "谁来牵头？", "references" to jsonList(listOf(source.json())))
+            assertNotNull(name, CueEvidence.review(source.text, input, "zh", null, checkOnly = true))
+            for (other in listOf("Ops-12", "ops_14", "Mira", "小林"))
+                assertNull(other, CueEvidence.review("负责人为$other。", input, "zh", null, checkOnly = true))
+        }
+    }
+
+    @Test
     fun rejectUnsupportedDraftsWithoutRejectingSupportedAnswers() {
         val errors = mutableListOf<String>()
         fun check(previous: String, q: String, good: String, bad: String) {

@@ -45,7 +45,33 @@ private enum class RecallTopic(val kind: FactKind, anchor: String, request: Stri
 
     fun requested(text: String) = grounded(text) || question.containsMatchIn(text)
 
+    // Keep an explicit subject next to the topic. A topic match on its own cannot
+    // turn the travel budget into a source for the marketing budget.
+    fun subject(text: String, project: String): String? {
+        val match = evidence.find(text) ?: return null
+        val prefix = text.take(match.range.first).trimEnd()
+        val han = hanPrefix.find(prefix)?.value
+        if (han != null) {
+            val name = han.replace(leading, "").removePrefix(project)
+                .replace(leading, "").replace(trailing, "")
+            return name.takeIf { it.length >= 2 && intent(it) == null }
+        }
+        val before = englishPrefix.find(prefix)?.value
+        val after = englishSuffix.find(text.substring(match.range.last + 1))?.groupValues?.get(1)
+        return listOfNotNull(after, before).firstOrNull {
+            it != project && it !in stopWords && it !in generic && intent(it) == null
+        }
+    }
+
     companion object {
+        private val hanPrefix = Regex("""\p{IsHan}+$""")
+        private val leading = Regex("""^(?:请问|请确认|告诉我|本次|我们|这个|最新|目前|当前|预计|项目|的)+""")
+        private val trailing = Regex("""(?:项目|的|预计|什么时候|何时|几时|几点|哪天|谁来|谁|哪位(?:同事)?|是否|已经|要|会|能|由)+$""")
+        private val englishPrefix = Regex("""[a-z]+$""")
+        private val englishSuffix = Regex("""^\s+(?:for|of)\s+(?:the\s+)?([a-z]+)\b""")
+        private val generic = setOf("available", "total", "current", "planned", "expected", "please",
+            "new", "any", "an", "scheduled", "update", "team", "get", "been")
+
         fun intent(text: String): RecallTopic? {
             // Role questions often name another topic as their object ("who owns the budget?").
             if (OWNER.requested(text)) return OWNER
@@ -68,9 +94,14 @@ private val stopWords = setOf(
 internal class RecallTerms private constructor(
     private val words: Set<String>,
     private val topic: RecallTopic?,
+    private val text: String,
+    private val subject: String? = null,
 ) {
     fun score(query: RecallTerms): Int {
         if (query.topic != null && topic != query.topic) return 0
+        val subject = query.subject
+        if (subject != null && (if (subject.first() in 'a'..'z') subject !in words else subject !in text))
+            return 0
         val literal = query.words.count(words::contains)
         return literal + if (query.topic != null) 1 else 0
     }
@@ -81,14 +112,17 @@ internal class RecallTerms private constructor(
         fun evidence(sentence: String, kind: FactKind): RecallTerms {
             val text = sentence.lowercase()
             val topic = RecallTopic.entries.firstOrNull { it.kind == kind && it.grounded(text) }
-            return RecallTerms(keywords(text), topic)
+            return RecallTerms(keywords(text), topic, text)
         }
 
         fun factQuery(query: String) = RecallTopic.intent(query.lowercase()) != null
 
-        fun query(query: String): RecallTerms {
+        fun query(query: String, project: String): RecallTerms {
             val text = query.lowercase().replace('’', '\'')
-            return RecallTerms(keywords(text), RecallTopic.intent(text))
+            val topic = RecallTopic.intent(text)
+            val name = project.lowercase()
+            val words = keywords(if (name.isEmpty()) text else text.replace(name, " "))
+            return RecallTerms(words, topic, text, topic?.subject(text, name))
         }
     }
 }

@@ -117,12 +117,15 @@ internal class RecallIndex private constructor(
         val start = System.nanoTime()
         if (snapshot !== this.snapshot || epoch != snapshot.epoch || !valid(nowMs) ||
             suppressPrior(query)) return emptyList()
-        val words = RecallTerms.query(query)
+        val words = RecallTerms.query(query, snapshot.scope.displayName)
         return snapshot.evidence.map { it to tokens.getValue(it).score(words) }
             .filter { it.second > 0 }
             .sortedByDescending { it.second }
             .map { it.first }
-            .takeIf {
+            // Independent sources for one reviewed revision can corroborate one another.
+            // Different matching facts require clarification, never insertion-order selection.
+            .takeIf { hits -> hits.isNotEmpty() && hits.all { it.fact == hits.first().fact } }
+            ?.takeIf {
                 valid(nowMs) && System.nanoTime() - start <= MemoryContract.SEMANTIC_MS * 1_000_000L
             }.orEmpty()
     }

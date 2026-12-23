@@ -183,9 +183,28 @@ internal class LiveTurn(
     fun current() = frame.current() && ticket?.current(System.currentTimeMillis()) != false &&
         index?.valid(System.currentTimeMillis()) != false
 
-    fun clarification(question: String, lang: String): String? {
-        if (index?.reason != MemoryError.CONFLICT || !current() ||
-            RecallIndex.suppressPrior(question) || !RecallTerms.factQuery(question)) return null
+    fun clarification(
+        question: String,
+        lang: String,
+        citation: Citation? = null,
+        references: List<Source> = emptyList(),
+        answer: String = "",
+    ): String? {
+        if (!managed || frame.scope == null || !current() || RecallIndex.suppressPrior(question) ||
+            !RecallTerms.factQuery(question)) return null
+        // Only use the exact references sent for this turn. Never re-query SQLite on delivery.
+        val source = citation?.source
+        // A valid tag alone cannot prove a paraphrased name or a changed decision.
+        // Keep full reviewed statements, including qualifiers and negations.
+        fun statement(line: String) = line.trim().trimEnd('。', '.', '！', '!')
+        if (source != null && source in references && ticket != null &&
+            statement(answer) == statement(source.text) &&
+            ticket.index.snapshot.evidence.any { item ->
+                val ref = item.source
+                ref.docId == source.id && ref.sourceVersion == source.updated &&
+                    ref.text?.page == source.page && ref.text.offset == source.offset &&
+                    item.sentence == source.text
+            }) return null
         return if (lang == "en") "I'll check the project records before confirming."
         else "我先核对项目记录，再确认。"
     }

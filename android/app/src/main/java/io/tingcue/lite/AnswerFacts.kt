@@ -118,6 +118,10 @@ internal class AnswerFacts(private val input: JSONObject) {
             Regex(
                 """(?:负责人|责任人|审批人|主讲人?|签字人|经办人|跟进人|接手人|收件人|对接人|联系人)(?:是|为|改为|换成|定为|[：:])\s*$name(?=$|[。了]|$duties)|(?:由|交给|归)$name(?:来)?(?=$duties|$|[。了])"""
             )
+        // Reviewed owner fields can contain a Latin name or an alphanumeric work handle.
+        // Match the whole assignment so we never validate a truncated prefix as the owner.
+        val ownerHandle =
+            Regex("""(?:负责人|责任人)(?:是|为|改为|换成|定为|[：:])\s*([A-Za-z][\p{L}\p{N}_-]{0,31}(?: [A-Za-z]{1,32})?)[。.]?$""")
         val namedAction = Regex("""^(?:现在|目前|改为|改由|由|最后由)?$name(?:来)?($duties)""")
         // A progress update can still assign a specific duty. Avoid reading
         // requests like “先联系财务” or dependencies like “等财务审核” as names.
@@ -222,6 +226,10 @@ internal class AnswerFacts(private val input: JSONObject) {
                 .drop(1)
                 .first { it.isNotBlank() }
                 .takeUnless(nonName::containsMatchIn)
+        }
+        ownerHandle.find(line)?.groupValues?.get(1)?.let {
+            if (it.lowercase() !in setOf("who", "what", "which", "unknown", "tbd", "pending") &&
+                !nonName.containsMatchIn(it)) return it
         }
         val named = namedAction.find(line)
         if (named != null) return named.groupValues[1].takeUnless(nonName::containsMatchIn)

@@ -134,6 +134,32 @@ class LiveMemoryIntegrationTest {
     }
 
     @Test
+    fun absentOrWithdrawnProjectFactRequiresVerification() {
+        val missing = LiveTurn(db.live.frame, SystemClock.elapsedRealtime(), index())
+        assertNotNull(missing.clarification(question, "zh"))
+        assertNull(missing.clarification("你好。", "zh"))
+        val row = insert(old, 1797814800000)
+        val active = LiveTurn(db.live.frame, SystemClock.elapsedRealtime(), index())
+        val refs = active.search(question)
+        assertEquals(old, refs.single().text)
+        val evidence = cueEvidence(question, "discussion", "", "", "", refs, 0, PersonalContext())
+        val citation = requireNotNull(Citation.select(evidence.input, refs, old, old, "zh", 0))
+        assertNull(active.clarification(question, "zh", citation, refs, old))
+        assertNotNull(active.clarification(question, "zh", citation, refs, replacement))
+        assertNotNull(active.clarification(question, "zh", null, refs, old))
+        assertNotNull(active.clarification(question, "zh", citation, emptyList(), old))
+        val stale = citation.copy(source = citation.source.copy(updated = citation.source.updated + 1))
+        assertNotNull(active.clarification(question, "zh", stale, listOf(stale.source), old))
+        assertNotNull(active.clarification("Who is in charge?", "en"))
+        assertTrue(store.apply(MemoryReview(id(), scope.projectId, row.factId, 2, ReviewAction.REVOKE))
+            is ReviewResult.Applied)
+        assertFalse(active.claim())
+        val removed = LiveTurn(db.live.frame, SystemClock.elapsedRealtime(), index())
+        assertTrue(removed.search(question).isEmpty())
+        assertNotNull(removed.clarification(question, "zh"))
+    }
+
+    @Test
     fun conflictHasNoCurrentReferenceOrDefinitiveDate() {
         insert(old, 1797814800000)
         insert(replacement, 1797814800000)

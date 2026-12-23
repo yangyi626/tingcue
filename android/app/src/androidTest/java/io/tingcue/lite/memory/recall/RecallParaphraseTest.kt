@@ -59,6 +59,25 @@ class RecallParaphraseTest {
         assertEquals(listOf(owner.second), index(budget, owner).search("预算由谁负责？"))
     }
 
+    @Test fun competingSubjectsNeverSupplyAnUnrelatedOrAmbiguousValue() {
+        val ad = FactKind.AMOUNT to "广告预算为八万元。"
+        val travel = FactKind.AMOUNT to "差旅预算为三万元。"
+        for (both in listOf(index(ad, travel), index(travel, ad))) {
+            assertEquals(listOf(ad.second), both.search("广告预算有多少？"))
+            assertEquals(listOf(travel.second), both.search("差旅预算呢？"))
+            assertTrue(both.search("采购预算是多少？").isEmpty())
+            assertTrue(both.search("预算是多少？").isEmpty())
+        }
+        assertTrue(index(ad).search("差旅预算有多少？").isEmpty())
+        val marketing = FactKind.AMOUNT to "Marketing budget is USD 500."
+        val training = FactKind.AMOUNT to "Training budget is USD 800."
+        val english = index(marketing, training)
+        assertEquals(listOf(training.second), english.search("What is the training budget?"))
+        assertTrue(english.search("What is the legal budget?").isEmpty())
+        assertTrue(index(marketing).search("What is the travel budget?").isEmpty())
+        assertTrue(english.search("How much can we spend?").isEmpty())
+    }
+
     @Test fun questionWordsAndGenericFactKindsAloneNeverMatch() {
         val items = listOf(schedule, budget, owner, decision,
             FactKind.DATE to "The meeting date is Tuesday.",
